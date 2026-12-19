@@ -39,6 +39,10 @@ pub enum EdgeKind {
     CodeExtends,
     /// Database schema foreign-key relationship: child table references parent table.
     SchemaReferences,
+    /// Test-driven usage example edge: test/how-to guide demonstrates a public symbol or module.
+    Demonstrates,
+    /// Automated doc-vs-code drift edge: doc/skill conflicts with live code symbol or boundary.
+    DocDriftsFrom,
 }
 
 impl EdgeKind {
@@ -51,7 +55,7 @@ impl EdgeKind {
             Self::SkillRequires | Self::CodeCalls => 1.20,
             Self::WorkflowStep => 1.30,
             Self::WikiLink | Self::SchemaReferences => 1.10,
-            Self::CodeImports | Self::CodeExtends => 1.15,
+            Self::CodeImports | Self::CodeExtends | Self::Demonstrates => 1.15,
             Self::CodeDefines => 1.05,
             Self::Supports => 1.00,
             Self::Evidence => 0.85,
@@ -59,6 +63,7 @@ impl EdgeKind {
             Self::Supersedes => 1.50,
             Self::Community => 0.55,
             Self::SkillFailsUnder => 0.70,
+            Self::DocDriftsFrom => 0.65,
             Self::Contradicts => 0.35,
         }
     }
@@ -84,6 +89,8 @@ impl EdgeKind {
             Self::CodeCalls => "code_calls",
             Self::CodeExtends => "code_extends",
             Self::SchemaReferences => "schema_references",
+            Self::Demonstrates => "demonstrates",
+            Self::DocDriftsFrom => "doc_drifts_from",
         }
     }
 }

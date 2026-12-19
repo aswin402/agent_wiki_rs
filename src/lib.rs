@@ -29,13 +29,16 @@ use std::path::Path;
 
 use crate::error::Result;
 use crate::evolve::{
-    DreamConfig, DreamReport, EpisodeFeedback, EvalCase, EvalSuiteReport, FeedbackSummary,
-    FileBackOutcome, FileBackRequest, GateDecision, InstinctConfig, InstinctDecayReport,
-    InstinctEvolveReport, InstinctObservationOutcome, LintConfig, LintReport, MetaTuneReport,
-    ReplayCase, ShieldReport, decay_and_prune_instincts, enforce_shield_quarantine,
-    evolve_instincts_to_skills, file_back_synthesis, meta_tune_weights, observe_instinct,
-    record_episode_feedback, run_dream_cycle, run_eval_suite, run_structural_lint,
-    scan_store_security, validate_and_promote_candidates,
+    AbEvalConfig, AbEvalReport, DreamConfig, DreamReport, DriftConfig, DriftReport,
+    EpisodeFeedback, EvalCase, EvalSuiteReport, FeedbackSummary, FileBackOutcome, FileBackRequest,
+    GateDecision, InstinctConfig, InstinctDecayReport, InstinctEvolveReport,
+    InstinctObservationOutcome, LintConfig, LintReport, MetaTuneReport, PairedObservation,
+    ReplayCase, ShieldReport, SkillEvalCase, SkillOptConfig, SkillOptReport, SkillPatch,
+    attach_drift_edges, decay_and_prune_instincts, detect_doc_code_drift,
+    enforce_shield_quarantine, evaluate_paired_ab, evolve_instincts_to_skills, file_back_synthesis,
+    meta_tune_weights, observe_instinct, optimize_skill_text, record_episode_feedback,
+    run_dream_cycle, run_eval_suite, run_structural_lint, scan_store_security,
+    validate_and_promote_candidates,
 };
 use crate::graph::{
     ArchitectureTopology, DEFAULT_COMPLEXITY_THRESHOLD, HypergraphStore, ImpactReport,
@@ -45,8 +48,13 @@ use crate::ingest::{
     SyncManifest, SyncReport, TranscriptIngestReport, TranscriptTurn, ingest_transcript_text,
     ingest_transcript_turns, sync_directory,
 };
-use crate::io::{CompileWikiReport, StaticSiteReport, WikiVerbosity};
-use crate::model::{BiTemporal, EdgeId, EdgeKind, NodeDraft, Opinion, Participant, Timestamp};
+use crate::io::{
+    AdoptReport, CompileWikiReport, HarvestReport, RollbackReport, SkillPackageConfig,
+    SkillPackageReport, StagedFile, StagedProposalManifest, StaticSiteReport, WikiVerbosity,
+};
+use crate::model::{
+    BiTemporal, EdgeId, EdgeKind, NodeDraft, NodeId, Opinion, Participant, Timestamp,
+};
 use crate::retrieval::{
     ContextPacket, DeepResearchConfig, DeepResearchDossier, Embedder, PackerConfig, QueryRequest,
     RetrievalEngine, RetrievalResult, RetrievalWeights, run_deep_research,
@@ -261,6 +269,108 @@ impl AgentWiki {
     #[must_use]
     pub fn run_eval(&mut self, cases: &[EvalCase], now: Timestamp) -> EvalSuiteReport {
         run_eval_suite(self, cases, now)
+    }
+
+    /// Runs Three-Stream Doc-vs-Code drift detection (`missing_in_docs`, `missing_in_code`, `signature_mismatch`).
+    #[must_use]
+    pub fn detect_drift(&self, cfg: DriftConfig) -> DriftReport {
+        detect_doc_code_drift(&self.store, cfg)
+    }
+
+    /// Runs Three-Stream Doc-vs-Code drift detection and attaches `DocDriftsFrom` hyperedges.
+    pub fn detect_and_link_drift(
+        &mut self,
+        cfg: DriftConfig,
+        now: Timestamp,
+    ) -> (DriftReport, usize) {
+        let report = detect_doc_code_drift(&self.store, cfg);
+        let linked = attach_drift_edges(&mut self.store, &report, now);
+        (report, linked)
+    }
+
+    /// Runs Exact Paired `McNemar`'s Test + deterministic Bootstrap 95% CI on paired A/B outcomes.
+    #[must_use]
+    pub fn ab_eval(observations: &[PairedObservation], cfg: AbEvalConfig) -> AbEvalReport {
+        evaluate_paired_ab(observations, cfg)
+    }
+
+    /// Runs `SkillOpt` multi-epoch bounded text-space optimization on `skill_id` with tabu buffer & statistical gate.
+    pub fn optimize_skill(
+        &mut self,
+        skill_id: NodeId,
+        held_out: &[SkillEvalCase],
+        extra_patches: &[SkillPatch],
+        cfg: &SkillOptConfig,
+        now: Timestamp,
+    ) -> Result<SkillOptReport> {
+        optimize_skill_text(
+            &mut self.store,
+            &mut self.engine,
+            skill_id,
+            held_out,
+            extra_patches,
+            cfg,
+            now,
+        )
+    }
+
+    /// Harvests local harness JSONL logs (read-only + `AgentShield` secret scrubbing) into episodes & instincts.
+    pub fn harvest_sessions(
+        &mut self,
+        logs_dir: impl AsRef<Path>,
+        default_project: &str,
+        now: Timestamp,
+    ) -> Result<HarvestReport> {
+        io::harvest_harness_sessions(&mut self.store, logs_dir, default_project, now)
+    }
+
+    /// Writes non-destructive staged proposals into `<state_root>/staging/<run_id>/`.
+    pub fn stage_proposals(
+        state_root: impl AsRef<Path>,
+        workspace_root: impl AsRef<Path>,
+        run_id: &str,
+        files: &[StagedFile],
+        opt_report: Option<&SkillOptReport>,
+        gate_passed: bool,
+        now: Timestamp,
+    ) -> Result<StagedProposalManifest> {
+        io::stage_proposals(
+            state_root,
+            workspace_root,
+            run_id,
+            files,
+            opt_report,
+            gate_passed,
+            now,
+        )
+    }
+
+    /// Atomically backs up live files and adopts a staged proposal into `workspace_root`.
+    pub fn adopt_staged(
+        state_root: impl AsRef<Path>,
+        workspace_root: impl AsRef<Path>,
+        run_id: &str,
+        force: bool,
+    ) -> Result<AdoptReport> {
+        io::adopt_staged_proposal(state_root, workspace_root, run_id, force)
+    }
+
+    /// Restores exact pre-adoption live files from backup for `run_id`.
+    pub fn rollback_staged(
+        state_root: impl AsRef<Path>,
+        workspace_root: impl AsRef<Path>,
+        run_id: &str,
+    ) -> Result<RollbackReport> {
+        io::rollback_staged_proposal(state_root, workspace_root, run_id)
+    }
+
+    /// Compiles drop-in multi-harness Agent Skill packages (Claude/Codex/Cursor/OpenCode/`llms.txt` + Router Skill).
+    pub fn package_skills(
+        &self,
+        out_dir: impl AsRef<Path>,
+        cfg: &SkillPackageConfig,
+    ) -> Result<SkillPackageReport> {
+        io::package_agent_skills(&self.store, out_dir, cfg)
     }
 
     /// Compiles a full C4 + Bottom-Up Hierarchical Markdown wiki tree (`1_OVERVIEW.md`..`7_OPERATIONS_AND_CI.md`,

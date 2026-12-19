@@ -405,6 +405,23 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert_eq!(t14.incremental_wiki_skip_rate, 1.0);
     assert!(t14.sidechannel_token_savings >= 0.75);
     assert_eq!(t14.eval_suite_pass_rate, 1.0);
+
+    let t15 = &summary.track15_skill_opt;
+    assert_eq!(t15.skill_pass_rate_before, 0.0);
+    assert_eq!(t15.skill_pass_rate_after, 1.0);
+    assert!(t15.mean_score_lift >= 0.40);
+    assert!(t15.tabu_skips >= 1);
+    assert_eq!(t15.stat_gate_false_promo_rate, 0.0);
+    assert!(t15.staging_rollback_exact);
+    assert_eq!(t15.harvest_secrets_redacted, 1);
+
+    let t16 = &summary.track16_drift_pack;
+    assert_eq!(t16.drift_detection_f1, 1.0);
+    assert_eq!(t16.test_examples_extracted, 2);
+    assert!(t16.multi_source_items >= 5);
+    assert!(t16.design_patterns_detected >= 3);
+    assert_eq!(t16.router_routing_acc, 1.0);
+    assert!(t16.packaged_files >= 10);
 }
 
 #[test]
@@ -504,6 +521,73 @@ fn full_snapshot_preserves_sync_manifest_log_and_compiles_wiki_and_web_routes() 
     let web_log = handle_http_request(&mut reloaded, "GET", "/log", Timestamp(155));
     assert_eq!(web_log.status, 200);
     assert!(web_log.body.contains("compile-wiki"));
+
+    let web_drift = handle_http_request(&mut reloaded, "GET", "/api/drift", Timestamp(155));
+    assert_eq!(web_drift.status, 200);
+    let web_patterns = handle_http_request(&mut reloaded, "GET", "/api/patterns", Timestamp(155));
+    assert_eq!(web_patterns.status, 200);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v4_snapshot_persists_rejected_edits_and_new_hyperedges() {
+    use agent_wiki_rs::evolve::RejectedEdit;
+
+    let dir = temp_dir("v4_snapshot");
+    let snap = dir.join("store_v4.json");
+
+    let mut wiki = AgentWiki::new();
+    let now = Timestamp(900);
+    let sk = wiki
+        .retain(NodeDraft::new(
+            NodeKind::Skill,
+            "Deploy Skill",
+            "Verify checks before deploy.",
+            now,
+        ))
+        .expect("sk")
+        .node_id;
+    let sym = wiki
+        .retain(NodeDraft::new(
+            NodeKind::Entity,
+            "run_deploy",
+            "pub fn run_deploy() {}",
+            now,
+        ))
+        .expect("sym")
+        .node_id;
+    let _ = wiki
+        .link(
+            EdgeKind::Demonstrates,
+            "demo:run_deploy",
+            vec![
+                Participant::new(sk, ParticipantRole::Subject),
+                Participant::new(sym, ParticipantRole::Object),
+            ],
+            1.15,
+            now,
+        )
+        .expect("link demo");
+    wiki.store.record_rejected_edit(RejectedEdit {
+        fingerprint: "patch_deadbeef00000001".to_string(),
+        skill_id: sk,
+        patch_summary: "+[Rules] bad edit".to_string(),
+        reason: "1 regression".to_string(),
+        failing_cases: vec!["c1".to_string()],
+        rejected_at: now,
+    });
+
+    wiki.save(&snap).expect("save v4");
+    let reloaded = AgentWiki::load(&snap).expect("load v4");
+    assert!(reloaded.store.is_edit_rejected("patch_deadbeef00000001"));
+    assert_eq!(reloaded.store.rejected_edit_count(), 1);
+    assert!(
+        reloaded
+            .store
+            .edges()
+            .any(|e| e.kind == EdgeKind::Demonstrates)
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

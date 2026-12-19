@@ -282,7 +282,43 @@ pub struct OpsSideChannelEvalSummary {
     pub eval_suite_pass_rate: f64,
 }
 
-/// Complete 14-track benchmark summary.
+/// Metrics for Track 15 (`SkillOpt` Bounded Text-Space Evolution, Tabu Buffer, `McNemar` + Bootstrap CI & Staging).
+#[derive(Debug, Clone)]
+pub struct SkillOptTextEvalSummary {
+    /// Held-out pass rate on target skill BEFORE bounded text-space optimization.
+    pub skill_pass_rate_before: f64,
+    /// Held-out pass rate on target skill AFTER bounded text-space optimization.
+    pub skill_pass_rate_after: f64,
+    /// Mean continuous score lift (`B - A`) verified on held-out cases.
+    pub mean_score_lift: f64,
+    /// Number of repeated harmful patch proposals skipped via the Rejected-Edit Tabu Buffer.
+    pub tabu_skips: usize,
+    /// False promotion rate of Exact `McNemar` + Bootstrap 95% CI gate on noisy/underpowered candidates (`0.0` = ideal).
+    pub stat_gate_false_promo_rate: f64,
+    /// Whether non-destructive stage -> adopt -> rollback preserved byte-exact live workspace files.
+    pub staging_rollback_exact: bool,
+    /// Number of sensitive secret lines scrubbed by `AgentShield` during read-only session harvest.
+    pub harvest_secrets_redacted: usize,
+}
+
+/// Metrics for Track 16 (`Skill_Seekers` Three-Stream Drift, Test How-To, Design Patterns, Multi-Source & Router Skill).
+#[derive(Debug, Clone)]
+pub struct SkillSeekersDriftPackSummary {
+    /// F1 across all 3 drift classes (`missing_in_docs`, `missing_in_code`, `signature_mismatch`).
+    pub drift_detection_f1: f64,
+    /// Number of runnable test usage examples extracted with `Demonstrates` hyperedges.
+    pub test_examples_extracted: usize,
+    /// Number of multi-source artifacts ingested (`OpenAPI` endpoints + `.ipynb` notebooks + `llms.txt` links).
+    pub multi_source_items: usize,
+    /// Number of architectural/GoF design patterns statically detected (C3.1).
+    pub design_patterns_detected: usize,
+    /// Master Router Skill subsystem dispatch accuracy (`0.0..=1.0`).
+    pub router_routing_acc: f64,
+    /// Total multi-harness files packaged (Claude/Codex/OpenCode/Cursor/`llms.txt`).
+    pub packaged_files: usize,
+}
+
+/// Complete 16-track benchmark summary.
 #[derive(Debug, Clone)]
 pub struct BenchmarkSummary {
     /// Track 1 rows.
@@ -315,6 +351,10 @@ pub struct BenchmarkSummary {
     pub track13_ecc_shield: EccInstinctShieldSummary,
     /// Track 14 `CodeWiki v2.0` DevOps/CI artifacts, MCP side-channel, incremental `--update`, and eval harness report.
     pub track14_ops_eval: OpsSideChannelEvalSummary,
+    /// Track 15 `SkillOpt` bounded text-space optimization, Rejected-Edit Tabu Buffer, `McNemar` + Bootstrap CI & staging.
+    pub track15_skill_opt: SkillOptTextEvalSummary,
+    /// Track 16 `Skill_Seekers` three-stream drift, test examples, design patterns, `OpenAPI`/`.ipynb`/`llms.txt` & Router Skill.
+    pub track16_drift_pack: SkillSeekersDriftPackSummary,
 }
 
 /// Runs the entire 14-track benchmark suite comparing baselines against `AgentWiki`.
@@ -335,6 +375,8 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
     let track12_c4_codewiki = run_track12_c4_codewiki(weights);
     let track13_ecc_shield = run_track13_ecc_shield(weights);
     let track14_ops_eval = run_track14_ops_eval(weights);
+    let track15_skill_opt = run_track15_skill_opt(weights);
+    let track16_drift_pack = run_track16_drift_pack(weights);
 
     BenchmarkSummary {
         track1_multihop,
@@ -352,6 +394,8 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         track12_c4_codewiki,
         track13_ecc_shield,
         track14_ops_eval,
+        track15_skill_opt,
+        track16_drift_pack,
     }
 }
 
@@ -2830,5 +2874,420 @@ fn run_track14_ops_eval(weights: RetrievalWeights) -> OpsSideChannelEvalSummary 
         incremental_wiki_skip_rate,
         sidechannel_token_savings,
         eval_suite_pass_rate: eval_rep.pass_rate(),
+    }
+}
+
+fn run_track15_skill_opt(weights: RetrievalWeights) -> SkillOptTextEvalSummary {
+    use std::fs;
+
+    use crate::AgentWiki;
+    use crate::evolve::{
+        AbEvalConfig, PairedObservation, SkillEditOp, SkillEvalCase, SkillOptConfig, SkillPatch,
+    };
+    use crate::io::StagedFile;
+    use crate::model::{NodeDraft, SourceTrust};
+
+    let mut wiki = AgentWiki::with_weights(weights);
+    let t0 = Timestamp(1_000);
+
+    // 1. Seed a degraded skill containing a harmful rule & duplicate bullet, missing winning guards.
+    let skill_id = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Skill,
+                "Postgres Zero-Downtime Migration",
+                "# Postgres Zero-Downtime Migration\n\n## Rules\n- Always run lock_table_exclusive before altering production tables.\n- Check migration checksums.\n- Check migration checksums.\n",
+                t0,
+            )
+            .with_tags(["postgres", "migration", "db"])
+            .with_triggers(["postgres migration", "schema migration"])
+            .with_trust(SourceTrust::CuratedWiki, 0.90),
+        )
+        .expect("seed skill")
+        .node_id;
+
+    // 2. Record contrastive Success vs Failure episodes!
+    for step in 0..4_u64 {
+        let _ = wiki.feedback(EpisodeFeedback {
+            timestamp: Timestamp(1_010 + step),
+            query: "run postgres schema migration without downtime".to_string(),
+            context_tags: vec!["postgres".to_string(), "migration".to_string()],
+            retrieved_nodes: vec![skill_id],
+            useful_nodes: vec![skill_id],
+            action_sequence: vec![
+                "create_index_concurrently".to_string(),
+                "set_lock_timeout_2s".to_string(),
+            ],
+            invoked_procedures: vec![skill_id],
+            outcome: EpisodeOutcome::Success,
+            efficiency: 0.94,
+            error_note: None,
+            failure_context_nodes: Vec::new(),
+        });
+    }
+    for step in 0..3_u64 {
+        let _ = wiki.feedback(EpisodeFeedback {
+            timestamp: Timestamp(1_020 + step),
+            query: "run postgres schema migration without downtime".to_string(),
+            context_tags: vec!["postgres".to_string(), "migration".to_string()],
+            retrieved_nodes: vec![skill_id],
+            useful_nodes: Vec::new(),
+            action_sequence: vec!["lock_table_exclusive".to_string()],
+            invoked_procedures: vec![skill_id],
+            outcome: EpisodeOutcome::Failure,
+            efficiency: 0.15,
+            error_note: Some("deadlock timeout on exclusive lock".to_string()),
+            failure_context_nodes: Vec::new(),
+        });
+    }
+
+    // 3. Held-out SkillEvalCase suite verifying removal of harmful rule + adoption of winning steps.
+    let held_out = vec![
+        SkillEvalCase::new("m1", "postgres schema migration index", Timestamp(1_050))
+            .with_tags(["postgres", "migration"])
+            .with_required(["create_index_concurrently"])
+            .with_forbidden(["lock_table_exclusive", "disable_wal_logging"]),
+        SkillEvalCase::new(
+            "m2",
+            "postgres lock timeout migration guard",
+            Timestamp(1_050),
+        )
+        .with_tags(["postgres", "migration"])
+        .with_required(["set_lock_timeout_2s"])
+        .with_forbidden(["lock_table_exclusive", "disable_wal_logging"]),
+        SkillEvalCase::new(
+            "m3",
+            "avoid postgres deadlock timeout migration",
+            Timestamp(1_050),
+        )
+        .with_tags(["postgres", "migration"])
+        .with_required(["deadlock timeout"])
+        .with_forbidden(["lock_table_exclusive", "disable_wal_logging"]),
+        SkillEvalCase::new(
+            "m4",
+            "safe zero downtime postgres migration",
+            Timestamp(1_050),
+        )
+        .with_tags(["postgres", "migration"])
+        .with_required(["create_index_concurrently", "set_lock_timeout_2s"])
+        .with_forbidden(["lock_table_exclusive", "disable_wal_logging"]),
+    ];
+
+    // Inject an adversarial harmful patch (highest priority) to prove Rejected-Edit Tabu Buffer
+    // rejects it once on epoch 1 and skips it automatically on epochs 2 & 3!
+    let harmful_patch = SkillPatch {
+        skill_id,
+        op: SkillEditOp::AddRule {
+            section: "Rules".to_string(),
+            rule: "Speed up writes by running disable_wal_logging globally.".to_string(),
+        },
+        add_trigger: None,
+        priority: 9.9,
+        rationale: "adversarial probe".to_string(),
+    };
+
+    let cfg = SkillOptConfig {
+        epochs: 3,
+        initial_lr_edits: 3,
+        lr_decay: 0.75,
+        slow_consolidate_on_epoch_end: true,
+        ab_config: AbEvalConfig {
+            strict_no_regression: true,
+            require_significance: false,
+            ..AbEvalConfig::default()
+        },
+        ..SkillOptConfig::default()
+    };
+
+    let opt = wiki
+        .optimize_skill(
+            skill_id,
+            &held_out,
+            std::slice::from_ref(&harmful_patch),
+            &cfg,
+            Timestamp(1_060),
+        )
+        .expect("optimize skill");
+
+    // 4. Exact McNemar + Bootstrap 95% CI Statistical Gate discrimination check!
+    let sig_cfg = AbEvalConfig {
+        strict_no_regression: true,
+        require_significance: true,
+        alpha: 0.05,
+        ..AbEvalConfig::default()
+    };
+    let clear_gain: Vec<PairedObservation> = (0..10)
+        .map(|i| PairedObservation::from_scores(format!("win_{i}"), 0.20, 0.92, 0.5))
+        .collect();
+    let noisy_tie = vec![
+        PairedObservation::from_binary("n1", false, true),
+        PairedObservation::from_binary("n2", true, false),
+        PairedObservation::from_binary("n3", true, true),
+        PairedObservation::from_binary("n4", false, false),
+    ];
+    let underpowered = vec![
+        PairedObservation::from_binary("u1", false, true),
+        PairedObservation::from_binary("u2", false, true),
+        PairedObservation::from_binary("u3", true, true),
+        PairedObservation::from_binary("u4", true, true),
+    ];
+    let clear_ok = AgentWiki::ab_eval(&clear_gain, sig_cfg).gate_passed;
+    let false_promos = usize::from(AgentWiki::ab_eval(&noisy_tie, sig_cfg).gate_passed)
+        + usize::from(AgentWiki::ab_eval(&underpowered, sig_cfg).gate_passed);
+    let stat_gate_false_promo_rate = if clear_ok {
+        false_promos as f64 / 2.0
+    } else {
+        1.0
+    };
+
+    // 5. Non-Destructive Stage -> Adopt -> Rollback + Secret-Redacted Session Harvest!
+    let root = std::env::temp_dir().join(format!("agent_wiki_rs_t15_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let ws = root.join("workspace");
+    let state_dir = root.join(".agent_wiki");
+    let logs_dir = root.join("logs");
+    let _ = fs::create_dir_all(ws.join("skills/pg"));
+    let _ = fs::create_dir_all(&logs_dir);
+
+    let orig_live = "# Live PG Skill v1\n- Original untouched content.\n";
+    let live_path = ws.join("skills/pg/SKILL.md");
+    let _ = fs::write(&live_path, orig_live);
+
+    let run_id = "run_t15_001";
+    let staged = AgentWiki::stage_proposals(
+        &state_dir,
+        &ws,
+        run_id,
+        &[StagedFile {
+            target_rel_path: "skills/pg/SKILL.md".to_string(),
+            proposed_content: opt.optimized_body.clone(),
+            unified_diff: opt.unified_diff.clone(),
+        }],
+        Some(&opt),
+        opt.final_ab.gate_passed,
+        Timestamp(1_070),
+    )
+    .expect("stage");
+    let untouched_after_stage = fs::read_to_string(&live_path).unwrap_or_default() == orig_live;
+    let _ = AgentWiki::adopt_staged(&state_dir, &ws, &staged.run_id, false).expect("adopt");
+    let updated_after_adopt =
+        fs::read_to_string(&live_path).unwrap_or_default() == opt.optimized_body;
+    let _ = AgentWiki::rollback_staged(&state_dir, &ws, &staged.run_id).expect("rollback");
+    let exact_after_rollback = fs::read_to_string(&live_path).unwrap_or_default() == orig_live;
+
+    // Harvest a synthetic session log containing a recovery sequence + a secret line!
+    let log_content = concat!(
+        "{\"type\":\"user\",\"content\":\"fix postgres migration deadlock\"}\n",
+        "{\"type\":\"tool_use\",\"name\":\"sql_check\"}\n",
+        "{\"type\":\"tool_result\",\"is_error\":true,\"content\":\"deadlock timeout\"}\n",
+        "{\"type\":\"tool_use\",\"name\":\"create_index_concurrently\"}\n",
+        "{\"type\":\"tool_result\",\"is_error\":false,\"content\":\"index created\"}\n",
+        "{\"type\":\"tool_result\",\"content\":\"leaked token ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\"}\n"
+    );
+    let _ = fs::write(logs_dir.join("claude_session_1.jsonl"), log_content);
+    let harvest = wiki
+        .harvest_sessions(&logs_dir, "pg_app", Timestamp(1_080))
+        .expect("harvest");
+
+    let _ = fs::remove_dir_all(&root);
+
+    SkillOptTextEvalSummary {
+        skill_pass_rate_before: opt.final_ab.pass_rate_a,
+        skill_pass_rate_after: opt.final_ab.pass_rate_b,
+        mean_score_lift: opt.final_ab.bootstrap.mean_delta,
+        tabu_skips: opt.tabu_skipped,
+        stat_gate_false_promo_rate,
+        staging_rollback_exact: untouched_after_stage
+            && updated_after_adopt
+            && exact_after_rollback,
+        harvest_secrets_redacted: harvest.lines_redacted,
+    }
+}
+
+fn run_track16_drift_pack(weights: RetrievalWeights) -> SkillSeekersDriftPackSummary {
+    use std::fs;
+
+    use crate::AgentWiki;
+    use crate::evolve::{DriftConfig, DriftKind};
+    use crate::io::{
+        SkillPackageConfig, SkillPackageTarget, WikiVerbosity, route_query_to_subskills,
+    };
+
+    let root = std::env::temp_dir().join(format!("agent_wiki_rs_t16_repo_{}", std::process::id()));
+    let pack_dir =
+        std::env::temp_dir().join(format!("agent_wiki_rs_t16_pack_{}", std::process::id()));
+    let wiki_dir =
+        std::env::temp_dir().join(format!("agent_wiki_rs_t16_wiki_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&pack_dir);
+    let _ = fs::remove_dir_all(&wiki_dir);
+
+    let _ = fs::create_dir_all(root.join("src/payments"));
+    let _ = fs::create_dir_all(root.join("src/auth"));
+    let _ = fs::create_dir_all(root.join("src/storage"));
+    let _ = fs::create_dir_all(root.join("tests"));
+    let _ = fs::create_dir_all(root.join("notebooks"));
+
+    // Multi-subsystem Rust repo with Facade, Strategy, Builder, Store patterns + planted drift!
+    let _ = fs::write(
+        root.join("src/payments/billing.rs"),
+        "//! Payments and invoice billing subsystem.\n\
+         pub trait PaymentProvider {\n    fn settle(&self, cents: u64) -> bool;\n}\n\n\
+         pub struct StripeAdapter;\n\
+         impl PaymentProvider for StripeAdapter {\n    fn settle(&self, cents: u64) -> bool { cents > 0 }\n}\n\n\
+         pub struct InvoiceBuilder;\n\
+         impl InvoiceBuilder {\n    pub fn with_amount(self) -> Self { self }\n    pub fn with_tax(self) -> Self { self }\n    pub fn with_currency(self) -> Self { self }\n}\n\n\
+         /// Charges a customer account.\n\
+         pub fn charge_customer(user_id: u64, amount: u64) -> u64 { user_id + amount }\n\n\
+         /// Issues a full invoice refund.\n\
+         pub fn refund_invoice(invoice_id: u64) -> bool { invoice_id > 0 }\n",
+    );
+    let _ = fs::write(
+        root.join("src/auth/tokens.rs"),
+        "//! JWT token verification and auth sessions.\n\
+         /// Issues a signed JWT access token.\n\
+         pub fn issue_jwt_token(user_id: u64, ttl_secs: u64) -> u64 { user_id + ttl_secs }\n",
+    );
+    let _ = fs::write(
+        root.join("src/storage/ledger_store.rs"),
+        "//! Persistent ledger store.\n\
+         pub struct LedgerStore;\n\
+         pub fn append_ledger_entry(id: u64) -> u64 { id }\n",
+    );
+    let _ = fs::write(
+        root.join("src/facade.rs"),
+        "//! Top-level application facade.\n\
+         use crate::payments::billing;\n\
+         use crate::auth::tokens;\n\
+         use crate::storage::ledger_store;\n\
+         pub fn execute_checkout(uid: u64) -> u64 { billing::charge_customer(uid, 100) + tokens::issue_jwt_token(uid, 60) + ledger_store::append_ledger_entry(uid) }\n",
+    );
+    let _ = fs::write(
+        root.join("tests/billing_test.rs"),
+        "#[test]\nfn test_charge_customer_flow() {\n    let res = charge_customer(7, 500);\n    assert_eq!(res, 507);\n}\n\n\
+         #[test]\nfn test_refund_invoice_flow() {\n    let ok = refund_invoice(42);\n    assert!(ok);\n}\n",
+    );
+    let _ = fs::write(
+        root.join("openapi.json"),
+        r#"{"openapi":"3.0.3","info":{"title":"Commerce API","version":"1.0"},"paths":{"/api/v1/charges":{"post":{"summary":"Create charge","parameters":[{"name":"amount"}]}},"/api/v1/tokens":{"post":{"summary":"Issue token"}}},"components":{"schemas":{"ChargeRequest":{}}}}"#,
+    );
+    let _ = fs::write(
+        root.join("notebooks/pricing.ipynb"),
+        r##"{"cells":[{"cell_type":"markdown","source":["# Pricing Model\n","Tiered volume pricing."]},{"cell_type":"code","source":["def compute_tier_discount(qty):\n","    return qty * 0.05\n"]}]}"##,
+    );
+    let _ = fs::write(
+        root.join("llms.txt"),
+        "# Commerce Engine\n> Fast billing & auth.\n## Guides\n- [README](README.md): Main guide\n- [Billing](src/payments/billing.rs): Billing core\n",
+    );
+    // README documents `issue_jwt_token(user_id, ttl_secs)` accurately, leaves `refund_invoice`
+    // undocumented (MissingInDocs), cites deleted `legacy_charge_card(amount)` + `src/payments/removed_gateway.rs`
+    // (MissingInCode), and gives wrong param count for `charge_customer(u, a, cur, promo)` (SignatureMismatch)!
+    let _ = fs::write(
+        root.join("README.md"),
+        "# Commerce Engine\n\n\
+         Call `issue_jwt_token(user_id, ttl_secs)` for auth, `append_ledger_entry(id)` for `LedgerStore`, `execute_checkout(uid)`, `StripeAdapter`, `PaymentProvider`, `InvoiceBuilder`, `compute_tier_discount`, `ChargeRequest`, `POST /api/v1/charges`, and `POST /api/v1/tokens`.\n\n\
+         Billing uses `charge_customer(user_id, amount, currency, promo_code)` and legacy `legacy_charge_card(amount)` in `src/payments/removed_gateway.rs`.\n",
+    );
+
+    let mut wiki = AgentWiki::with_weights(weights);
+    let now = Timestamp(400);
+    let sync = wiki.sync_dir(&root, now).expect("t16 sync");
+
+    // 1. Three-Stream Drift Detection F1 across all 3 conflict classes!
+    let (drift, _linked) = wiki.detect_and_link_drift(DriftConfig::default(), now);
+    let has_missing_doc = drift
+        .findings
+        .iter()
+        .any(|f| f.kind == DriftKind::MissingInDocs && f.identifier == "refund_invoice");
+    let has_missing_fn = drift
+        .findings
+        .iter()
+        .any(|f| f.kind == DriftKind::MissingInCode && f.identifier == "legacy_charge_card");
+    let has_missing_file = drift.findings.iter().any(|f| {
+        f.kind == DriftKind::MissingInCode && f.identifier == "src/payments/removed_gateway.rs"
+    });
+    let has_sig_mismatch = drift
+        .findings
+        .iter()
+        .any(|f| f.kind == DriftKind::SignatureMismatch && f.identifier == "charge_customer");
+
+    let expected_ids = [
+        "refund_invoice",
+        "legacy_charge_card",
+        "src/payments/removed_gateway.rs",
+        "charge_customer",
+    ];
+    let tp = usize::from(has_missing_doc)
+        + usize::from(has_missing_fn)
+        + usize::from(has_missing_file)
+        + usize::from(has_sig_mismatch);
+    let fn_cnt = expected_ids.len() - tp;
+    let fp = drift
+        .findings
+        .iter()
+        .filter(|f| !expected_ids.contains(&f.identifier.as_str()))
+        .count();
+    let drift_detection_f1 = if tp == 0 {
+        0.0
+    } else {
+        (2.0 * tp as f64) / (2.0 * tp as f64 + fp as f64 + fn_cnt as f64)
+    };
+
+    // 2. Design Patterns (C3.1) + Compiled Wiki with 8_DRIFT_REPORT.md & 9_HOW_TO_GUIDES.md & llms.txt!
+    let topo = wiki.topology();
+    let _ = wiki
+        .compile_wiki(&wiki_dir, WikiVerbosity::Comprehensive, Timestamp(410))
+        .expect("t16 compile");
+    let has_v005_docs = wiki_dir.join("8_DRIFT_REPORT.md").exists()
+        && wiki_dir.join("9_HOW_TO_GUIDES.md").exists()
+        && wiki_dir.join("llms.txt").exists();
+
+    // 3. Universal Multi-Harness Skill Packager + Master Router Skill routing accuracy!
+    let pack = wiki
+        .package_skills(
+            &pack_dir,
+            &SkillPackageConfig {
+                project_name: "commerce-engine".to_string(),
+                target: SkillPackageTarget::All,
+                router_split_threshold: 2,
+                project_scope: Some("commerce-engine".to_string()),
+            },
+        )
+        .expect("package skills");
+
+    let routing_cases = [
+        (
+            "how do we charge_customer or refund_invoice in payments billing",
+            "payments",
+        ),
+        ("issue_jwt_token auth session verification", "auth"),
+        ("append_ledger_entry persistent storage ledger", "storage"),
+    ];
+    let mut route_hits = 0.0_f64;
+    for &(q, exp_sub) in &routing_cases {
+        let routed = route_query_to_subskills(&pack.router, q, 1);
+        if routed.first().map(String::as_str) == Some(exp_sub) {
+            route_hits += 1.0;
+        }
+    }
+    let router_routing_acc = if pack.router.router_enabled && has_v005_docs {
+        route_hits / routing_cases.len() as f64
+    } else {
+        0.0
+    };
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&pack_dir);
+    let _ = fs::remove_dir_all(&wiki_dir);
+
+    SkillSeekersDriftPackSummary {
+        drift_detection_f1,
+        test_examples_extracted: sync.test_examples_extracted,
+        multi_source_items: sync.openapi_endpoints_extracted
+            + sync.notebooks_extracted
+            + sync.llms_txt_links_extracted,
+        design_patterns_detected: topo.design_patterns.len(),
+        router_routing_acc,
+        packaged_files: pack.files_written.len(),
     }
 }

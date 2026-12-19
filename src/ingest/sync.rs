@@ -15,6 +15,10 @@ use crate::graph::{HypergraphStore, retain_node};
 use crate::ingest::artifacts::{is_artifact_file, parse_artifact_file};
 use crate::ingest::boundaries::{extract_boundaries, is_sql_file, parse_sql_schema};
 use crate::ingest::code_parser::{is_supported_code_file, parse_code_file};
+use crate::ingest::examples::{
+    extract_test_examples, is_ipynb_file, is_llms_txt_file, is_openapi_file, parse_ipynb,
+    parse_llms_txt, parse_openapi_spec,
+};
 use crate::ingest::markdown_parser::parse_markdown_doc;
 use crate::model::{
     BiTemporal, EdgeKind, NodeDraft, NodeId, NodeKind, NodeStatus, Opinion, Participant,
@@ -63,6 +67,14 @@ pub struct SyncReport {
     pub sql_tables_extracted: usize,
     /// DevOps, CI/CD, container, and build artifacts extracted (`Dockerfile`, workflows, `Makefile`).
     pub artifacts_extracted: usize,
+    /// Runnable test-case usage examples extracted (`Demonstrates` hyperedges, C3.2).
+    pub test_examples_extracted: usize,
+    /// `OpenAPI` / Swagger HTTP endpoints extracted.
+    pub openapi_endpoints_extracted: usize,
+    /// Jupyter `.ipynb` notebooks ingested.
+    pub notebooks_extracted: usize,
+    /// Structured links ingested from `llms.txt` manifests.
+    pub llms_txt_links_extracted: usize,
     /// Unchanged files skipped via content hash.
     pub files_skipped: usize,
     /// Inline structured claims extracted and retained via AGM.
@@ -83,6 +95,7 @@ struct SyncState<'a> {
     pending_links: Vec<(NodeId, EdgeKind, Vec<String>)>,
     pending_calls: Vec<(NodeId, EdgeKind, String, String)>,
     pending_fks: Vec<(NodeId, String, String)>,
+    pending_demos: Vec<(NodeId, Vec<String>)>,
     report: SyncReport,
 }
 
@@ -136,6 +149,7 @@ pub fn sync_directory(
         pending_links: Vec::new(),
         pending_calls: Vec::new(),
         pending_fks: Vec::new(),
+        pending_demos: Vec::new(),
         report: SyncReport {
             files_scanned: files.len(),
             ..SyncReport::default()
@@ -155,13 +169,24 @@ pub fn sync_directory(
             continue;
         }
 
-        let is_markdown = Path::new(&rel_path)
+        let path_ref = Path::new(&rel_path);
+        let is_markdown = path_ref
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
 
         if is_markdown {
             sync_markdown_file(&mut state, &rel_path, &raw, hash);
-        } else if is_sql_file(Path::new(&rel_path)) {
+        } else if is_llms_txt_file(path_ref) {
+            sync_llms_txt_file(&mut state, &rel_path, &raw, hash);
+        } else if is_openapi_file(path_ref) {
+            if let Some(parsed_oa) = parse_openapi_spec(&rel_path, &raw) {
+                sync_openapi_file(&mut state, &rel_path, &parsed_oa, hash);
+            }
+        } else if is_ipynb_file(path_ref) {
+            if let Some(parsed_nb) = parse_ipynb(&rel_path, &raw) {
+                sync_ipynb_file(&mut state, &rel_path, &parsed_nb, hash);
+            }
+        } else if is_sql_file(path_ref) {
             sync_sql_file(&mut state, &rel_path, &raw, hash);
         } else if let Some(parsed_art) = parse_artifact_file(&rel_path, &raw) {
             sync_artifact_file(&mut state, &rel_path, &parsed_art, hash);
@@ -354,6 +379,35 @@ pub fn sync_directory(
                 .is_ok()
         {
             state.report.edges_wired += 1;
+        }
+    }
+
+    // Pass 5: resolve test-driven usage examples into `Demonstrates` hyperedges!
+    let pending_demos = std::mem::take(&mut state.pending_demos);
+    for (example_id, symbols) in pending_demos {
+        let mut linked = std::collections::BTreeSet::new();
+        for sym in symbols {
+            let key = sym.to_ascii_lowercase();
+            if let Some(&sym_id) = state.symbol_index.get(&key)
+                && sym_id != example_id
+                && linked.insert(sym_id)
+                && state
+                    .store
+                    .add_hyperedge(
+                        EdgeKind::Demonstrates,
+                        format!("demonstrates:{sym}"),
+                        vec![
+                            Participant::new(example_id, ParticipantRole::Subject),
+                            Participant::new(sym_id, ParticipantRole::Object),
+                        ],
+                        1.15,
+                        Opinion::from_source(SourceTrust::VerifiedTest, 0.95),
+                        BiTemporal::at(state.now),
+                    )
+                    .is_ok()
+            {
+                state.report.edges_wired += 1;
+            }
         }
     }
 
@@ -652,6 +706,69 @@ fn sync_code_file(
         state.report.boundaries_extracted += 1;
     }
 
+    // Extract runnable test-case usage examples (`Demonstrates` hyperedges, C3.2).
+    for ex in extract_test_examples(rel_path, parsed.language, raw)
+        .into_iter()
+        .take(12)
+    {
+        let loc = format!("{}:{}", ex.file, ex.line);
+        let mut ex_body = format!("Grounded usage example `{}` from `{loc}`.\n", ex.name);
+        if !ex.exercised_symbols.is_empty() {
+            let _ = writeln!(ex_body, "Exercises: {}", ex.exercised_symbols.join(", "));
+        }
+        if !ex.assertions.is_empty() {
+            let _ = writeln!(ex_body, "Assertions: {}", ex.assertions.join(" | "));
+        }
+        let _ = writeln!(ex_body, "\n```{}\n{}\n```", ex.language, ex.snippet);
+        let ex_digest = format!(
+            "How-To test `{}` at `{loc}` exercising {}",
+            ex.name,
+            if ex.exercised_symbols.is_empty() {
+                parsed.module_name.clone()
+            } else {
+                ex.exercised_symbols
+                    .iter()
+                    .take(4)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        );
+        let ex_id = state.store.insert_raw_node(
+            NodeDraft::new(
+                NodeKind::WikiPage,
+                format!("Example {}", ex.name),
+                ex_body,
+                state.now,
+            )
+            .with_digest(ex_digest)
+            .with_tags(["test-example", "how-to", parsed.language])
+            .with_trust(SourceTrust::VerifiedTest, 0.95)
+            .with_source_loc(loc),
+        );
+        if state
+            .store
+            .add_hyperedge(
+                EdgeKind::CodeDefines,
+                format!("defines_test:{}", ex.name),
+                vec![
+                    Participant::new(mod_id, ParticipantRole::Subject),
+                    Participant::new(ex_id, ParticipantRole::Object),
+                ],
+                1.0,
+                Opinion::from_source(SourceTrust::VerifiedTest, 0.95),
+                BiTemporal::at(state.now),
+            )
+            .is_ok()
+        {
+            state.report.edges_wired += 1;
+        }
+        if !ex.exercised_symbols.is_empty() {
+            state.pending_demos.push((ex_id, ex.exercised_symbols));
+        }
+        state.report.test_examples_extracted += 1;
+    }
+
     if !parsed.imports.is_empty() {
         state
             .pending_links
@@ -806,6 +923,261 @@ fn sync_artifact_file(
     state.report.artifacts_extracted += 1;
 }
 
+fn sync_llms_txt_file(state: &mut SyncState<'_>, rel_path: &str, raw: &str, hash: u64) {
+    let parsed = parse_llms_txt(raw);
+    let mut body = format!("# {}\n\n{}\n\n", parsed.title, parsed.summary);
+    let mut link_targets = Vec::new();
+    for lk in &parsed.links {
+        let _ = writeln!(
+            body,
+            "- [{}] **{}** (`{}`): {}",
+            lk.section, lk.title, lk.target, lk.description
+        );
+        link_targets.push(lk.target.clone());
+    }
+    let digest = format!(
+        "llms.txt index `{}` ({} links): {}",
+        parsed.title,
+        parsed.links.len(),
+        parsed.summary
+    );
+    let draft = NodeDraft::new(NodeKind::WikiPage, parsed.title.clone(), body, state.now)
+        .with_digest(digest)
+        .with_tags(["llms-txt", "docs", "index"])
+        .with_trust(SourceTrust::HumanSpec, 0.94)
+        .with_source_loc(format!("{rel_path}:1"));
+
+    let id = upsert_synced_node(
+        state.store,
+        state.manifest,
+        rel_path,
+        draft,
+        SourceTrust::HumanSpec,
+        state.now,
+    );
+    state
+        .manifest
+        .entries
+        .insert(rel_path.to_string(), (hash, id));
+    register_path_keys(&mut state.title_or_path_index, rel_path, id);
+    if !link_targets.is_empty() {
+        state
+            .pending_links
+            .push((id, EdgeKind::WikiLink, link_targets));
+    }
+    state.report.llms_txt_links_extracted += parsed.links.len();
+    state.report.files_synced += 1;
+}
+
+fn sync_openapi_file(
+    state: &mut SyncState<'_>,
+    rel_path: &str,
+    parsed: &crate::ingest::examples::ParsedOpenApi,
+    hash: u64,
+) {
+    let mut body = format!(
+        "OpenAPI Specification `{}` v{} (`{rel_path}`)\n\n## Endpoints ({})\n",
+        parsed.title,
+        parsed.version,
+        parsed.endpoints.len()
+    );
+    for ep in &parsed.endpoints {
+        let _ = writeln!(body, "- `{} {}` — {}", ep.method, ep.path, ep.summary);
+    }
+    if !parsed.schemas.is_empty() {
+        let _ = writeln!(body, "\n## Schemas\n- {}", parsed.schemas.join(", "));
+    }
+    let spec_draft = NodeDraft::new(
+        NodeKind::Entity,
+        format!("OpenAPI {}", parsed.title),
+        body,
+        state.now,
+    )
+    .with_digest(format!(
+        "OpenAPI `{}` v{} ({} endpoints, {} schemas)",
+        parsed.title,
+        parsed.version,
+        parsed.endpoints.len(),
+        parsed.schemas.len()
+    ))
+    .with_tags(["openapi-spec", "api"])
+    .with_trust(SourceTrust::HumanSpec, 0.96)
+    .with_source_loc(format!("{rel_path}:1"));
+
+    let spec_id = upsert_synced_node(
+        state.store,
+        state.manifest,
+        rel_path,
+        spec_draft,
+        SourceTrust::HumanSpec,
+        state.now,
+    );
+    state
+        .manifest
+        .entries
+        .insert(rel_path.to_string(), (hash, spec_id));
+    register_path_keys(&mut state.title_or_path_index, rel_path, spec_id);
+
+    for ep in &parsed.endpoints {
+        let ep_name = format!("{} {}", ep.method, ep.path);
+        let ep_body = format!(
+            "OpenAPI endpoint `{ep_name}` defined in `{rel_path}`.\nSummary: {}\nParameters: {}",
+            ep.summary,
+            if ep.parameters.is_empty() {
+                "none".to_string()
+            } else {
+                ep.parameters.join(", ")
+            }
+        );
+        let ep_id = state.store.insert_raw_node(
+            NodeDraft::new(
+                NodeKind::Entity,
+                format!("Boundary [http] {ep_name}"),
+                ep_body,
+                state.now,
+            )
+            .with_digest(format!("HTTP {ep_name} — {}", ep.summary))
+            .with_tags(["boundary", "http", "openapi"])
+            .with_trust(SourceTrust::HumanSpec, 0.96)
+            .with_source_loc(format!("{rel_path}:1")),
+        );
+        if state
+            .store
+            .add_hyperedge(
+                EdgeKind::CodeDefines,
+                format!("exposes:{ep_name}"),
+                vec![
+                    Participant::new(spec_id, ParticipantRole::Subject),
+                    Participant::new(ep_id, ParticipantRole::Object),
+                ],
+                1.05,
+                Opinion::from_source(SourceTrust::HumanSpec, 0.96),
+                BiTemporal::at(state.now),
+            )
+            .is_ok()
+        {
+            state.report.edges_wired += 1;
+        }
+        state.report.openapi_endpoints_extracted += 1;
+        state.report.boundaries_extracted += 1;
+    }
+
+    for schema in &parsed.schemas {
+        let s_id = state.store.insert_raw_node(
+            NodeDraft::new(
+                NodeKind::Entity,
+                schema.clone(),
+                format!("OpenAPI schema model `{schema}` declared in `{rel_path}`."),
+                state.now,
+            )
+            .with_digest(format!("OpenAPI schema `{schema}` (`{rel_path}`)"))
+            .with_tags(["openapi", "schema", "code"])
+            .with_trust(SourceTrust::HumanSpec, 0.94)
+            .with_source_loc(format!("{rel_path}:1")),
+        );
+        state
+            .symbol_index
+            .entry(schema.to_ascii_lowercase())
+            .or_insert(s_id);
+        let _ = state.store.add_hyperedge(
+            EdgeKind::CodeDefines,
+            format!("defines_schema:{schema}"),
+            vec![
+                Participant::new(spec_id, ParticipantRole::Subject),
+                Participant::new(s_id, ParticipantRole::Object),
+            ],
+            1.0,
+            Opinion::default(),
+            BiTemporal::at(state.now),
+        );
+    }
+
+    state.report.files_synced += 1;
+}
+
+fn sync_ipynb_file(
+    state: &mut SyncState<'_>,
+    rel_path: &str,
+    parsed: &crate::ingest::examples::ParsedNotebook,
+    hash: u64,
+) {
+    let mut body = format!("# {}\n\n", parsed.title);
+    if !parsed.markdown_body.is_empty() {
+        body.push_str(&parsed.markdown_body);
+        body.push_str("\n\n");
+    }
+    if !parsed.code_body.is_empty() {
+        let _ = writeln!(
+            body,
+            "## Code Cells\n\n```python\n{}\n```",
+            parsed.code_body
+        );
+    }
+    let draft = NodeDraft::new(
+        NodeKind::WikiPage,
+        format!("Notebook {}", parsed.title),
+        body,
+        state.now,
+    )
+    .with_digest(format!(
+        "Jupyter notebook `{}` ({} cells, {} symbols) at `{rel_path}`",
+        parsed.title,
+        parsed.cell_count,
+        parsed.code_symbols.len()
+    ))
+    .with_tags(["notebook", "python", "ipynb"])
+    .with_trust(SourceTrust::CuratedWiki, 0.90)
+    .with_source_loc(format!("{rel_path}:1"));
+
+    let nb_id = upsert_synced_node(
+        state.store,
+        state.manifest,
+        rel_path,
+        draft,
+        SourceTrust::CuratedWiki,
+        state.now,
+    );
+    state
+        .manifest
+        .entries
+        .insert(rel_path.to_string(), (hash, nb_id));
+    register_path_keys(&mut state.title_or_path_index, rel_path, nb_id);
+
+    for sym in &parsed.code_symbols {
+        let s_id = state.store.insert_raw_node(
+            NodeDraft::new(
+                NodeKind::Entity,
+                sym.clone(),
+                format!("Python symbol `{sym}` defined in Jupyter notebook `{rel_path}`."),
+                state.now,
+            )
+            .with_digest(format!("notebook symbol `{sym}` at `{rel_path}`"))
+            .with_tags(["python", "notebook", "code"])
+            .with_trust(SourceTrust::CuratedWiki, 0.90)
+            .with_source_loc(format!("{rel_path}:1")),
+        );
+        state
+            .symbol_index
+            .entry(sym.to_ascii_lowercase())
+            .or_insert(s_id);
+        let _ = state.store.add_hyperedge(
+            EdgeKind::CodeDefines,
+            format!("notebook_defines:{sym}"),
+            vec![
+                Participant::new(nb_id, ParticipantRole::Subject),
+                Participant::new(s_id, ParticipantRole::Object),
+            ],
+            1.0,
+            Opinion::default(),
+            BiTemporal::at(state.now),
+        );
+        state.report.symbols_extracted += 1;
+    }
+
+    state.report.notebooks_extracted += 1;
+    state.report.files_synced += 1;
+}
+
 fn upsert_synced_node(
     store: &mut HypergraphStore,
     manifest: &SyncManifest,
@@ -879,6 +1251,9 @@ fn collect_repo_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>)
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
             if (is_md
+                || is_llms_txt_file(&path)
+                || is_openapi_file(&path)
+                || is_ipynb_file(&path)
                 || is_supported_code_file(&path)
                 || is_sql_file(&path)
                 || is_artifact_file(&path))

@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::error::{Result, WikiError};
-use crate::evolve::{Instinct, InstinctScope};
+use crate::evolve::{Instinct, InstinctScope, RejectedEdit};
 use crate::graph::{EpisodeOutcome, EpisodeRecord, HypergraphStore};
 use crate::ingest::SyncManifest;
 use crate::io::json::JsonValue;
@@ -320,14 +320,41 @@ pub fn save_full_snapshot(
         })
         .collect();
 
+    let rejected_arr: Vec<JsonValue> = store
+        .rejected_edits()
+        .map(|re| {
+            JsonValue::object(vec![
+                ("fingerprint", JsonValue::String(re.fingerprint.clone())),
+                ("skill_id", JsonValue::Number(re.skill_id.raw() as f64)),
+                ("patch_summary", JsonValue::String(re.patch_summary.clone())),
+                ("reason", JsonValue::String(re.reason.clone())),
+                (
+                    "failing_cases",
+                    JsonValue::Array(
+                        re.failing_cases
+                            .iter()
+                            .cloned()
+                            .map(JsonValue::String)
+                            .collect(),
+                    ),
+                ),
+                (
+                    "rejected_at",
+                    JsonValue::Number(re.rejected_at.raw() as f64),
+                ),
+            ])
+        })
+        .collect();
+
     let root = JsonValue::object(vec![
-        ("schema_version", JsonValue::Number(3.0)),
+        ("schema_version", JsonValue::Number(4.0)),
         ("nodes", JsonValue::Array(nodes)),
         ("edges", JsonValue::Array(edges)),
         ("episodes", JsonValue::Array(episodes)),
         ("operation_log", JsonValue::Array(op_log)),
         ("unresolved_links", JsonValue::Array(unresolved)),
         ("instincts", JsonValue::Array(instincts_arr)),
+        ("rejected_edits", JsonValue::Array(rejected_arr)),
         ("sync_manifest", manifest_obj),
     ]);
 
@@ -708,6 +735,39 @@ pub fn load_full_snapshot(path: impl AsRef<Path>) -> Result<(HypergraphStore, Sy
         }
     }
 
+    if let Some(arr) = root.field("rejected_edits").and_then(JsonValue::as_array) {
+        for item in arr {
+            let Some(fp) = item.field("fingerprint").and_then(JsonValue::as_str) else {
+                continue;
+            };
+            let old_sid = item
+                .field("skill_id")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0);
+            let mapped_sid = id_map.get(&old_sid).copied().unwrap_or(NodeId(old_sid));
+            store.record_rejected_edit(RejectedEdit {
+                fingerprint: fp.to_string(),
+                skill_id: mapped_sid,
+                patch_summary: item
+                    .field("patch_summary")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                reason: item
+                    .field("reason")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                failing_cases: extract_str_array(item.field("failing_cases")),
+                rejected_at: Timestamp(
+                    item.field("rejected_at")
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(0),
+                ),
+            });
+        }
+    }
+
     if let Some(JsonValue::Object(map)) = root.field("sync_manifest") {
         for (rel, val) in map {
             if let (Some(hash_hex), Some(old_nid)) = (
@@ -796,6 +856,8 @@ fn parse_edge_kind(s: &str) -> EdgeKind {
         "code_calls" => EdgeKind::CodeCalls,
         "code_extends" => EdgeKind::CodeExtends,
         "schema_references" => EdgeKind::SchemaReferences,
+        "demonstrates" => EdgeKind::Demonstrates,
+        "doc_drifts_from" => EdgeKind::DocDriftsFrom,
         _ => EdgeKind::WikiLink,
     }
 }

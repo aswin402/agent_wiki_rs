@@ -4,6 +4,7 @@
 pub mod artifacts;
 pub mod boundaries;
 pub mod code_parser;
+pub mod examples;
 pub mod markdown_parser;
 pub mod sync;
 pub mod transcript;
@@ -14,6 +15,11 @@ pub use boundaries::{
     is_sql_file, parse_sql_schema,
 };
 pub use code_parser::{CodeSymbol, ParsedCodeFile, is_supported_code_file, parse_code_file};
+pub use examples::{
+    LlmsTxtLink, OpenApiEndpoint, ParsedLlmsTxt, ParsedNotebook, ParsedOpenApi, TestExample,
+    extract_test_examples, is_ipynb_file, is_llms_txt_file, is_openapi_file, parse_ipynb,
+    parse_llms_txt, parse_openapi_spec, render_how_to_guides_md,
+};
 pub use markdown_parser::{ParsedDoc, parse_markdown_doc};
 pub use sync::{SyncManifest, SyncReport, sync_directory};
 pub use transcript::{

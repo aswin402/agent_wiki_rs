@@ -60,6 +60,21 @@ pub struct ModuleMetrics {
     pub complexity: u32,
 }
 
+/// Statically detected architectural or `GoF` design pattern (`Skill_Seekers` C3.1-inspired).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DesignPatternFinding {
+    /// Pattern name (`Facade`, `Strategy`, `Builder`, `Repository/Store`, `Pipeline`, `Adapter`, `Observer/Hook`, `Factory`).
+    pub pattern: &'static str,
+    /// Anchor module or symbol node ID.
+    pub node_id: NodeId,
+    /// Node title.
+    pub title: String,
+    /// Concise structural evidence.
+    pub evidence: String,
+    /// Confidence score in `(0.0, 1.0]`.
+    pub confidence: f64,
+}
+
 /// Holistic topological architecture analysis produced by [`analyze_topology`].
 #[derive(Debug, Clone, Default)]
 pub struct ArchitectureTopology {
@@ -77,6 +92,8 @@ pub struct ArchitectureTopology {
     pub subsystems: BTreeMap<String, Vec<NodeId>>,
     /// Modules exceeding complexity threshold (`(node_id, complexity)`).
     pub high_complexity_modules: Vec<(NodeId, u32)>,
+    /// Statically detected architectural & `GoF` design patterns (C3.1).
+    pub design_patterns: Vec<DesignPatternFinding>,
 }
 
 /// Categorized reverse-dependency blast radius produced by [`analyze_impact`].
@@ -336,6 +353,8 @@ pub fn analyze_topology(
     });
     high_complexity_modules.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
+    let design_patterns = detect_design_patterns(store, &modules, &deps, &subsystems);
+
     ArchitectureTopology {
         modules,
         entry_points,
@@ -344,7 +363,191 @@ pub fn analyze_topology(
         bottom_up_order,
         subsystems,
         high_complexity_modules,
+        design_patterns,
     }
+}
+
+/// Statically detects architectural & `GoF` design patterns from hypergraph topology and symbol structure (C3.1).
+#[must_use]
+pub fn detect_design_patterns(
+    store: &HypergraphStore,
+    modules: &[ModuleMetrics],
+    deps: &BTreeMap<NodeId, BTreeSet<NodeId>>,
+    subsystems: &BTreeMap<String, Vec<NodeId>>,
+) -> Vec<DesignPatternFinding> {
+    let mut findings = Vec::new();
+    let mut seen: BTreeSet<(&'static str, NodeId)> = BTreeSet::new();
+
+    // 1. Facade: module delegating to >= 3 distinct subsystems (or high fan-out entry point).
+    let mod_sub: BTreeMap<NodeId, &str> = modules
+        .iter()
+        .map(|m| (m.node_id, m.subsystem.as_str()))
+        .collect();
+    for m in modules {
+        let target_subs: BTreeSet<&str> = deps
+            .get(&m.node_id)
+            .into_iter()
+            .flatten()
+            .filter_map(|t| mod_sub.get(t).copied())
+            .filter(|&s| s != m.subsystem)
+            .collect();
+        if target_subs.len() >= 3 && seen.insert(("Facade", m.node_id)) {
+            findings.push(DesignPatternFinding {
+                pattern: "Facade",
+                node_id: m.node_id,
+                title: m.title.clone(),
+                evidence: format!(
+                    "Delegates across {} subsystems ({})",
+                    target_subs.len(),
+                    target_subs.into_iter().collect::<Vec<_>>().join(", ")
+                ),
+                confidence: 0.90,
+            });
+        }
+    }
+
+    // 2. Strategy / Pluggable Interface: trait or interface implemented via `CodeExtends`.
+    let mut trait_impls: BTreeMap<NodeId, usize> = BTreeMap::new();
+    for edge in store.edges() {
+        if edge.kind == EdgeKind::CodeExtends
+            && let Some(parent) = edge
+                .participants
+                .iter()
+                .find(|p| p.role == ParticipantRole::Object)
+                .map(|p| p.node)
+        {
+            *trait_impls.entry(parent).or_default() += 1;
+        }
+    }
+    for (parent_id, impl_count) in trait_impls {
+        if let Some(node) = store.node(parent_id)
+            && node.status == NodeStatus::Active
+            && seen.insert(("Strategy", parent_id))
+        {
+            findings.push(DesignPatternFinding {
+                pattern: "Strategy",
+                node_id: parent_id,
+                title: node.title.clone(),
+                evidence: format!("Trait/interface with {impl_count} concrete implementor(s)"),
+                confidence: if impl_count >= 2 { 0.92 } else { 0.78 },
+            });
+        }
+    }
+
+    // 3. Symbol & Module structural heuristics: Builder, Repository/Store, Adapter, Observer/Hook, Factory.
+    for node in store.nodes() {
+        if node.status != NodeStatus::Active {
+            continue;
+        }
+        let low_title = node.title.to_ascii_lowercase();
+        let low_body = node.content.full.to_ascii_lowercase();
+
+        if node.tags.iter().any(|t| t == "code") {
+            let is_mod = node.title.starts_with("Module ");
+            let with_count = low_body.matches("fn with_").count()
+                + low_body.matches("def with_").count()
+                + low_body.matches(".with_").count();
+            if (low_title.contains("builder") || low_title.contains("draft") || with_count >= 3)
+                && seen.insert(("Builder", node.id))
+            {
+                findings.push(DesignPatternFinding {
+                    pattern: "Builder",
+                    node_id: node.id,
+                    title: node.title.clone(),
+                    evidence: format!(
+                        "Fluent builder/draft construction (`with_*` count={with_count})"
+                    ),
+                    confidence: 0.85,
+                });
+            }
+
+            if (low_title.contains("store") || low_title.contains("repository"))
+                && !low_title.contains("restore")
+                && seen.insert(("Repository/Store", node.id))
+            {
+                findings.push(DesignPatternFinding {
+                    pattern: "Repository/Store",
+                    node_id: node.id,
+                    title: node.title.clone(),
+                    evidence: "Centralized indexed state & query store".to_string(),
+                    confidence: 0.88,
+                });
+            }
+
+            if (low_title.contains("adapter")
+                || low_title.contains("mcp")
+                || low_title.contains("http"))
+                && is_mod
+                && seen.insert(("Adapter", node.id))
+            {
+                findings.push(DesignPatternFinding {
+                    pattern: "Adapter",
+                    node_id: node.id,
+                    title: node.title.clone(),
+                    evidence: "External protocol / boundary adapter module".to_string(),
+                    confidence: 0.82,
+                });
+            }
+
+            if (low_title.contains("hook") || low_title.contains("observer"))
+                && is_mod
+                && seen.insert(("Observer/Hook", node.id))
+            {
+                findings.push(DesignPatternFinding {
+                    pattern: "Observer/Hook",
+                    node_id: node.id,
+                    title: node.title.clone(),
+                    evidence: "Event-driven lifecycle hook / observer handler".to_string(),
+                    confidence: 0.86,
+                });
+            }
+
+            if low_title.contains("factory") && seen.insert(("Factory", node.id)) {
+                findings.push(DesignPatternFinding {
+                    pattern: "Factory",
+                    node_id: node.id,
+                    title: node.title.clone(),
+                    evidence: "Factory constructor abstraction".to_string(),
+                    confidence: 0.84,
+                });
+            }
+        }
+    }
+
+    // 4. Pipeline: subsystem with >= 3 layered modules spanning distinct bottom-up depths.
+    for (sub_name, mids) in subsystems {
+        if mids.len() >= 3 {
+            let depths: BTreeSet<usize> = modules
+                .iter()
+                .filter(|m| m.subsystem == *sub_name)
+                .map(|m| m.bottom_up_depth)
+                .collect();
+            if depths.len() >= 2
+                && let Some(&anchor) = mids.first()
+                && seen.insert(("Pipeline", anchor))
+            {
+                findings.push(DesignPatternFinding {
+                    pattern: "Pipeline",
+                    node_id: anchor,
+                    title: format!("Subsystem `{sub_name}`"),
+                    evidence: format!(
+                        "{} modules arranged across {} topological stages",
+                        mids.len(),
+                        depths.len()
+                    ),
+                    confidence: 0.84,
+                });
+            }
+        }
+    }
+
+    findings.sort_by(|a, b| {
+        b.confidence
+            .total_cmp(&a.confidence)
+            .then_with(|| a.pattern.cmp(b.pattern))
+            .then_with(|| a.title.cmp(&b.title))
+    });
+    findings
 }
 
 /// Computes the transitive reverse-dependency blast radius for modified files, modules, or symbols.

@@ -6,6 +6,44 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.0.5] - 2026-12-19
+
+Major self-evolving skill optimization, statistical gating, doc-vs-code drift detection, and universal multi-harness skill packaging upgrade integrating the highest-leverage mechanisms from **`microsoft/SkillOpt`** *(arXiv:2605.23904 + `skillopt-sleep` + `evalkit`)* and **`yusufkaraaslan/Skill_Seekers`** *(v2/v3 + C3.1–C3.3)* — still 100% pure-`std` safe Rust (`unsafe_code = "forbid"`, **0 external crates**).
+
+### ✨ New Features
+
+- **Exact Paired A/B Statistical Engine (`src/evolve/stats.rs`, `agent-wiki ab-eval`)**
+  - Zero-dependency log-space **Exact Two-Sided & One-Sided `McNemar`'s Test** plus Edwards continuity-corrected $\chi^2$ on discordant binary pairs (`b` improvements vs. `c` regressions).
+  - Deterministic `SplitMix64` **Paired Percentile Bootstrap 95% Confidence Interval** over continuous score deltas with strict zero-regression (`c == 0`) and significance gating (`0.0%` false promotion rate on noisy/underpowered candidates).
+- **Bounded Text-Space Skill Optimizer & Persistent Rejected-Edit Tabu Buffer (`src/evolve/skill_opt.rs`, `src/graph/store.rs`, `agent-wiki skill-opt`, MCP `wiki_skill_opt`)**
+  - Treats `Skill` node Markdown rules as discrete trainable text with atomic patch algebra (`AddRule`, `ReplaceRule`, `DeleteRule`, `CompactDuplicates`) clipped by a decaying **textual learning-rate (`lr`)** edit budget per epoch.
+  - Contrastive trajectory mining diffs `Success` vs. `Failure` episodes, `SkillFailsUnder` pitfalls, confirmed instincts, and house-rule preferences; refreshes `L1` digest automatically when rules are edited or deleted so purged harmful directives never linger.
+  - Gate-rejected edits are fingerprinted into a persistent **Rejected-Edit Tabu Buffer** (persisted in **v4 JSON snapshots**, `src/io/persistence.rs`), preventing circular oscillation across epochs.
+- **Non-Destructive Staged Proposals, Atomic Adopt/Rollback & Multi-Harness Session Harvester (`src/io/staging.rs`, `agent-wiki sleep|adopt|rollback`)**
+  - Stages proposed `SKILL.md` / `AGENTS.md` replacements, unified `diff.patch`, `report.md`, and `manifest.json` under `.agent_wiki/staging/<run_id>/` without mutating live workspace files.
+  - `adopt` atomically backs up pre-existing targets to `.agent_wiki/backups/<run_id>/` first; `rollback` restores byte-identical original state and removes newly created files.
+  - Read-only JSONL session harvester ingests `.agent_wiki/observations.jsonl`, Claude Code, Codex, and OpenCode logs into episodes & recovery instincts while scrubbing secrets via `AgentShield`.
+- **Three-Stream Doc-vs-Code Automated Drift Detector & Lint Check #9 (`src/evolve/drift.rs`, `src/evolve/lint.rs`, `agent-wiki drift`, MCP `wiki_drift`, Web `/api/drift`)**
+  - Cross-checks Docs/Skills against parsed code symbols and external boundaries to surface **`missing_in_docs`**, **`missing_in_code`**, and **`signature_mismatch`** (`1.000` F1), wires `EdgeKind::DocDriftsFrom`, and emits **`8_DRIFT_REPORT.md`** in `compile-wiki`.
+- **C3.2/C3.3 Test-Driven Example Extraction + Pure-`std` `OpenAPI` / `.ipynb` / `llms.txt` Ingestion (`src/ingest/examples.rs`, `src/ingest/sync.rs`)**
+  - Extracts runnable test cases (`#[test]`, `def test_`, `it(`, `test(`, `func Test`, `@Test`), links them via `EdgeKind::Demonstrates` hyperedges to exercised symbols, and compiles grounded tutorials into **`9_HOW_TO_GUIDES.md`**.
+  - Pure-`std` parsers ingest `OpenAPI` 3.x / Swagger 2.0 JSON & YAML specs (into HTTP boundaries & schemas), Jupyter `.ipynb` notebooks (markdown + Python code symbols), and `llms.txt` indexes.
+- **C3.1 Static Architectural Design-Pattern Detection (`src/graph/topology.rs`, Web `/api/patterns`)**
+  - Statically identifies `Facade`, `Strategy`, `Builder`, `Repository/Store`, `Pipeline`, `Adapter`, `Observer/Hook`, and `Factory` patterns across hypergraph topology and symbol structure, surfaced in `2_ARCHITECTURE.md` and packaged skills.
+- **Universal Multi-Harness Skill Compiler, Master Router Skill & `llms.txt` Emitter (`src/io/skill_packager.rs`, `agent-wiki package-skills`, MCP `wiki_package_skills`)**
+  - Compiles drop-in skill bundles for **Claude Code** (`.claude/skills/`), **Codex CLI** (`.codex/skills/`), **OpenCode** (`.opencode/skills/`), **Cursor** (`.cursor/rules/*.mdc`), and **`llms.txt` + `llms-full.txt`**.
+  - Auto-splits multi-subsystem repos behind a **Master Router `SKILL.md`** with deterministic keyword/symbol routing (`100.0%` subsystem dispatch accuracy).
+  - Expanded MCP JSON-RPC 2.0 server from 16 → **19 tools** (`wiki_drift`, `wiki_skill_opt`, `wiki_package_skills`) and hyperedge taxonomy from 17 → **19 typed edges** (`Demonstrates`, `DocDriftsFrom`).
+
+### 📊 Benchmark Highlights (`v0.0.5` — Expanded 14 → 16 Tracks)
+
+- **Zero regressions across Tracks 1–14** (`561 µs` search p50 @ 500n, `833 µs` @ 2k, `1.90 ms` @ 10k nodes; `100%` Recall@5 / 3-Hop / Temporal / ConflictF1 / AspectCov / Synonym@3 / Abstention / `file:line` / 3-Pass DeepResearch / SCC F1 / Blast-Radius / C4 Rubric / Shield F1 / PreCompact / Eval).
+- **Track 15 (`SkillOpt` Bounded Text-Space Evolution, Tabu Buffer, `McNemar`+CI & Staging)**: Held-out skill pass rate **`0.0% → 100.0%`** (**Mean Score Lift `+0.750`**), **`2` tabu repeat skips**, **`0.0%` statistical gate false-promotion rate**, exact `stage → adopt → rollback` restoration, `1/1` secret line scrubbed during read-only session harvest.
+- **Track 16 (`Skill_Seekers` Three-Stream Drift, Test How-To, Patterns & Router Packaging)**: **`1.000` Three-Stream Drift F1**, `2` test examples wired (`Demonstrates`), `5` multi-source items (`OpenAPI`/`.ipynb`/`llms.txt`), `5` C3.1 design patterns detected, **`100.0%` Master Router dispatch accuracy**, `28` multi-harness files packaged.
+- **39 unit & integration tests** passing with zero `clippy::pedantic` or `rustdoc` warnings.
+
+---
+
 ## [0.0.4] - 2026-12-19
 
 Major harness-runtime, continuous-learning, security, and DevOps-awareness upgrade integrating the highest-leverage mechanisms from **`affaan-m/ecc` (Everything Claude Code)** and **`FSoft-AI4Code/CodeWiki v2.0`** — still 100% pure-`std` safe Rust (`unsafe_code = "forbid"`, **0 external crates**).

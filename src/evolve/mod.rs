@@ -3,6 +3,7 @@
 //! declarative evals, and held-out Pareto validation gates.
 
 pub mod dream;
+pub mod drift;
 pub mod eval_harness;
 pub mod feedback;
 pub mod file_back;
@@ -10,9 +11,15 @@ pub mod gate;
 pub mod instincts;
 pub mod lint;
 pub mod shield;
+pub mod skill_opt;
+pub mod stats;
 pub mod workflow_miner;
 
 pub use dream::{DreamConfig, DreamReport, run_dream_cycle};
+pub use drift::{
+    DriftConfig, DriftFinding, DriftKind, DriftReport, DriftSeverity, attach_drift_edges,
+    detect_doc_code_drift,
+};
 pub use eval_harness::{
     EvalCase, EvalCaseResult, EvalSuiteReport, parse_eval_suite_json, run_eval_suite,
 };
@@ -33,5 +40,13 @@ pub use lint::{
 pub use shield::{
     SecurityCategory, SecurityFinding, SecuritySeverity, ShieldReport, enforce_shield_quarantine,
     scan_store_security, scan_text_security,
+};
+pub use skill_opt::{
+    RejectedEdit, SkillEditOp, SkillEvalCase, SkillOptConfig, SkillOptReport, SkillPatch,
+    evaluate_skill_cases, optimize_skill_text, propose_contrastive_patches, render_unified_diff,
+};
+pub use stats::{
+    AbEvalConfig, AbEvalReport, BootstrapCi, McNemarResult, PairedObservation, evaluate_paired_ab,
+    exact_mcnemar, paired_bootstrap_ci, parse_paired_observations_json,
 };
 pub use workflow_miner::{InducedWorkflow, MinerConfig, mine_workflows};

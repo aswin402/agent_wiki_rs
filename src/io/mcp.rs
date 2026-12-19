@@ -1,6 +1,7 @@
 //! Stdio Model Context Protocol (MCP) JSON-RPC 2.0 server for AI agent harnesses
 //! (Claude Code, Codex CLI, `OpenCode`, Hermes Agent, Oh My Pi, Mercury Agent, Prime Agent).
 
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -8,10 +9,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::Result;
 use crate::evolve::{
-    DreamConfig, EpisodeFeedback, FileBackRequest, InstinctConfig, LintConfig,
-    active_instincts_for_project, enforce_shield_quarantine, evolve_instincts_to_skills,
-    file_back_synthesis, observe_instinct, record_episode_feedback, run_dream_cycle,
-    run_structural_lint, scan_store_security,
+    DreamConfig, DriftConfig, EpisodeFeedback, FileBackRequest, InstinctConfig, LintConfig,
+    SkillEvalCase, SkillOptConfig, active_instincts_for_project, attach_drift_edges,
+    detect_doc_code_drift, enforce_shield_quarantine, evolve_instincts_to_skills,
+    file_back_synthesis, observe_instinct, optimize_skill_text, record_episode_feedback,
+    run_dream_cycle, run_structural_lint, scan_store_security,
 };
 use crate::graph::{
     DEFAULT_COMPLEXITY_THRESHOLD, EpisodeOutcome, HypergraphStore, analyze_impact,
@@ -21,6 +23,7 @@ use crate::ingest::{SyncManifest, ingest_transcript_text, sync_directory};
 use crate::io::compile_wiki::{WikiVerbosity, compile_wiki_tree};
 use crate::io::json::JsonValue;
 use crate::io::persistence::{parse_kind, parse_node_id, parse_trust, save_full_snapshot};
+use crate::io::skill_packager::{SkillPackageConfig, SkillPackageTarget, package_agent_skills};
 use crate::model::node::estimate_tokens;
 use crate::model::{ClaimKey, NodeDraft, Timestamp};
 use crate::retrieval::{
@@ -118,7 +121,7 @@ pub fn run_mcp_stdio(
                         "serverInfo",
                         JsonValue::object(vec![
                             ("name", JsonValue::String("agent-wiki-rs".to_string())),
-                            ("version", JsonValue::String("0.0.4".to_string())),
+                            ("version", JsonValue::String("0.0.5".to_string())),
                         ]),
                     ),
                 ]),
@@ -659,6 +662,111 @@ fn handle_tool_call(
                 }
             }
         }
+        "wiki_drift" => {
+            let attach = args
+                .and_then(|a| a.field("attach_edges"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let rep = detect_doc_code_drift(store, DriftConfig::default());
+            let mut md = rep.to_markdown(store);
+            if attach {
+                let linked = attach_drift_edges(store, &rep, now);
+                if let Some(p) = snapshot_path {
+                    let _ = save_full_snapshot(store, manifest, p);
+                }
+                let _ = write!(md, "\nAttached {linked} DocDriftsFrom hyperedge(s).\n");
+            }
+            let sessions_dir = snapshot_path.and_then(Path::parent).map_or_else(
+                || PathBuf::from(".agent_wiki/sessions"),
+                |p| p.join("sessions"),
+            );
+            maybe_spill_to_sidechannel(&md, "wiki_drift", 1400, &sessions_dir, now)
+        }
+        "wiki_skill_opt" => {
+            let sid = args
+                .and_then(|a| a.field("skill_id"))
+                .and_then(parse_node_id);
+            let epochs = args
+                .and_then(|a| a.field("epochs"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(3) as usize;
+            let lr = args
+                .and_then(|a| a.field("lr"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(3) as usize;
+            let dry_run = args
+                .and_then(|a| a.field("dry_run"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let prefs = str_list(args.and_then(|a| a.field("preferences")));
+            match sid {
+                Some(skill_id) => {
+                    let query = store
+                        .node(skill_id)
+                        .map_or_else(|| "skill".to_string(), |n| n.title.clone());
+                    let held_out = vec![SkillEvalCase::new("smoke_1", query, now)];
+                    let cfg = SkillOptConfig {
+                        epochs,
+                        initial_lr_edits: lr,
+                        preferences: prefs,
+                        dry_run_stage_only: dry_run,
+                        ..SkillOptConfig::default()
+                    };
+                    match optimize_skill_text(store, engine, skill_id, &held_out, &[], &cfg, now) {
+                        Ok(rep) => {
+                            if !dry_run && let Some(p) = snapshot_path {
+                                let _ = save_full_snapshot(store, manifest, p);
+                            }
+                            format!(
+                                "SkillOpt `{}` ({}): accepted={}, rejected={}, tabu_skipped={}, delta={:+.4}, p={:.4}\n\n{}",
+                                rep.skill_title,
+                                rep.skill_id,
+                                rep.accepted_patches.len(),
+                                rep.rejected_patches.len(),
+                                rep.tabu_skipped,
+                                rep.final_ab.bootstrap.mean_delta,
+                                rep.final_ab.mcnemar.exact_one_sided_p,
+                                rep.unified_diff
+                            )
+                        }
+                        Err(err) => format!("wiki_skill_opt error: {err}"),
+                    }
+                }
+                None => "wiki_skill_opt requires 'skill_id' (e.g. 'n5' or 5)".to_string(),
+            }
+        }
+        "wiki_package_skills" => {
+            let out_dir = args
+                .and_then(|a| a.field("out_dir"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("./agent_skills_pack");
+            let project = args
+                .and_then(|a| a.field("project"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("project");
+            let target = args
+                .and_then(|a| a.field("target"))
+                .and_then(JsonValue::as_str)
+                .and_then(SkillPackageTarget::parse)
+                .unwrap_or(SkillPackageTarget::All);
+            let cfg = SkillPackageConfig {
+                project_name: project.to_string(),
+                target,
+                project_scope: Some(project.to_string()),
+                ..SkillPackageConfig::default()
+            };
+            match package_agent_skills(store, out_dir, &cfg) {
+                Ok(rep) => format!(
+                    "Packaged {} files to `{out_dir}` (router={}, subskills={}, cursor_rules={}, llms_txt={})",
+                    rep.files_written.len(),
+                    rep.router.router_enabled,
+                    rep.subskills_generated,
+                    rep.cursor_rules_generated,
+                    rep.llms_txt_emitted
+                ),
+                Err(err) => format!("wiki_package_skills error: {err}"),
+            }
+        }
         _ => format!("unknown tool: {tool}"),
     };
 
@@ -736,6 +844,18 @@ fn tool_manifest() -> JsonValue {
         tool_def(
             "wiki_instinct",
             "Observe, list, or evolve project-scoped atomic instincts (auto-promoting to global when confirmed across >=2 projects).",
+        ),
+        tool_def(
+            "wiki_drift",
+            "Run Three-Stream Doc-vs-Code drift detector (missing_in_docs, missing_in_code, signature_mismatch) with optional DocDriftsFrom hyperedges.",
+        ),
+        tool_def(
+            "wiki_skill_opt",
+            "Run SkillOpt bounded text-space skill optimization with learning-rate clipping, Rejected-Edit Tabu Buffer, and Exact McNemar + Bootstrap gating.",
+        ),
+        tool_def(
+            "wiki_package_skills",
+            "Compile drop-in multi-harness Agent Skill packages (Claude/Codex/Cursor/OpenCode/llms.txt) with auto-split Master Router Skill.",
         ),
     ];
     JsonValue::object(vec![("tools", JsonValue::Array(tools))])

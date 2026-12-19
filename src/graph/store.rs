@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use crate::error::{Result, WikiError};
-use crate::evolve::Instinct;
+use crate::evolve::{Instinct, RejectedEdit};
 use crate::model::{
     ActrTrace, BanditStats, BiTemporal, EdgeId, EdgeKind, EpisodeId, Hyperedge, Node, NodeDraft,
     NodeId, NodeKind, NodeStatus, Opinion, Participant, ParticipantRole, TemporalQuery,
@@ -106,6 +106,8 @@ pub struct HypergraphStore {
     unresolved_links: Vec<(NodeId, String)>,
     /// Atomic project-scoped & global behavioral instincts (`affaan-m/ecc` Continuous Learning v2.1).
     instincts: BTreeMap<String, Instinct>,
+    /// Persistent `SkillOpt` Rejected-Edit Tabu Buffer preventing circular re-proposals of failed edits.
+    rejected_edits: BTreeMap<String, RejectedEdit>,
     /// Monotonic revision counter bumped on mutations (used for index invalidation).
     revision: u64,
 }
@@ -214,6 +216,35 @@ impl HypergraphStore {
     pub fn instincts_mut(&mut self) -> impl Iterator<Item = &mut Instinct> {
         self.revision = self.revision.saturating_add(1);
         self.instincts.values_mut()
+    }
+
+    /// Records a gate-rejected skill edit into the persistent Rejected-Edit Tabu Buffer.
+    pub fn record_rejected_edit(&mut self, edit: RejectedEdit) {
+        self.rejected_edits.insert(edit.fingerprint.clone(), edit);
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    /// Returns `true` if `fingerprint` was previously rejected by the validation gate.
+    #[must_use]
+    pub fn is_edit_rejected(&self, fingerprint: &str) -> bool {
+        self.rejected_edits.contains_key(fingerprint)
+    }
+
+    /// Iterates over all recorded rejected edits in deterministic fingerprint order.
+    pub fn rejected_edits(&self) -> impl Iterator<Item = &RejectedEdit> {
+        self.rejected_edits.values()
+    }
+
+    /// Returns the total number of entries in the Rejected-Edit Tabu Buffer.
+    #[must_use]
+    pub fn rejected_edit_count(&self) -> usize {
+        self.rejected_edits.len()
+    }
+
+    /// Clears all entries from the Rejected-Edit Tabu Buffer.
+    pub fn clear_rejected_edits(&mut self) {
+        self.rejected_edits.clear();
+        self.revision = self.revision.saturating_add(1);
     }
 
     /// Returns the chronological operation log (`log.md` backing store).

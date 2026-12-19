@@ -16,12 +16,13 @@ use std::fs;
 use std::path::Path;
 
 use crate::error::Result;
-use crate::evolve::{LintConfig, run_structural_lint};
+use crate::evolve::{DriftConfig, LintConfig, detect_doc_code_drift, run_structural_lint};
 use crate::graph::{DEFAULT_COMPLEXITY_THRESHOLD, HypergraphStore, analyze_topology};
 use crate::io::mermaid::{
     render_architecture_mermaid, render_c4_architecture_mermaid, render_er_mermaid,
     render_sequence_mermaid, render_subgraph_mermaid, render_workflow_mermaid,
 };
+use crate::io::skill_packager::render_llms_txt_pair;
 use crate::model::{NodeId, NodeKind, NodeStatus, ResolutionTier, Timestamp};
 
 /// Output detail mode matching `DeepWiki-Open`'s Concise vs. Comprehensive wiki views.
@@ -368,6 +369,16 @@ pub fn compile_wiki_tree(
             m.complexity
         );
     }
+    if !topo.design_patterns.is_empty() {
+        arch_doc.push_str("\n## Detected Design Patterns (C3.1)\n\n");
+        for dp in &topo.design_patterns {
+            let _ = writeln!(
+                arch_doc,
+                "- **{}** — `{}` (conf {:.2}): {}",
+                dp.pattern, dp.title, dp.confidence, dp.evidence
+            );
+        }
+    }
     if !topo.dependency_cycles.is_empty() {
         arch_doc.push_str("\n## Circular Dependency Cycles (Tarjan SCC)\n");
         for cyc in &topo.dependency_cycles {
@@ -560,7 +571,54 @@ pub fn compile_wiki_tree(
         c4_docs_written += 1;
     }
 
-    // Emit categorized INDEX.md (Karpathy + DeepWiki-Open + Litho C4 + CodeWiki v2.0!).
+    // 8_DRIFT_REPORT.md (Three-Stream Doc-vs-Code Conflict & Drift Audit)
+    let drift_report = detect_doc_code_drift(store, DriftConfig::default());
+    write_if_changed(
+        &root.join("8_DRIFT_REPORT.md"),
+        &drift_report.to_markdown(store),
+        &mut pages_updated,
+        &mut pages_unchanged,
+    )?;
+    c4_docs_written += 1;
+
+    // 9_HOW_TO_GUIDES.md (Grounded How-To Guides synthesized from extracted `test-example` nodes)
+    let test_example_nodes: Vec<_> = store
+        .nodes()
+        .filter(|n| n.status == NodeStatus::Active && n.tags.iter().any(|t| t == "test-example"))
+        .collect();
+    let has_how_to = !test_example_nodes.is_empty();
+    if has_how_to {
+        let mut howto_doc = format!(
+            "# 9. Grounded How-To Guides (Synthesized from {} Verified Tests)\n\n",
+            test_example_nodes.len()
+        );
+        for ex in test_example_nodes.iter().take(40) {
+            let loc = ex.source_loc.as_deref().unwrap_or("unknown");
+            let _ = writeln!(
+                howto_doc,
+                "## {} (`{loc}`)\n\n{}\n",
+                ex.title, ex.content.full
+            );
+        }
+        write_if_changed(
+            &root.join("9_HOW_TO_GUIDES.md"),
+            &howto_doc,
+            &mut pages_updated,
+            &mut pages_unchanged,
+        )?;
+        c4_docs_written += 1;
+    }
+
+    // Standard `llms.txt` index alongside the compiled wiki!
+    let (llms_txt, _) = render_llms_txt_pair(store, "AgentWiki");
+    write_if_changed(
+        &root.join("llms.txt"),
+        &llms_txt,
+        &mut pages_updated,
+        &mut pages_unchanged,
+    )?;
+
+    // Emit categorized INDEX.md (Karpathy + DeepWiki-Open + Litho C4 + CodeWiki v2.0 + Skill_Seekers!).
     let db_nav = if has_db {
         " · [6. Database](6_DATABASE.md)"
     } else {
@@ -571,11 +629,16 @@ pub fn compile_wiki_tree(
     } else {
         ""
     };
+    let howto_nav = if has_how_to {
+        " · [9. How-To Guides](9_HOW_TO_GUIDES.md)"
+    } else {
+        ""
+    };
     let mut index = format!(
         "# AgentWiki Compiled Index\n\n\
          - **Mode:** {:?} | **Nodes:** {} | **Hyperedges:** {} | **Health:** {}%\n\
-         - **C4 Atlas:** [1. Overview](1_OVERVIEW.md) · [2. Architecture](2_ARCHITECTURE.md) · [3. Workflows & Call Flows](3_WORKFLOWS_AND_FLOWS.md) · [5. Boundaries](5_BOUNDARIES.md){db_nav}{ops_nav}\n\
-         - **Operations:** [Architecture Graph](GRAPH.md) · [Operation Log](log.md) · [Lint Report](LINT_REPORT.md)\n",
+         - **C4 Atlas:** [1. Overview](1_OVERVIEW.md) · [2. Architecture](2_ARCHITECTURE.md) · [3. Workflows & Call Flows](3_WORKFLOWS_AND_FLOWS.md) · [5. Boundaries](5_BOUNDARIES.md){db_nav}{ops_nav} · [8. Drift Audit](8_DRIFT_REPORT.md){howto_nav}\n\
+         - **Operations:** [Architecture Graph](GRAPH.md) · [Operation Log](log.md) · [Lint Report](LINT_REPORT.md) · [llms.txt](llms.txt)\n",
         verbosity,
         store.node_count(),
         store.edge_count(),

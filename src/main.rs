@@ -8,15 +8,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use agent_wiki_rs::AgentWiki;
 use agent_wiki_rs::evolve::{
-    DreamConfig, FileBackRequest, InstinctConfig, LintConfig, active_instincts_for_project,
-    parse_eval_suite_json,
+    AbEvalConfig, DreamConfig, DriftConfig, FileBackRequest, InstinctConfig, LintConfig,
+    SkillEvalCase, SkillOptConfig, active_instincts_for_project, parse_eval_suite_json,
+    parse_paired_observations_json,
 };
 use agent_wiki_rs::io::{
-    HarnessTarget, PreCompactRequest, ToolObservation, WikiVerbosity,
-    generate_harness_hooks_config, hook_observe, hook_pre_compact, hook_session_end,
-    hook_session_start, run_mcp_stdio, serve_web_ui,
+    HarnessTarget, PreCompactRequest, SkillPackageConfig, SkillPackageTarget, StagedFile,
+    ToolObservation, WikiVerbosity, generate_harness_hooks_config, hook_observe, hook_pre_compact,
+    hook_session_end, hook_session_start, list_staged_proposals, run_mcp_stdio, serve_web_ui,
 };
-use agent_wiki_rs::model::{NodeDraft, NodeKind, SourceTrust, Timestamp};
+use agent_wiki_rs::model::{NodeDraft, NodeId, NodeKind, SourceTrust, Timestamp};
 use agent_wiki_rs::retrieval::{DeepResearchConfig, QueryRequest};
 
 fn main() {
@@ -49,7 +50,7 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             let rep = wiki.sync_dir(dir, now_ts())?;
             wiki.save(&db_path)?;
             println!(
-                "Synced '{}': scanned={}, synced={} (code={}, symbols={}, calls={}, boundaries={}, tables={}, artifacts={}), skipped={}, claims={}, edges={}, unresolved={}",
+                "Synced '{}': scanned={}, synced={} (code={}, symbols={}, calls={}, boundaries={}, tables={}, artifacts={}, tests={}, openapi={}, notebooks={}, llms_links={}), skipped={}, claims={}, edges={}, unresolved={}",
                 dir,
                 rep.files_scanned,
                 rep.files_synced,
@@ -59,6 +60,10 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 rep.boundaries_extracted,
                 rep.sql_tables_extracted,
                 rep.artifacts_extracted,
+                rep.test_examples_extracted,
+                rep.openapi_endpoints_extracted,
+                rep.notebooks_extracted,
+                rep.llms_txt_links_extracted,
                 rep.files_skipped,
                 rep.claims_extracted,
                 rep.edges_wired,
@@ -472,6 +477,203 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             let count = wiki.export_wiki(dir)?;
             println!("Exported {count} Markdown knowledge files to {dir}");
         }
+        "drift" => {
+            let mut wiki = load_or_new(&db_path)?;
+            let attach = args.iter().any(|a| a == "--attach-edges");
+            let now = now_ts();
+            let rep = if attach {
+                let (r, linked) = wiki.detect_and_link_drift(DriftConfig::default(), now);
+                wiki.save(&db_path)?;
+                println!("Attached {linked} DocDriftsFrom hyperedge(s).");
+                r
+            } else {
+                wiki.detect_drift(DriftConfig::default())
+            };
+            println!("{}", rep.to_markdown(&wiki.store));
+        }
+        "ab-eval" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki ab-eval <paired.json> [--require-sig] [--allow-regression]"
+                );
+                process::exit(2);
+            }
+            let raw = fs::read_to_string(&args[1])?;
+            let obs = parse_paired_observations_json(&raw)?;
+            let cfg = AbEvalConfig {
+                strict_no_regression: !args.iter().any(|a| a == "--allow-regression"),
+                require_significance: args.iter().any(|a| a == "--require-sig"),
+                ..AbEvalConfig::default()
+            };
+            let rep = AgentWiki::ab_eval(&obs, cfg);
+            println!("{}", rep.to_markdown());
+            if !rep.gate_passed {
+                process::exit(1);
+            }
+        }
+        "skill-opt" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki skill-opt <skill_id> [--epochs N] [--lr N] [--stage]");
+                process::exit(2);
+            }
+            let raw_id = args[1].strip_prefix('n').unwrap_or(&args[1]);
+            let Ok(num) = raw_id.parse::<u64>() else {
+                eprintln!("Invalid skill_id: {}", args[1]);
+                process::exit(2);
+            };
+            let skill_id = NodeId(num);
+            let epochs = flag_value(&args, "--epochs")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(3);
+            let lr = flag_value(&args, "--lr")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(3);
+            let stage_only = args.iter().any(|a| a == "--stage");
+            let mut wiki = load_or_new(&db_path)?;
+            let now = now_ts();
+            let query = wiki
+                .store
+                .node(skill_id)
+                .map_or_else(|| "skill".to_string(), |n| n.title.clone());
+            let held_out = vec![SkillEvalCase::new("cli_smoke", query, now)];
+            let cfg = SkillOptConfig {
+                epochs,
+                initial_lr_edits: lr,
+                dry_run_stage_only: stage_only,
+                ..SkillOptConfig::default()
+            };
+            let rep = wiki.optimize_skill(skill_id, &held_out, &[], &cfg, now)?;
+            if stage_only {
+                let state_root = db_path
+                    .parent()
+                    .unwrap_or_else(|| std::path::Path::new(".agent_wiki"));
+                let run_id = format!("run_{}", now.raw());
+                let rel_target = format!("skills/{}/SKILL.md", rep.skill_id);
+                let manifest = AgentWiki::stage_proposals(
+                    state_root,
+                    ".",
+                    &run_id,
+                    &[StagedFile {
+                        target_rel_path: rel_target,
+                        proposed_content: rep.optimized_body.clone(),
+                        unified_diff: rep.unified_diff.clone(),
+                    }],
+                    Some(&rep),
+                    rep.final_ab.gate_passed,
+                    now,
+                )?;
+                println!(
+                    "Staged proposal `{}` at {} (gate_passed={})",
+                    manifest.run_id,
+                    manifest.staging_dir.display(),
+                    manifest.gate_passed
+                );
+            }
+            wiki.save(&db_path)?;
+            println!(
+                "SkillOpt `{}` ({}): accepted={}, rejected={}, tabu_skipped={}, slow_compacted={}\n{}",
+                rep.skill_title,
+                rep.skill_id,
+                rep.accepted_patches.len(),
+                rep.rejected_patches.len(),
+                rep.tabu_skipped,
+                rep.slow_compacted,
+                rep.unified_diff
+            );
+        }
+        "sleep" => {
+            let mut wiki = load_or_new(&db_path)?;
+            let now = now_ts();
+            let project = flag_value(&args, "--project").unwrap_or("default");
+            let harvest_dir = flag_value(&args, "--harvest").unwrap_or(".agent_wiki");
+            let h_rep = wiki.harvest_sessions(harvest_dir, project, now)?;
+            let d_rep = wiki.dream(now, DreamConfig::default());
+            let e_rep = wiki.evolve_instincts(Some(project), now, InstinctConfig::default(), false);
+            wiki.save(&db_path)?;
+            println!(
+                "Sleep cycle complete: harvested={} tasks ({} episodes, {} instincts, {} redacted) | dream merged={} workflows={} | evolved_skills={}",
+                h_rep.tasks.len(),
+                h_rep.episodes_ingested,
+                h_rep.instincts_updated,
+                h_rep.lines_redacted,
+                d_rep.duplicates_merged,
+                d_rep.induced_workflows.len(),
+                e_rep.created_skills.len()
+            );
+            let state_root = db_path
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new(".agent_wiki"));
+            let staged = list_staged_proposals(state_root)?;
+            if !staged.is_empty() {
+                println!("Pending staged runs: {}", staged.len());
+            }
+        }
+        "adopt" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki adopt <run_id> [--workspace <dir>] [--force]");
+                process::exit(2);
+            }
+            let workspace = flag_value(&args, "--workspace").unwrap_or(".");
+            let force = args.iter().any(|a| a == "--force");
+            let state_root = db_path
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new(".agent_wiki"));
+            let rep = AgentWiki::adopt_staged(state_root, workspace, &args[1], force)?;
+            println!(
+                "Adopted `{}`: {} file(s) updated, backup saved to {}",
+                rep.run_id,
+                rep.files_adopted.len(),
+                rep.backup_dir.display()
+            );
+        }
+        "rollback" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki rollback <run_id> [--workspace <dir>]");
+                process::exit(2);
+            }
+            let workspace = flag_value(&args, "--workspace").unwrap_or(".");
+            let state_root = db_path
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new(".agent_wiki"));
+            let rep = AgentWiki::rollback_staged(state_root, workspace, &args[1])?;
+            println!(
+                "Rolled back `{}`: restored={} file(s), removed={} newly created file(s)",
+                rep.run_id,
+                rep.files_restored.len(),
+                rep.files_removed.len()
+            );
+        }
+        "package-skills" => {
+            let out_dir = args
+                .get(1)
+                .filter(|a| !a.starts_with("--"))
+                .map_or("./agent_skills_pack", String::as_str);
+            let project = flag_value(&args, "--project").unwrap_or("project");
+            let target = flag_value(&args, "--target")
+                .and_then(SkillPackageTarget::parse)
+                .unwrap_or(SkillPackageTarget::All);
+            let split = flag_value(&args, "--split-threshold")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(2);
+            let wiki = load_or_new(&db_path)?;
+            let cfg = SkillPackageConfig {
+                project_name: project.to_string(),
+                target,
+                router_split_threshold: split,
+                project_scope: Some(project.to_string()),
+            };
+            let rep = wiki.package_skills(out_dir, &cfg)?;
+            println!(
+                "Packaged {} files into '{}' (target={}, router={}, subskills={}, cursor_rules={}, llms_txt={})",
+                rep.files_written.len(),
+                out_dir,
+                target.as_str(),
+                rep.router.router_enabled,
+                rep.subskills_generated,
+                rep.cursor_rules_generated,
+                rep.llms_txt_emitted
+            );
+        }
         "mcp" => {
             let mut wiki = load_or_new(&db_path)?;
             run_mcp_stdio(
@@ -506,31 +708,44 @@ fn now_ts() -> Timestamp {
     )
 }
 
+fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    args.windows(2)
+        .find(|w| w[0] == flag)
+        .map(|w| w[1].as_str())
+}
+
 fn print_usage() {
     println!(
         "agent-wiki: Bi-Temporal Hypergraph Knowledge & Self-Improvement Engine\n\n\
          COMMANDS:\n  \
            init                                                      Create an empty store\n  \
-           sync [dir]                                                Incrementally ingest Markdown + 8-lang code + SQL + CI/Docker\n  \
+           sync [dir]                                                Incrementally ingest Markdown + 8-lang code + SQL + CI/Docker + OpenAPI + .ipynb + llms.txt + tests\n  \
            ingest-transcript <file>                                  Extract bi-temporal claims & causal links from transcript\n  \
            retain <kind> <title> <body>                              Retain a fact|wiki|entity|skill|workflow|raw node\n  \
            search <query> [top_k]                                    Run 5-stage cognitive-spectral search with confidence\n  \
            pack <query> [token_budget]                               Pack L0/L1/L2 context under strict token budget\n  \
            research <query> [--file-back] [budget]                   Run 3-pass DeepResearch with file:line citations & Mermaid\n  \
            file-back <title> <query> <synthesis>                     File a grounded synthesis back into the wiki\n  \
-           lint                                                      Run 8-check structural, architecture & security linter\n  \
+           lint                                                      Run 9-check structural, architecture, security & drift linter\n  \
+           drift [--attach-edges]                                    Run Three-Stream Doc-vs-Code drift detector\n  \
            shield [--quarantine]                                     Run AgentShield prompt-injection & secret scanner\n  \
            instinct <observe|list|evolve> [...]                      Manage project-scoped & global atomic instincts\n  \
+           skill-opt <skill_id> [--epochs N] [--lr N] [--stage]      Run SkillOpt bounded text-space skill optimizer + tabu buffer\n  \
+           ab-eval <paired.json> [--require-sig]                     Run Exact McNemar + Bootstrap 95% CI paired A/B gate\n  \
+           sleep [--harvest <dir>] [--project <name>]                Run offline SkillOpt-Sleep session harvest + dream + evolve\n  \
+           adopt <run_id> [--workspace <dir>] [--force]              Atomically backup and adopt a staged proposal\n  \
+           rollback <run_id> [--workspace <dir>]                     Restore exact pre-adoption live workspace files\n  \
+           package-skills [out_dir] [--target claude|codex|cursor|opencode|llms-txt|all] Compile drop-in multi-harness skills + Router Skill\n  \
            hook <session-start|observe|pre-compact|session-end>      Run deterministic harness lifecycle hooks\n  \
            install-hooks <claude|codex|opencode> [project_id]        Generate ready-to-use harness hook JSON config\n  \
            eval <wiki_eval.json>                                     Run declarative knowledge & skill CI eval suite\n  \
-           topology                                                  Inspect Tarjan SCC cycles, entry points & C4 layers\n  \
+           topology                                                  Inspect Tarjan SCC cycles, entry points, C4 layers & design patterns\n  \
            impact [--git [dir] | <file_or_symbol>...]                Compute reverse-dependency blast radius (code + docs + skills)\n  \
            dream                                                     Run offline Dream consolidation & MDL workflow mining\n  \
-           compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (incremental diff + static HTML)\n  \
+           compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (drift, how-to guides, llms.txt, static HTML)\n  \
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (16 tools + side-channel)\n\n\
-         Run `cargo run --release --bin agent-wiki-bench` for the 14-track benchmark suite."
+           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (19 tools + side-channel)\n\n\
+         Run `cargo run --release --bin agent-wiki-bench` for the 16-track benchmark suite."
     );
 }

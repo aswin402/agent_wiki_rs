@@ -1,4 +1,4 @@
-//! CLI runner for the 14-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 16-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v9 (Instincts+Shield+Ops)",
+        "AgentWiki v10 (SkillOpt+Drift+Pack)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 14-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 16-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -278,5 +278,40 @@ fn main() {
         "  MCP Side-Channel Token Savings: {:.1}% | Declarative Eval Harness Pass Rate: {:.1}%",
         t14.sidechannel_token_savings * 100.0,
         t14.eval_suite_pass_rate * 100.0
+    );
+
+    let t15 = &summary.track15_skill_opt;
+    println!(
+        "\nTRACK 15: SkillOpt Bounded Text-Space Evolution, Tabu Buffer, McNemar+CI & Staging"
+    );
+    println!("{}", "-".repeat(84));
+    println!(
+        "  Skill Held-Out Pass Rate: {:.1}% -> {:.1}% (Mean Score Lift: {:+.3}) | Tabu Skips: {}",
+        t15.skill_pass_rate_before * 100.0,
+        t15.skill_pass_rate_after * 100.0,
+        t15.mean_score_lift,
+        t15.tabu_skips
+    );
+    println!(
+        "  Stat Gate False Promo: {:.1}% | Stage->Adopt->Rollback Exact: {} | Harvest Secrets Scrubbed: {}",
+        t15.stat_gate_false_promo_rate * 100.0,
+        t15.staging_rollback_exact,
+        t15.harvest_secrets_redacted
+    );
+
+    let t16 = &summary.track16_drift_pack;
+    println!(
+        "\nTRACK 16: Skill_Seekers Three-Stream Drift, Test How-To, Patterns & Router Packaging"
+    );
+    println!("{}", "-".repeat(84));
+    println!(
+        "  Three-Stream Drift F1: {:.3} | Test Examples: {} | Multi-Source (OpenAPI/ipynb/llms): {}",
+        t16.drift_detection_f1, t16.test_examples_extracted, t16.multi_source_items
+    );
+    println!(
+        "  C3.1 Design Patterns: {} | Master Router Acc: {:.1}% | Multi-Harness Files Packaged: {}",
+        t16.design_patterns_detected,
+        t16.router_routing_acc * 100.0,
+        t16.packaged_files
     );
 }

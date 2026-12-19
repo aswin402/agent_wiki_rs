@@ -9,6 +9,7 @@ pub use belief_revision::{
 };
 pub use store::{EpisodeOutcome, EpisodeRecord, HypergraphStore, LogEntry};
 pub use topology::{
-    ArchitectureTopology, CodeLayer, DEFAULT_COMPLEXITY_THRESHOLD, ImpactReport, ModuleMetrics,
-    analyze_impact, analyze_topology, git_changed_files,
+    ArchitectureTopology, CodeLayer, DEFAULT_COMPLEXITY_THRESHOLD, DesignPatternFinding,
+    ImpactReport, ModuleMetrics, analyze_impact, analyze_topology, detect_design_patterns,
+    git_changed_files,
 };

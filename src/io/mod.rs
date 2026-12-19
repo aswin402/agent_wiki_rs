@@ -9,6 +9,8 @@ pub mod markdown;
 pub mod mcp;
 pub mod mermaid;
 pub mod persistence;
+pub mod skill_packager;
+pub mod staging;
 pub mod static_site;
 pub mod web;
 
@@ -27,5 +29,14 @@ pub use mermaid::{
     render_er_mermaid, render_sequence_mermaid, render_subgraph_mermaid, render_workflow_mermaid,
 };
 pub use persistence::{load_full_snapshot, load_snapshot, save_full_snapshot, save_snapshot};
+pub use skill_packager::{
+    RouterManifest, RouterRoute, SkillPackageConfig, SkillPackageReport, SkillPackageTarget,
+    package_agent_skills, render_llms_txt_pair, route_query_to_subskills,
+};
+pub use staging::{
+    AdoptReport, HarvestReport, HarvestedTask, RollbackReport, StagedFile, StagedProposalManifest,
+    adopt_staged_proposal, harvest_harness_sessions, list_staged_proposals,
+    rollback_staged_proposal, stage_proposals,
+};
 pub use static_site::{StaticSiteReport, export_static_site};
 pub use web::{HttpResponse, handle_http_request, serve_web_ui};

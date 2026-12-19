@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::AgentWiki;
 use crate::error::Result;
-use crate::evolve::LintConfig;
+use crate::evolve::{DriftConfig, LintConfig};
 use crate::io::json::JsonValue;
 use crate::io::mermaid::{
     render_architecture_mermaid, render_c4_architecture_mermaid, render_sequence_mermaid,
@@ -176,6 +176,47 @@ pub fn handle_http_request(
                 ("nodes_scanned", JsonValue::Number(rep.nodes_scanned as f64)),
                 ("findings", JsonValue::Number(rep.findings.len() as f64)),
                 ("markdown", JsonValue::String(rep.to_markdown())),
+            ]))
+        }
+        "/api/drift" => {
+            let rep = wiki.detect_drift(DriftConfig::default());
+            HttpResponse::json(&JsonValue::object(vec![
+                (
+                    "total_findings",
+                    JsonValue::Number(rep.findings.len() as f64),
+                ),
+                (
+                    "missing_in_docs",
+                    JsonValue::Number(rep.missing_in_docs as f64),
+                ),
+                (
+                    "missing_in_code",
+                    JsonValue::Number(rep.missing_in_code as f64),
+                ),
+                (
+                    "signature_mismatch",
+                    JsonValue::Number(rep.signature_mismatch as f64),
+                ),
+                ("markdown", JsonValue::String(rep.to_markdown(&wiki.store))),
+            ]))
+        }
+        "/api/patterns" => {
+            let topo = wiki.topology();
+            let rows: Vec<JsonValue> = topo
+                .design_patterns
+                .iter()
+                .map(|dp| {
+                    JsonValue::object(vec![
+                        ("pattern", JsonValue::String(dp.pattern.to_string())),
+                        ("title", JsonValue::String(dp.title.clone())),
+                        ("evidence", JsonValue::String(dp.evidence.clone())),
+                        ("confidence", JsonValue::Number(dp.confidence)),
+                    ])
+                })
+                .collect();
+            HttpResponse::json(&JsonValue::object(vec![
+                ("count", JsonValue::Number(rows.len() as f64)),
+                ("patterns", JsonValue::Array(rows)),
             ]))
         }
         "/api/topology" => HttpResponse::json(&api_topology_json(wiki)),
