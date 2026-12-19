@@ -1,4 +1,4 @@
-//! CLI runner for the 6-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 10-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v6 (ColBERT-PPMI+Sync)",
+        "AgentWiki v7 (Code+Lint+Research)",
     );
 
     println!("================================================================================");
-    println!("              AGENT_WIKI_RS — 8-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 10-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -158,5 +158,52 @@ fn main() {
     println!(
         "  End-to-end synced repository QA accuracy: {:.1}%",
         w8.repo_qa_acc * 100.0
+    );
+
+    let t9 = &summary.track9_code_lint;
+    println!("\nTRACK 9: Polyglot Code Sync (file:line), 5-Check Lint & Compounding File-Back");
+    println!("{}", "-".repeat(84));
+    println!(
+        "  Code sync: {} source files, {} symbols | Exact file:line citation Acc: {:.1}% | Cross-hop: {:.1}%",
+        t9.code_files_synced,
+        t9.symbols_extracted,
+        t9.code_citation_acc * 100.0,
+        t9.cross_code_doc_hop_acc * 100.0
+    );
+    println!(
+        "  5-Check Lint: {}/5 defect classes caught | Clean-graph precision: {:.1}% | AGM Cascade Stale: {}",
+        t9.lint_checks_detected,
+        t9.lint_clean_precision * 100.0,
+        t9.cascading_stale_caught
+    );
+    println!(
+        "  Compounding File-Back MRR lift: {:.3} -> {:.3} ({:+.3})",
+        t9.file_back_mrr_before,
+        t9.file_back_mrr_after,
+        t9.file_back_mrr_after - t9.file_back_mrr_before
+    );
+
+    let t10 = &summary.track10_deep_research;
+    println!("\nTRACK 10: 3-Pass DeepResearch vs Single-Shot, Mermaid Validity & compile-wiki");
+    println!("{}", "-".repeat(84));
+    println!(
+        "  Evidence Completeness: Single-Shot {:.1}% -> 3-Pass DeepResearch {:.1}% ({:+.1}%)",
+        t10.single_shot_completeness * 100.0,
+        t10.deep_research_completeness * 100.0,
+        (t10.deep_research_completeness - t10.single_shot_completeness) * 100.0
+    );
+    println!(
+        "  Pitfall Recall: Single-Shot {:.1}% -> DeepResearch {:.1}% | file:line Citation Cov: {:.1}%",
+        t10.single_shot_pitfall_recall * 100.0,
+        t10.deep_research_pitfall_recall * 100.0,
+        t10.citation_coverage * 100.0
+    );
+    println!(
+        "  Mermaid Syntax Valid: {:.1}% ({} diagrams) | compile-wiki: Concise {:.2}ms / Comp {:.2}ms ({} pages)",
+        t10.mermaid_valid_rate * 100.0,
+        t10.mermaid_diagrams_checked,
+        t10.compile_concise_ms,
+        t10.compile_comprehensive_ms,
+        t10.compiled_pages
     );
 }

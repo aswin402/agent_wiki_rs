@@ -291,11 +291,37 @@ fn extract_numbered_steps(body: &str) -> Vec<String> {
     steps
 }
 
+fn strip_code_regions(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut in_fence = false;
+    for line in body.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let mut in_inline_code = false;
+        for ch in line.chars() {
+            if ch == '`' {
+                in_inline_code = !in_inline_code;
+                out.push(' ');
+            } else if !in_inline_code {
+                out.push(ch);
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
 fn extract_links(body: &str) -> Vec<String> {
     let mut links = Vec::new();
+    let prose = strip_code_regions(body);
 
-    // 1. Obsidian / Karpathy-style `[[wikilink]]` or `[[target|alias]]`.
-    let mut rest = body;
+    // 1. Obsidian / Karpathy-style `[[wikilink]]` or `[[target|alias]]` (ignoring code blocks/spans).
+    let mut rest = prose.as_str();
     while let Some(start) = rest.find("[[") {
         let after = &rest[start + 2..];
         if let Some(end) = after.find("]]") {
@@ -311,7 +337,7 @@ fn extract_links(body: &str) -> Vec<String> {
     }
 
     // 2. Standard Markdown relative links `[label](path/to/file.md)`.
-    let mut scan = body;
+    let mut scan = prose.as_str();
     while let Some(mid) = scan.find("](") {
         let after = &scan[mid + 2..];
         if let Some(close) = after.find(')') {

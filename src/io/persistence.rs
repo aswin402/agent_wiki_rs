@@ -1,18 +1,30 @@
-//! Deterministic JSON snapshot persistence for saving and restoring [`HypergraphStore`].
+//! Lossless deterministic JSON snapshot persistence for saving and restoring
+//! [`HypergraphStore`] alongside [`SyncManifest`], episodes, operation log, and unresolved links.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
 use crate::error::{Result, WikiError};
-use crate::graph::HypergraphStore;
+use crate::graph::{EpisodeOutcome, EpisodeRecord, HypergraphStore};
+use crate::ingest::SyncManifest;
 use crate::io::json::JsonValue;
 use crate::model::{
-    BiTemporal, ClaimKey, EdgeKind, NodeDraft, NodeId, NodeKind, NodeStatus, Opinion, Participant,
-    ParticipantRole, SourceTrust, Timestamp,
+    BiTemporal, ClaimKey, EdgeKind, EpisodeId, NodeDraft, NodeId, NodeKind, NodeStatus, Opinion,
+    Participant, ParticipantRole, SourceTrust, Timestamp,
 };
 
-/// Saves `store` to a deterministic JSON snapshot file.
+/// Saves `store` (with empty manifest) to a deterministic JSON snapshot file.
 pub fn save_snapshot(store: &HypergraphStore, path: impl AsRef<Path>) -> Result<()> {
+    save_full_snapshot(store, &SyncManifest::default(), path)
+}
+
+/// Saves `store` and `manifest` losslessly to a deterministic JSON snapshot file.
+pub fn save_full_snapshot(
+    store: &HypergraphStore,
+    manifest: &SyncManifest,
+    path: impl AsRef<Path>,
+) -> Result<()> {
     let nodes: Vec<JsonValue> = store
         .nodes()
         .map(|n| {
@@ -104,6 +116,12 @@ pub fn save_snapshot(store: &HypergraphStore, path: impl AsRef<Path>) -> Result<
             if let Some(tt) = n.temporal.tx_to {
                 fields.push(("tx_to", JsonValue::Number(tt.raw() as f64)));
             }
+            if let Some(cid) = n.community_id {
+                fields.push(("community_id", JsonValue::Number(cid as f64)));
+            }
+            if let Some(ref loc) = n.source_loc {
+                fields.push(("source_loc", JsonValue::String(loc.clone())));
+            }
             if let Some(ref c) = n.claim_key {
                 fields.push((
                     "claim",
@@ -151,10 +169,121 @@ pub fn save_snapshot(store: &HypergraphStore, path: impl AsRef<Path>) -> Result<
         })
         .collect();
 
+    let episodes: Vec<JsonValue> = store
+        .episodes()
+        .iter()
+        .map(|ep| {
+            let mut fields = vec![
+                ("timestamp", JsonValue::Number(ep.timestamp.raw() as f64)),
+                ("query", JsonValue::String(ep.query.clone())),
+                (
+                    "context_tags",
+                    JsonValue::Array(
+                        ep.context_tags
+                            .iter()
+                            .cloned()
+                            .map(JsonValue::String)
+                            .collect(),
+                    ),
+                ),
+                (
+                    "retrieved_nodes",
+                    JsonValue::Array(
+                        ep.retrieved_nodes
+                            .iter()
+                            .map(|id| JsonValue::Number(id.raw() as f64))
+                            .collect(),
+                    ),
+                ),
+                (
+                    "useful_nodes",
+                    JsonValue::Array(
+                        ep.useful_nodes
+                            .iter()
+                            .map(|id| JsonValue::Number(id.raw() as f64))
+                            .collect(),
+                    ),
+                ),
+                (
+                    "action_sequence",
+                    JsonValue::Array(
+                        ep.action_sequence
+                            .iter()
+                            .cloned()
+                            .map(JsonValue::String)
+                            .collect(),
+                    ),
+                ),
+                (
+                    "invoked_procedures",
+                    JsonValue::Array(
+                        ep.invoked_procedures
+                            .iter()
+                            .map(|id| JsonValue::Number(id.raw() as f64))
+                            .collect(),
+                    ),
+                ),
+                (
+                    "outcome",
+                    JsonValue::String(ep.outcome.as_str().to_string()),
+                ),
+                ("efficiency", JsonValue::Number(ep.efficiency)),
+            ];
+            if let Some(ref err) = ep.error_note {
+                fields.push(("error_note", JsonValue::String(err.clone())));
+            }
+            JsonValue::object(fields)
+        })
+        .collect();
+
+    let op_log: Vec<JsonValue> = store
+        .operation_log()
+        .iter()
+        .map(|e| {
+            JsonValue::object(vec![
+                ("timestamp", JsonValue::Number(e.timestamp.raw() as f64)),
+                ("op", JsonValue::String(e.op.clone())),
+                ("title", JsonValue::String(e.title.clone())),
+                ("summary", JsonValue::String(e.summary.clone())),
+            ])
+        })
+        .collect();
+
+    let unresolved: Vec<JsonValue> = store
+        .unresolved_links()
+        .iter()
+        .map(|(src, target)| {
+            JsonValue::object(vec![
+                ("source", JsonValue::Number(src.raw() as f64)),
+                ("target", JsonValue::String(target.clone())),
+            ])
+        })
+        .collect();
+
+    let manifest_obj = JsonValue::Object(
+        manifest
+            .entries
+            .iter()
+            .map(|(rel, &(hash, nid))| {
+                (
+                    rel.clone(),
+                    JsonValue::object(vec![
+                        ("hash", JsonValue::String(format!("{hash:016x}"))),
+                        ("node", JsonValue::Number(nid.raw() as f64)),
+                    ]),
+                )
+            })
+            .collect(),
+    );
+
     let root = JsonValue::object(vec![
-        ("schema_version", JsonValue::Number(1.0)),
+        ("schema_version", JsonValue::Number(2.0)),
         ("nodes", JsonValue::Array(nodes)),
         ("edges", JsonValue::Array(edges)),
+        ("episodes", JsonValue::Array(episodes)),
+        ("operation_log", JsonValue::Array(op_log)),
+        ("unresolved_links", JsonValue::Array(unresolved)),
+        ("sync_manifest", manifest_obj),
     ]);
 
     if let Some(parent) = path.as_ref().parent()
@@ -168,10 +297,17 @@ pub fn save_snapshot(store: &HypergraphStore, path: impl AsRef<Path>) -> Result<
 
 /// Loads a [`HypergraphStore`] from a previously saved JSON snapshot.
 pub fn load_snapshot(path: impl AsRef<Path>) -> Result<HypergraphStore> {
+    let (store, _) = load_full_snapshot(path)?;
+    Ok(store)
+}
+
+/// Loads both [`HypergraphStore`] and [`SyncManifest`] losslessly from a JSON snapshot.
+pub fn load_full_snapshot(path: impl AsRef<Path>) -> Result<(HypergraphStore, SyncManifest)> {
     let raw = fs::read_to_string(path)?;
     let root = JsonValue::parse(&raw)?;
     let mut store = HypergraphStore::new();
-    let mut id_map = std::collections::BTreeMap::new();
+    let mut manifest = SyncManifest::default();
+    let mut id_map: BTreeMap<u64, NodeId> = BTreeMap::new();
 
     if let Some(nodes) = root.field("nodes").and_then(JsonValue::as_array) {
         for item in nodes {
@@ -229,6 +365,9 @@ pub fn load_snapshot(path: impl AsRef<Path>) -> Result<HypergraphStore> {
                 .with_triggers(extract_str_array(item.field("triggers")))
                 .with_workflow_steps(extract_str_array(item.field("workflow_steps")));
 
+            if let Some(loc) = item.field("source_loc").and_then(JsonValue::as_str) {
+                draft = draft.with_source_loc(loc);
+            }
             if let Some(claim) = item.field("claim") {
                 draft = draft.with_claim(ClaimKey::new(
                     claim
@@ -264,6 +403,9 @@ pub fn load_snapshot(path: impl AsRef<Path>) -> Result<HypergraphStore> {
                 }
                 if let Some(tt) = item.field("tx_to").and_then(JsonValue::as_u64) {
                     node.temporal.tx_to = Some(Timestamp(tt));
+                }
+                if let Some(cid) = item.field("community_id").and_then(JsonValue::as_u64) {
+                    node.community_id = Some(cid);
                 }
                 if let Some(a) = item.field("bandit_alpha").and_then(JsonValue::as_f64) {
                     node.bandit.alpha = a;
@@ -374,7 +516,109 @@ pub fn load_snapshot(path: impl AsRef<Path>) -> Result<HypergraphStore> {
         }
     }
 
-    Ok(store)
+    if let Some(eps) = root.field("episodes").and_then(JsonValue::as_array) {
+        for ep in eps {
+            let outcome = match ep
+                .field("outcome")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("success")
+            {
+                "failure" => EpisodeOutcome::Failure,
+                "partial" => EpisodeOutcome::Partial,
+                _ => EpisodeOutcome::Success,
+            };
+            store.push_episode(EpisodeRecord {
+                id: EpisodeId(0),
+                timestamp: Timestamp(
+                    ep.field("timestamp")
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(0),
+                ),
+                query: ep
+                    .field("query")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                context_tags: extract_str_array(ep.field("context_tags")),
+                retrieved_nodes: map_id_array(ep.field("retrieved_nodes"), &id_map),
+                useful_nodes: map_id_array(ep.field("useful_nodes"), &id_map),
+                action_sequence: extract_str_array(ep.field("action_sequence")),
+                invoked_procedures: map_id_array(ep.field("invoked_procedures"), &id_map),
+                outcome,
+                efficiency: ep
+                    .field("efficiency")
+                    .and_then(JsonValue::as_f64)
+                    .unwrap_or(0.8),
+                error_note: ep
+                    .field("error_note")
+                    .and_then(JsonValue::as_str)
+                    .map(ToString::to_string),
+            });
+        }
+    }
+
+    if let Some(logs) = root.field("operation_log").and_then(JsonValue::as_array) {
+        for entry in logs {
+            store.record_log(
+                Timestamp(
+                    entry
+                        .field("timestamp")
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(0),
+                ),
+                entry
+                    .field("op")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("op"),
+                entry
+                    .field("title")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or(""),
+                entry
+                    .field("summary")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or(""),
+            );
+        }
+    }
+
+    if let Some(unres) = root.field("unresolved_links").and_then(JsonValue::as_array) {
+        for u in unres {
+            if let (Some(src), Some(target)) = (
+                u.field("source").and_then(JsonValue::as_u64),
+                u.field("target").and_then(JsonValue::as_str),
+            ) && let Some(&mapped) = id_map.get(&src)
+            {
+                store.record_unresolved_link(mapped, target);
+            }
+        }
+    }
+
+    if let Some(JsonValue::Object(map)) = root.field("sync_manifest") {
+        for (rel, val) in map {
+            if let (Some(hash_hex), Some(old_nid)) = (
+                val.field("hash").and_then(JsonValue::as_str),
+                val.field("node").and_then(JsonValue::as_u64),
+            ) && let (Ok(hash), Some(&mapped)) =
+                (u64::from_str_radix(hash_hex, 16), id_map.get(&old_nid))
+            {
+                manifest.entries.insert(rel.clone(), (hash, mapped));
+            }
+        }
+    }
+
+    Ok((store, manifest))
+}
+
+fn map_id_array(val: Option<&JsonValue>, id_map: &BTreeMap<u64, NodeId>) -> Vec<NodeId> {
+    val.and_then(JsonValue::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(JsonValue::as_u64)
+                .filter_map(|old| id_map.get(&old).copied())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn extract_str_array(val: Option<&JsonValue>) -> Vec<String> {
@@ -433,6 +677,8 @@ fn parse_edge_kind(s: &str) -> EdgeKind {
         "skill_fails_under" => EdgeKind::SkillFailsUnder,
         "episode_trace" => EdgeKind::EpisodeTrace,
         "community" => EdgeKind::Community,
+        "code_imports" => EdgeKind::CodeImports,
+        "code_defines" => EdgeKind::CodeDefines,
         _ => EdgeKind::WikiLink,
     }
 }

@@ -29,6 +29,10 @@ pub enum EdgeKind {
     WikiLink,
     /// Community cluster membership discovered during Dream consolidation.
     Community,
+    /// Structural code dependency: source file/module imports another module or symbol.
+    CodeImports,
+    /// Structural code ownership: source file/module defines a symbol (`file:line`).
+    CodeDefines,
 }
 
 impl EdgeKind {
@@ -41,6 +45,8 @@ impl EdgeKind {
             Self::SkillRequires => 1.20,
             Self::WorkflowStep => 1.30,
             Self::WikiLink => 1.10,
+            Self::CodeImports => 1.15,
+            Self::CodeDefines => 1.05,
             Self::Supports => 1.00,
             Self::Evidence => 0.85,
             Self::EpisodeTrace => 0.95,
@@ -67,6 +73,8 @@ impl EdgeKind {
             Self::EpisodeTrace => "episode_trace",
             Self::WikiLink => "wiki_link",
             Self::Community => "community",
+            Self::CodeImports => "code_imports",
+            Self::CodeDefines => "code_defines",
         }
     }
 }

@@ -6,13 +6,16 @@ use std::path::PathBuf;
 
 use agent_wiki_rs::AgentWiki;
 use agent_wiki_rs::bench::run_all_benchmarks;
-use agent_wiki_rs::evolve::{DreamConfig, EpisodeFeedback};
+use agent_wiki_rs::evolve::{
+    DreamConfig, EpisodeFeedback, FileBackRequest, LintConfig, StaleReason,
+};
 use agent_wiki_rs::graph::{EpisodeOutcome, RetainAction};
+use agent_wiki_rs::io::{WikiVerbosity, handle_http_request};
 use agent_wiki_rs::model::{
     ClaimKey, EdgeKind, NodeDraft, NodeKind, NodeStatus, Opinion, Participant, ParticipantRole,
     SourceTrust, TemporalQuery, Timestamp,
 };
-use agent_wiki_rs::retrieval::{QueryRequest, RetrievalWeights};
+use agent_wiki_rs::retrieval::{DeepResearchConfig, QueryRequest, RetrievalWeights};
 
 fn temp_dir(name: &str) -> PathBuf {
     let dir =
@@ -343,4 +346,132 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     );
     assert!(summary.track8_workspace.bandit_preserved_on_resync);
     assert_eq!(summary.track8_workspace.repo_qa_acc, 1.0);
+
+    let t9 = &summary.track9_code_lint;
+    assert!(t9.code_files_synced >= 4);
+    assert!(t9.symbols_extracted >= 5);
+    assert_eq!(t9.code_citation_acc, 1.0);
+    assert_eq!(t9.cross_code_doc_hop_acc, 1.0);
+    assert_eq!(t9.lint_checks_detected, 5);
+    assert_eq!(t9.lint_clean_precision, 1.0);
+    assert!(t9.file_back_mrr_after > t9.file_back_mrr_before);
+    assert!(t9.cascading_stale_caught);
+
+    let t10 = &summary.track10_deep_research;
+    assert!(
+        t10.deep_research_completeness > t10.single_shot_completeness,
+        "DeepResearch ({}) must strictly beat Single-Shot ({})",
+        t10.deep_research_completeness,
+        t10.single_shot_completeness
+    );
+    assert!(
+        t10.deep_research_completeness >= 0.90,
+        "Track 10 DeepResearch completeness regression: {}",
+        t10.deep_research_completeness
+    );
+    assert_eq!(t10.deep_research_pitfall_recall, 1.0);
+    assert_eq!(t10.citation_coverage, 1.0);
+    assert_eq!(t10.mermaid_valid_rate, 1.0);
+    assert!(t10.compiled_pages >= 20);
+}
+
+#[test]
+fn full_snapshot_preserves_sync_manifest_log_and_compiles_wiki_and_web_routes() {
+    let dir = temp_dir("v002_e2e");
+    let repo_dir = dir.join("repo");
+    let snap_path = dir.join("store_v2.json");
+    let compiled_dir = dir.join("compiled_wiki");
+    fs::create_dir_all(repo_dir.join("src")).expect("mkdir src");
+    fs::write(
+        repo_dir.join("src/engine.rs"),
+        "//! Core query router.\n\n/// Routes incoming requests.\npub fn route_query(q: &str) -> usize {\n    q.len()\n}\n",
+    )
+    .expect("write engine.rs");
+    fs::write(
+        repo_dir.join("README.md"),
+        "# Demo Repo\n\nUses [[route_query]] and references [[MissingDoc]].\n",
+    )
+    .expect("write README.md");
+
+    let mut wiki = AgentWiki::new();
+    let rep1 = wiki.sync_dir(&repo_dir, Timestamp(100)).expect("sync1");
+    assert_eq!(rep1.files_synced, 2);
+    assert_eq!(rep1.code_files_synced, 1);
+    assert_eq!(rep1.unresolved_links_recorded, 1);
+
+    // Save & reload via v2 lossless snapshot: SyncManifest + operation_log + unresolved_links MUST persist!
+    wiki.save(&snap_path).expect("save v2");
+    let mut reloaded = AgentWiki::load(&snap_path).expect("load v2");
+    assert_eq!(reloaded.store.operation_log().len(), 1);
+    assert_eq!(reloaded.store.unresolved_links().len(), 1);
+
+    // Re-syncing after reload MUST skip 100% of unchanged files!
+    let rep2 = reloaded.sync_dir(&repo_dir, Timestamp(120)).expect("sync2");
+    assert_eq!(rep2.files_synced, 0);
+    assert_eq!(rep2.files_skipped, 2);
+
+    // DeepResearch with file_back + compile-wiki + Web UI checks!
+    let dossier = reloaded
+        .deep_research(
+            "how does route_query work",
+            &[],
+            Timestamp(130),
+            DeepResearchConfig {
+                max_iterations: 3,
+                token_budget: 600,
+                file_back: true,
+            },
+        )
+        .expect("research");
+    assert!(dossier.filed_back_node.is_some());
+    assert!(dossier.markdown.contains("src/engine.rs:4"));
+    assert!(dossier.mermaid_diagram.starts_with("flowchart TD"));
+
+    // File-back citing a fact -> supersede fact -> lint flags cascading staleness!
+    let f1 = reloaded
+        .retain(
+            NodeDraft::new(NodeKind::Fact, "Mode v1", "mode is alpha", Timestamp(131))
+                .with_trust(SourceTrust::HumanSpec, 0.95)
+                .with_claim(ClaimKey::new("app", "mode", "prod", "alpha")),
+        )
+        .expect("f1")
+        .node_id;
+    let fb = reloaded
+        .file_back(FileBackRequest {
+            title: "App Mode Summary".to_string(),
+            query: "app mode".to_string(),
+            digest: "Summary of app mode alpha".to_string(),
+            synthesis: "App currently runs in alpha mode.".to_string(),
+            cited_nodes: vec![f1],
+            tags: vec!["ops".to_string()],
+            timestamp: Timestamp(132),
+        })
+        .expect("fb");
+    let _ = reloaded.retain(
+        NodeDraft::new(NodeKind::Fact, "Mode v2", "mode is beta", Timestamp(140))
+            .with_trust(SourceTrust::VerifiedTest, 0.98)
+            .with_claim(ClaimKey::new("app", "mode", "prod", "beta")),
+    );
+    let lint = reloaded.lint(Timestamp(145), LintConfig::default());
+    assert!(lint.stale_nodes.iter().any(|s| {
+        s.node_id == fb.wiki_node_id
+            && matches!(&s.reason, StaleReason::CitedSupersededEvidence(v) if v.contains(&f1))
+    }));
+
+    let comp = reloaded
+        .compile_wiki(&compiled_dir, WikiVerbosity::Comprehensive, Timestamp(150))
+        .expect("compile_wiki");
+    assert!(comp.pages_written >= 3);
+    assert!(compiled_dir.join("INDEX.md").exists());
+    assert!(compiled_dir.join("log.md").exists());
+    assert!(compiled_dir.join("GRAPH.md").exists());
+    assert!(compiled_dir.join("LINT_REPORT.md").exists());
+
+    let web_home = handle_http_request(&mut reloaded, "GET", "/", Timestamp(155));
+    assert_eq!(web_home.status, 200);
+    let web_log = handle_http_request(&mut reloaded, "GET", "/log", Timestamp(155));
+    assert_eq!(web_log.status, 200);
+    assert!(web_log.body.contains("compile-wiki"));
+
+    let _ = fs::remove_dir_all(&dir);
 }

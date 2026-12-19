@@ -1,19 +1,22 @@
-//! Incremental workspace & repository Markdown/`SKILL.md`/`AGENTS.md` synchronizer.
+//! Incremental workspace & repository Markdown + source-code synchronizer.
 //!
-//! Tracks content hashes per relative file path so repeated syncs skip unchanged files in
-//! microseconds, while preserving learned bandit posteriors and wiring cross-file `[[wikilinks]]`,
-//! Markdown relative links, and `SkillRequires` hyperedges automatically.
+//! Ingests BOTH Markdown (`AGENTS.md`, `CLAUDE.md`, `SKILL.md`, `wiki/`, `docs/`, `workflows/`)
+//! AND source code (`.rs`, `.ts`, `.tsx`, `.js`, `.jsx`, `.py`, `.go`, `Cargo.toml`, `package.json`),
+//! wires cross-file `[[wikilinks]]`, `SkillRequires`, `CodeImports`, and `CodeDefines` (`file:line`),
+//! records dangling links for structural linting, and preserves learned bandit posteriors on edit.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::error::Result;
 use crate::graph::{HypergraphStore, retain_node};
+use crate::ingest::code_parser::{is_supported_code_file, parse_code_file};
 use crate::ingest::markdown_parser::parse_markdown_doc;
 use crate::model::{
-    BiTemporal, EdgeKind, NodeDraft, NodeId, NodeKind, Opinion, Participant, ParticipantRole,
-    Timestamp,
+    BiTemporal, EdgeKind, NodeDraft, NodeId, NodeKind, NodeStatus, Opinion, Participant,
+    ParticipantRole, SourceTrust, Timestamp,
 };
 
 const IGNORED_DIRS: &[&str] = &[
@@ -26,10 +29,14 @@ const IGNORED_DIRS: &[&str] = &[
     ".next",
     ".venv",
     "__pycache__",
+    "wiki_export",
 ];
 
+/// Skip oversized generated/minified files (> 256 KB).
+const MAX_INDEXABLE_BYTES: u64 = 256 * 1024;
+
 /// Persistent manifest mapping relative file paths to `(content_hash, NodeId)` for incremental sync.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncManifest {
     /// `relative_path -> (fnv1a_content_hash, node_id)`
     pub entries: BTreeMap<String, (u64, NodeId)>,
@@ -38,20 +45,34 @@ pub struct SyncManifest {
 /// Summary returned by [`sync_directory`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncReport {
-    /// Total Markdown files scanned.
+    /// Total Markdown and source-code files scanned.
     pub files_scanned: usize,
     /// Files newly ingested or updated due to content change.
     pub files_synced: usize,
+    /// Source-code files ingested with symbol extraction.
+    pub code_files_synced: usize,
+    /// Grounded public code symbols (`file:line`) extracted.
+    pub symbols_extracted: usize,
     /// Unchanged files skipped via content hash.
     pub files_skipped: usize,
     /// Inline structured claims extracted and retained via AGM.
     pub claims_extracted: usize,
-    /// Cross-file `WikiLink` and `SkillRequires` hyperedges wired.
+    /// Cross-file `WikiLink`, `SkillRequires`, `CodeImports`, and `CodeDefines` edges wired.
     pub edges_wired: usize,
+    /// Unresolved dangling links recorded for structural linting.
+    pub unresolved_links_recorded: usize,
 }
 
-/// Incrementally ingests all `.md` files (`AGENTS.md`, `CLAUDE.md`, `SKILL.md`, `wiki/`, `docs/`, `workflows/`)
-/// from `root` into `store`, resolving cross-file links into typed hyperedges.
+struct SyncState<'a> {
+    store: &'a mut HypergraphStore,
+    manifest: &'a mut SyncManifest,
+    now: Timestamp,
+    title_or_path_index: BTreeMap<String, NodeId>,
+    pending_links: Vec<(NodeId, EdgeKind, Vec<String>)>,
+    report: SyncReport,
+}
+
+/// Incrementally ingests Markdown docs and source-code files from `root` into `store`.
 pub fn sync_directory(
     store: &mut HypergraphStore,
     manifest: &mut SyncManifest,
@@ -59,133 +80,92 @@ pub fn sync_directory(
     now: Timestamp,
 ) -> Result<SyncReport> {
     let root = root.as_ref();
-    let mut md_files = Vec::new();
-    collect_markdown_files(root, root, &mut md_files)?;
-    md_files.sort();
+    let mut files = Vec::new();
+    collect_repo_files(root, root, &mut files)?;
+    files.sort();
 
-    let mut report = SyncReport {
-        files_scanned: md_files.len(),
-        ..SyncReport::default()
-    };
-
-    let mut pending_links: Vec<(NodeId, EdgeKind, Vec<String>)> = Vec::new();
     let mut title_or_path_index: BTreeMap<String, NodeId> = BTreeMap::new();
 
-    // Pre-populate resolution index from existing nodes.
+    // Pre-populate resolution index from existing active nodes and synced paths.
     for node in store.nodes() {
-        title_or_path_index.insert(node.title.to_ascii_lowercase(), node.id);
+        if node.status == NodeStatus::Active {
+            title_or_path_index.insert(node.title.to_ascii_lowercase(), node.id);
+        }
     }
     for (rel, &(_, nid)) in &manifest.entries {
-        register_path_keys(&mut title_or_path_index, rel, nid);
+        if store
+            .node(nid)
+            .is_some_and(|n| n.status == NodeStatus::Active)
+        {
+            register_path_keys(&mut title_or_path_index, rel, nid);
+        }
     }
 
-    for (rel_path, abs_path) in md_files {
+    let mut state = SyncState {
+        store,
+        manifest,
+        now,
+        title_or_path_index,
+        pending_links: Vec::new(),
+        report: SyncReport {
+            files_scanned: files.len(),
+            ..SyncReport::default()
+        },
+    };
+
+    for (rel_path, abs_path) in files {
         let Ok(raw) = fs::read_to_string(&abs_path) else {
             continue;
         };
         let hash = fnv1a_64(raw.as_bytes());
-        if let Some(&(prev_hash, existing_id)) = manifest.entries.get(&rel_path)
+        if let Some(&(prev_hash, existing_id)) = state.manifest.entries.get(&rel_path)
             && prev_hash == hash
-            && store.node(existing_id).is_some()
+            && state.store.node(existing_id).is_some()
         {
-            report.files_skipped += 1;
+            state.report.files_skipped += 1;
             continue;
         }
 
-        let parsed = parse_markdown_doc(&PathBuf::from(&rel_path), &raw);
-        let mut draft = NodeDraft::new(parsed.kind, parsed.title.clone(), parsed.body, now)
-            .with_digest(parsed.digest)
-            .with_tags(parsed.tags)
-            .with_triggers(parsed.triggers)
-            .with_trust(parsed.trust, 0.92)
-            .with_workflow_steps(parsed.steps);
+        let is_markdown = Path::new(&rel_path)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
 
-        // Preserve prior learned bandit & ACT-R traces if updating an already-synced node!
-        let node_id = if let Some(&(_, old_id)) = manifest.entries.get(&rel_path)
-            && let Some(existing) = store.node(old_id).cloned()
-        {
-            draft.tx_time = now;
-            let new_id = store.insert_raw_node(draft);
-            if let Some(new_node) = store.node_mut(new_id) {
-                new_node.bandit = existing.bandit;
-                new_node.actr = existing.actr;
-                new_node.actr.record_access(now);
-                new_node.version = existing.version.saturating_add(1);
-            }
-            if let Some(old_node) = store.node_mut(old_id) {
-                old_node.status = crate::model::NodeStatus::Superseded;
-                old_node.temporal.close_valid(now);
-            }
-            let _ = store.add_hyperedge(
-                EdgeKind::Supersedes,
-                format!("sync_update:{rel_path}"),
-                vec![
-                    Participant::new(old_id, ParticipantRole::Older),
-                    Participant::new(new_id, ParticipantRole::Newer),
-                ],
-                1.0,
-                Opinion::from_source(parsed.trust, 0.92),
-                BiTemporal::at(now),
-            );
-            new_id
-        } else {
-            store.insert_raw_node(draft)
-        };
-
-        manifest.entries.insert(rel_path.clone(), (hash, node_id));
-        title_or_path_index.insert(parsed.title.to_ascii_lowercase(), node_id);
-        register_path_keys(&mut title_or_path_index, &rel_path, node_id);
-
-        // Retain extracted inline claims via AGM belief revision and ground them with `Evidence` hyperedges.
-        for (sentence, claim) in parsed.inline_claims {
-            let fact_draft = NodeDraft::new(
-                NodeKind::Fact,
-                format!("{} {}", claim.subject, claim.predicate),
-                sentence,
-                now,
-            )
-            .with_tags([claim.subject.clone(), claim.predicate.clone()])
-            .with_trust(parsed.trust, 0.92)
-            .with_claim(claim);
-            if let Ok(out) = retain_node(store, fact_draft) {
-                report.claims_extracted += 1;
-                let _ = store.add_hyperedge(
-                    EdgeKind::Evidence,
-                    format!("extracted_from:{rel_path}"),
-                    vec![
-                        Participant::new(out.node_id, ParticipantRole::Subject),
-                        Participant::new(node_id, ParticipantRole::Source),
-                    ],
-                    1.0,
-                    Opinion::from_source(parsed.trust, 0.92),
-                    BiTemporal::at(now),
-                );
-                report.edges_wired += 1;
-            }
+        if is_markdown {
+            sync_markdown_file(&mut state, &rel_path, &raw, hash);
+        } else if let Some(parsed_code) = parse_code_file(&rel_path, &raw) {
+            sync_code_file(&mut state, &rel_path, &parsed_code, hash);
         }
-
-        if !parsed.links.is_empty() {
-            pending_links.push((node_id, EdgeKind::WikiLink, parsed.links));
-        }
-        if !parsed.requires.is_empty() {
-            pending_links.push((node_id, EdgeKind::SkillRequires, parsed.requires));
-        }
-        report.files_synced += 1;
     }
 
-    // Pass 2: resolve cross-file `[[wikilinks]]`, relative links, and `SkillRequires`.
+    // Pass 2: resolve cross-file `[[wikilinks]]`, relative links, `SkillRequires`, and `CodeImports`.
+    let pending_links = std::mem::take(&mut state.pending_links);
+    let mut cleared_sources = std::collections::BTreeSet::new();
     for (src_id, edge_kind, targets) in pending_links {
+        if cleared_sources.insert(src_id) {
+            state.store.clear_unresolved_for(src_id);
+        }
         for raw_target in targets {
             let key = raw_target.trim().to_ascii_lowercase();
+            let normalized_mod = key.replace('/', "::");
             let stem_key = Path::new(&key)
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or(&key)
                 .to_string();
-            let dst = title_or_path_index
+            let tail_key = normalized_mod
+                .rsplit("::")
+                .next()
+                .unwrap_or(&stem_key)
+                .to_string();
+
+            let dst = state
+                .title_or_path_index
                 .get(&key)
-                .or_else(|| title_or_path_index.get(&stem_key))
+                .or_else(|| state.title_or_path_index.get(&normalized_mod))
+                .or_else(|| state.title_or_path_index.get(&stem_key))
+                .or_else(|| state.title_or_path_index.get(&tail_key))
                 .copied();
+
             if let Some(dst_id) = dst
                 && dst_id != src_id
             {
@@ -195,7 +175,8 @@ pub fn sync_directory(
                     }
                     _ => (ParticipantRole::Subject, ParticipantRole::Object),
                 };
-                if store
+                if state
+                    .store
                     .add_hyperedge(
                         edge_kind,
                         format!("link:{raw_target}"),
@@ -205,20 +186,318 @@ pub fn sync_directory(
                         ],
                         1.15,
                         Opinion::default(),
-                        BiTemporal::at(now),
+                        BiTemporal::at(state.now),
                     )
                     .is_ok()
                 {
-                    report.edges_wired += 1;
+                    state.report.edges_wired += 1;
                 }
+            } else if matches!(edge_kind, EdgeKind::WikiLink | EdgeKind::SkillRequires) {
+                // Record dangling doc/skill links so structural `lint` flags them explicitly!
+                state.store.record_unresolved_link(src_id, raw_target);
+                state.report.unresolved_links_recorded += 1;
             }
         }
     }
 
-    Ok(report)
+    if state.report.files_synced > 0 {
+        state.store.record_log(
+            state.now,
+            "sync",
+            format!("Synced {}", root.display()),
+            format!(
+                "scanned={}, synced={} (code={}, symbols={}), skipped={}, claims={}, edges={}, unresolved={}",
+                state.report.files_scanned,
+                state.report.files_synced,
+                state.report.code_files_synced,
+                state.report.symbols_extracted,
+                state.report.files_skipped,
+                state.report.claims_extracted,
+                state.report.edges_wired,
+                state.report.unresolved_links_recorded
+            ),
+        );
+    }
+
+    Ok(state.report)
 }
 
-fn collect_markdown_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
+fn sync_markdown_file(state: &mut SyncState<'_>, rel_path: &str, raw: &str, hash: u64) {
+    let parsed = parse_markdown_doc(&PathBuf::from(rel_path), raw);
+    let draft = NodeDraft::new(parsed.kind, parsed.title.clone(), parsed.body, state.now)
+        .with_digest(parsed.digest)
+        .with_tags(parsed.tags)
+        .with_triggers(parsed.triggers)
+        .with_trust(parsed.trust, 0.92)
+        .with_workflow_steps(parsed.steps)
+        .with_source_loc(rel_path);
+
+    let node_id = upsert_synced_node(
+        state.store,
+        state.manifest,
+        rel_path,
+        draft,
+        parsed.trust,
+        state.now,
+    );
+    state
+        .manifest
+        .entries
+        .insert(rel_path.to_string(), (hash, node_id));
+    state
+        .title_or_path_index
+        .insert(parsed.title.to_ascii_lowercase(), node_id);
+    register_path_keys(&mut state.title_or_path_index, rel_path, node_id);
+
+    for (sentence, claim) in parsed.inline_claims {
+        let fact_draft = NodeDraft::new(
+            NodeKind::Fact,
+            format!("{} {}", claim.subject, claim.predicate),
+            sentence,
+            state.now,
+        )
+        .with_tags([claim.subject.clone(), claim.predicate.clone()])
+        .with_trust(parsed.trust, 0.92)
+        .with_source_loc(rel_path)
+        .with_claim(claim);
+        if let Ok(out) = retain_node(state.store, fact_draft) {
+            state.report.claims_extracted += 1;
+            let _ = state.store.add_hyperedge(
+                EdgeKind::Evidence,
+                format!("extracted_from:{rel_path}"),
+                vec![
+                    Participant::new(out.node_id, ParticipantRole::Subject),
+                    Participant::new(node_id, ParticipantRole::Source),
+                ],
+                1.0,
+                Opinion::from_source(parsed.trust, 0.92),
+                BiTemporal::at(state.now),
+            );
+            state.report.edges_wired += 1;
+        }
+    }
+
+    if !parsed.links.is_empty() {
+        state
+            .pending_links
+            .push((node_id, EdgeKind::WikiLink, parsed.links));
+    }
+    if !parsed.requires.is_empty() {
+        state
+            .pending_links
+            .push((node_id, EdgeKind::SkillRequires, parsed.requires));
+    }
+    state.report.files_synced += 1;
+}
+
+fn sync_code_file(
+    state: &mut SyncState<'_>,
+    rel_path: &str,
+    parsed: &crate::ingest::code_parser::ParsedCodeFile,
+    hash: u64,
+) {
+    let mut body = format!(
+        "Source module `{}` ({}, {} lines) at `{rel_path}`.\n",
+        parsed.module_name, parsed.language, parsed.line_count
+    );
+    if !parsed.module_doc.is_empty() {
+        let _ = writeln!(body, "\n{}\n", parsed.module_doc);
+    }
+    if !parsed.symbols.is_empty() {
+        body.push_str("\n## Public Symbols\n");
+        for sym in &parsed.symbols {
+            let _ = writeln!(
+                body,
+                "- `{}` `{}` ({rel_path}:{})",
+                sym.kind, sym.name, sym.line
+            );
+        }
+    }
+    if !parsed.imports.is_empty() {
+        let _ = writeln!(body, "\n## Imports\n- {}", parsed.imports.join(", "));
+    }
+
+    let sym_names: Vec<&str> = parsed
+        .symbols
+        .iter()
+        .take(6)
+        .map(|s| s.name.as_str())
+        .collect();
+    let digest = if parsed.module_doc.is_empty() {
+        format!(
+            "{} module `{}` ({rel_path}, {} lines): {}",
+            parsed.language,
+            parsed.module_name,
+            parsed.line_count,
+            sym_names.join(", ")
+        )
+    } else {
+        format!("{} ({rel_path}): {}", parsed.module_name, parsed.module_doc)
+    };
+
+    let mut tags = vec![parsed.language.to_string(), "code".to_string()];
+    for seg in parsed.module_name.split([':', '/']) {
+        let clean = seg.trim().to_ascii_lowercase();
+        if clean.len() >= 2 && !tags.contains(&clean) {
+            tags.push(clean);
+        }
+    }
+
+    let draft = NodeDraft::new(
+        NodeKind::Entity,
+        format!("Module {}", parsed.module_name),
+        body,
+        state.now,
+    )
+    .with_digest(digest)
+    .with_tags(tags.clone())
+    .with_trust(SourceTrust::VerifiedTest, 0.96)
+    .with_source_loc(format!("{rel_path}:1"));
+
+    let mod_id = upsert_synced_node(
+        state.store,
+        state.manifest,
+        rel_path,
+        draft,
+        SourceTrust::VerifiedTest,
+        state.now,
+    );
+    state
+        .manifest
+        .entries
+        .insert(rel_path.to_string(), (hash, mod_id));
+    state
+        .title_or_path_index
+        .insert(parsed.module_name.to_ascii_lowercase(), mod_id);
+    state.title_or_path_index.insert(
+        format!("module {}", parsed.module_name.to_ascii_lowercase()),
+        mod_id,
+    );
+    register_path_keys(&mut state.title_or_path_index, rel_path, mod_id);
+
+    // Materialize grounded public symbols (`file:line`) linked via `CodeDefines` hyperedges.
+    for sym in parsed.symbols.iter().take(12) {
+        let loc = format!("{rel_path}:{}", sym.line);
+        let sym_body = if sym.doc.is_empty() {
+            format!(
+                "`{}` defined at `{loc}`:\n```text\n{}\n```",
+                sym.name, sym.signature
+            )
+        } else {
+            format!(
+                "{}\n\nDefined at `{loc}`:\n```text\n{}\n```",
+                sym.doc, sym.signature
+            )
+        };
+        let sym_digest = format!(
+            "{} `{}` at `{loc}`{}",
+            sym.kind,
+            sym.name,
+            if sym.doc.is_empty() {
+                String::new()
+            } else {
+                format!(" — {}", sym.doc)
+            }
+        );
+        let sym_id = state.store.insert_raw_node(
+            NodeDraft::new(NodeKind::Entity, sym.name.clone(), sym_body, state.now)
+                .with_digest(sym_digest)
+                .with_tags(tags.clone())
+                .with_trust(SourceTrust::VerifiedTest, 0.96)
+                .with_source_loc(loc),
+        );
+        state
+            .title_or_path_index
+            .entry(sym.name.to_ascii_lowercase())
+            .or_insert(sym_id);
+
+        if state
+            .store
+            .add_hyperedge(
+                EdgeKind::CodeDefines,
+                format!("defines:{}", sym.name),
+                vec![
+                    Participant::new(mod_id, ParticipantRole::Subject),
+                    Participant::new(sym_id, ParticipantRole::Object),
+                ],
+                1.05,
+                Opinion::from_source(SourceTrust::VerifiedTest, 0.96),
+                BiTemporal::at(state.now),
+            )
+            .is_ok()
+        {
+            state.report.edges_wired += 1;
+        }
+        state.report.symbols_extracted += 1;
+    }
+
+    if !parsed.imports.is_empty() {
+        state
+            .pending_links
+            .push((mod_id, EdgeKind::CodeImports, parsed.imports.clone()));
+    }
+    state.report.files_synced += 1;
+    state.report.code_files_synced += 1;
+}
+
+fn upsert_synced_node(
+    store: &mut HypergraphStore,
+    manifest: &SyncManifest,
+    rel_path: &str,
+    mut draft: NodeDraft,
+    trust: SourceTrust,
+    now: Timestamp,
+) -> NodeId {
+    if let Some(&(_, old_id)) = manifest.entries.get(rel_path)
+        && let Some(existing) = store.node(old_id).cloned()
+    {
+        draft.tx_time = now;
+        let new_id = store.insert_raw_node(draft);
+        if let Some(new_node) = store.node_mut(new_id) {
+            new_node.bandit = existing.bandit;
+            new_node.actr = existing.actr;
+            new_node.actr.record_access(now);
+            new_node.version = existing.version.saturating_add(1);
+        }
+        if let Some(old_node) = store.node_mut(old_id) {
+            old_node.status = NodeStatus::Superseded;
+            old_node.temporal.close_valid(now);
+        }
+        // Supersede previous `CodeDefines` symbol nodes owned by `old_id` so edited source files
+        // never leave behind phantom duplicate symbol definitions!
+        let old_symbols: Vec<NodeId> = store
+            .incident_edges(old_id)
+            .iter()
+            .filter_map(|&eid| store.edge(eid))
+            .filter(|e| e.kind == EdgeKind::CodeDefines)
+            .flat_map(|e| e.participants.iter())
+            .filter(|p| p.role == ParticipantRole::Object && p.node != old_id)
+            .map(|p| p.node)
+            .collect();
+        for sym_id in old_symbols {
+            if let Some(sym_node) = store.node_mut(sym_id) {
+                sym_node.status = NodeStatus::Superseded;
+                sym_node.temporal.close_valid(now);
+            }
+        }
+        let _ = store.add_hyperedge(
+            EdgeKind::Supersedes,
+            format!("sync_update:{rel_path}"),
+            vec![
+                Participant::new(old_id, ParticipantRole::Older),
+                Participant::new(new_id, ParticipantRole::Newer),
+            ],
+            1.0,
+            Opinion::from_source(trust, 0.92),
+            BiTemporal::at(now),
+        );
+        new_id
+    } else {
+        store.insert_raw_node(draft)
+    }
+}
+
+fn collect_repo_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
@@ -228,17 +507,21 @@ fn collect_markdown_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBu
             if IGNORED_DIRS.contains(&name_str.as_ref()) {
                 continue;
             }
-            collect_markdown_files(root, &path, out)?;
-        } else if path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-        {
-            let rel = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            out.push((rel, path));
+            collect_repo_files(root, &path, out)?;
+        } else {
+            let is_md = path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
+            if (is_md || is_supported_code_file(&path))
+                && fs::metadata(&path).is_ok_and(|m| m.len() <= MAX_INDEXABLE_BYTES)
+            {
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push((rel, path));
+            }
         }
     }
     Ok(())

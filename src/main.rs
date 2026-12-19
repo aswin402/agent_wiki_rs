@@ -7,10 +7,10 @@ use std::process;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use agent_wiki_rs::AgentWiki;
-use agent_wiki_rs::evolve::DreamConfig;
-use agent_wiki_rs::io::mcp::run_mcp_stdio;
+use agent_wiki_rs::evolve::{DreamConfig, FileBackRequest, LintConfig};
+use agent_wiki_rs::io::{WikiVerbosity, run_mcp_stdio, serve_web_ui};
 use agent_wiki_rs::model::{NodeDraft, NodeKind, SourceTrust, Timestamp};
-use agent_wiki_rs::retrieval::QueryRequest;
+use agent_wiki_rs::retrieval::{DeepResearchConfig, QueryRequest};
 
 fn main() {
     if let Err(err) = run() {
@@ -42,13 +42,16 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             let rep = wiki.sync_dir(dir, now_ts())?;
             wiki.save(&db_path)?;
             println!(
-                "Synced '{}': scanned={}, synced={}, skipped={}, claims={}, edges={}",
+                "Synced '{}': scanned={}, synced={} (code={}, symbols={}), skipped={}, claims={}, edges={}, unresolved={}",
                 dir,
                 rep.files_scanned,
                 rep.files_synced,
+                rep.code_files_synced,
+                rep.symbols_extracted,
                 rep.files_skipped,
                 rep.claims_extracted,
-                rep.edges_wired
+                rep.edges_wired,
+                rep.unresolved_links_recorded
             );
         }
         "ingest-transcript" => {
@@ -151,6 +154,81 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 report.unresolved_conflicts.len()
             );
         }
+        "lint" => {
+            let wiki = load_or_new(&db_path)?;
+            let report = wiki.lint(now_ts(), LintConfig::default());
+            println!("{}", report.to_markdown(&wiki.store));
+        }
+        "file-back" => {
+            if args.len() < 4 {
+                eprintln!("Usage: agent-wiki file-back <title> <query> <synthesis>");
+                process::exit(2);
+            }
+            let mut wiki = load_or_new(&db_path)?;
+            let now = now_ts();
+            let search = wiki.search(&QueryRequest::current(&args[2], now).with_top_k(6));
+            let cited = search.ranked.iter().map(|s| s.node_id).collect();
+            let out = wiki.file_back(FileBackRequest {
+                title: args[1].clone(),
+                query: args[2].clone(),
+                digest: String::new(),
+                synthesis: args[3].clone(),
+                cited_nodes: cited,
+                tags: Vec::new(),
+                timestamp: now,
+            })?;
+            wiki.save(&db_path)?;
+            println!(
+                "Filed back {} grounded in {} evidence links",
+                out.wiki_node_id, out.evidence_links
+            );
+        }
+        "research" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki research <query> [--file-back] [token_budget]");
+                process::exit(2);
+            }
+            let mut wiki = load_or_new(&db_path)?;
+            let file_back = args.iter().any(|a| a == "--file-back");
+            let budget = args
+                .iter()
+                .skip(2)
+                .find_map(|a| a.parse::<usize>().ok())
+                .unwrap_or(900);
+            let cfg = DeepResearchConfig {
+                max_iterations: 3,
+                token_budget: budget,
+                file_back,
+            };
+            let dossier = wiki.deep_research(&args[1], &[], now_ts(), cfg)?;
+            wiki.save(&db_path)?;
+            println!("{}", dossier.markdown);
+            if let Some(nid) = dossier.filed_back_node {
+                println!("--> Filed back into hypergraph as {nid}");
+            }
+        }
+        "compile-wiki" => {
+            let dir = args.get(1).map_or("./wiki_compiled", String::as_str);
+            let verbosity = match args.get(2).map(String::as_str) {
+                Some("concise") => WikiVerbosity::Concise,
+                _ => WikiVerbosity::Comprehensive,
+            };
+            let mut wiki = load_or_new(&db_path)?;
+            let rep = wiki.compile_wiki(dir, verbosity, now_ts())?;
+            wiki.save(&db_path)?;
+            println!(
+                "Compiled {:?} wiki to '{}': pages={}, diagrams={}, lint_health={}%",
+                verbosity, dir, rep.pages_written, rep.diagrams_generated, rep.lint_health_pct
+            );
+        }
+        "serve" => {
+            let port = args
+                .get(1)
+                .and_then(|s| s.parse::<u16>().ok())
+                .unwrap_or(7878);
+            let mut wiki = load_or_new(&db_path)?;
+            serve_web_ui(&mut wiki, &format!("127.0.0.1:{port}"))?;
+        }
         "export-wiki" => {
             let dir = args.get(1).map_or("./wiki_export", String::as_str);
             let wiki = load_or_new(&db_path)?;
@@ -159,7 +237,12 @@ fn run() -> agent_wiki_rs::error::Result<()> {
         }
         "mcp" => {
             let mut wiki = load_or_new(&db_path)?;
-            run_mcp_stdio(&mut wiki.store, &mut wiki.engine, Some(&db_path))?;
+            run_mcp_stdio(
+                &mut wiki.store,
+                &mut wiki.engine,
+                &mut wiki.sync_manifest,
+                Some(&db_path),
+            )?;
         }
         other => {
             eprintln!("Unknown command: {other}");
@@ -190,15 +273,20 @@ fn print_usage() {
     println!(
         "agent-wiki: Bi-Temporal Hypergraph Knowledge & Self-Improvement Engine\n\n\
          COMMANDS:\n  \
-           init                               Create an empty store\n  \
-           sync [dir]                         Incrementally ingest AGENTS.md, SKILL.md, wiki/, docs/\n  \
-           ingest-transcript <file>           Extract bi-temporal claims & causal links from transcript\n  \
-           retain <kind> <title> <body>       Retain a fact|wiki|entity|skill|workflow|raw node\n  \
-           search <query> [top_k]             Run 5-stage cognitive-spectral search with confidence\n  \
-           pack <query> [token_budget]        Pack L0/L1/L2 context under strict token budget\n  \
-           dream                              Run offline Dream consolidation & MDL workflow mining\n  \
-           export-wiki [dir]                  Export Karpathy LLM-Wiki + SKILL.md tree\n  \
-           mcp                                Run stdio MCP JSON-RPC 2.0 server\n\n\
-         Run `cargo run --release --bin agent-wiki-bench` for the 8-track benchmark suite."
+           init                                          Create an empty store\n  \
+           sync [dir]                                    Incrementally ingest Markdown + source code (.rs,.ts,.py,.go)\n  \
+           ingest-transcript <file>                      Extract bi-temporal claims & causal links from transcript\n  \
+           retain <kind> <title> <body>                  Retain a fact|wiki|entity|skill|workflow|raw node\n  \
+           search <query> [top_k]                        Run 5-stage cognitive-spectral search with confidence\n  \
+           pack <query> [token_budget]                   Pack L0/L1/L2 context under strict token budget\n  \
+           research <query> [--file-back] [budget]       Run 3-pass DeepResearch with file:line citations & Mermaid\n  \
+           file-back <title> <query> <synthesis>         File a grounded synthesis back into the wiki\n  \
+           lint                                          Run 5-check structural knowledge health linter\n  \
+           dream                                         Run offline Dream consolidation & MDL workflow mining\n  \
+           compile-wiki [dir] [concise|comprehensive]    Compile DeepWiki + Karpathy + Obsidian tree\n  \
+           serve [port]                                  Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
+           export-wiki [dir]                             Export raw Karpathy Markdown + SKILL.md mirror\n  \
+           mcp                                           Run stdio MCP JSON-RPC 2.0 server (12 tools)\n\n\
+         Run `cargo run --release --bin agent-wiki-bench` for the 10-track benchmark suite."
     );
 }

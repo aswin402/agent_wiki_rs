@@ -1,0 +1,708 @@
+//! Zero-dependency local HTTP/1.1 Wiki & Graph Viewer (`agent-wiki serve [port]`).
+//!
+//! Inspired by `DeepWiki-Open`'s interactive codebase viewer and Obsidian's graph explorer,
+//! compiled directly into the single Rust binary using `std::net::TcpListener` with zero crates.
+//!
+//! Exposes both clean dark-mode HTML views (`/`, `/node/<id>`, `/graph`, `/lint`, `/log`) and
+//! JSON API endpoints (`/api/stats`, `/api/search`, `/api/pack`, `/api/research`, `/api/lint`, `/api/graph`).
+
+use std::fmt::Write as _;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::AgentWiki;
+use crate::error::Result;
+use crate::evolve::LintConfig;
+use crate::io::json::JsonValue;
+use crate::io::mermaid::{
+    render_architecture_mermaid, render_subgraph_mermaid, render_workflow_mermaid,
+};
+use crate::model::{NodeId, NodeKind, NodeStatus, ResolutionTier, Timestamp};
+use crate::retrieval::{DeepResearchConfig, QueryRequest};
+
+/// Pure HTTP response produced by [`handle_http_request`], enabling deterministic testing without sockets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpResponse {
+    /// HTTP status code (e.g. `200`, `404`, `405`).
+    pub status: u16,
+    /// HTTP reason phrase (e.g. `"OK"`, `"Not Found"`).
+    pub reason: &'static str,
+    /// `Content-Type` header value.
+    pub content_type: &'static str,
+    /// UTF-8 response payload.
+    pub body: String,
+}
+
+impl HttpResponse {
+    fn html(body: String) -> Self {
+        Self {
+            status: 200,
+            reason: "OK",
+            content_type: "text/html; charset=utf-8",
+            body,
+        }
+    }
+
+    fn json(val: &JsonValue) -> Self {
+        Self {
+            status: 200,
+            reason: "OK",
+            content_type: "application/json; charset=utf-8",
+            body: val.to_json_string(),
+        }
+    }
+
+    fn not_found(msg: &str) -> Self {
+        Self {
+            status: 404,
+            reason: "Not Found",
+            content_type: "text/plain; charset=utf-8",
+            body: msg.to_string(),
+        }
+    }
+}
+
+/// Starts a blocking localhost HTTP/1.1 viewer serving `wiki` on `bind_addr` (e.g. `"127.0.0.1:7878"`).
+pub fn serve_web_ui(wiki: &mut AgentWiki, bind_addr: &str) -> Result<()> {
+    let listener = TcpListener::bind(bind_addr)?;
+    println!("AgentWiki Web Viewer listening on http://{bind_addr}");
+    println!("  Views: /  /graph  /lint  /log  /node/<id>");
+    println!(
+        "  API:   /api/stats  /api/search?q=...  /api/pack?q=...  /api/research?q=...  /api/lint  /api/graph"
+    );
+
+    for stream_res in listener.incoming() {
+        let Ok(mut stream) = stream_res else {
+            continue;
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+
+        let request_line = {
+            let mut reader = BufReader::new(&stream);
+            let mut line = String::new();
+            if reader.read_line(&mut line).is_err() || line.is_empty() {
+                continue;
+            }
+            // Drain headers up to CRLF (bounded to prevent slowloris/oversized headers).
+            for _ in 0..64 {
+                let mut hdr = String::new();
+                if reader.read_line(&mut hdr).is_err() || hdr.trim().is_empty() {
+                    break;
+                }
+            }
+            line
+        };
+
+        let mut parts = request_line.split_whitespace();
+        let method = parts.next().unwrap_or("GET");
+        let raw_path = parts.next().unwrap_or("/");
+        let now = Timestamp(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+        );
+
+        let resp = handle_http_request(wiki, method, raw_path, now);
+        let header = format!(
+            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+            resp.status,
+            resp.reason,
+            resp.content_type,
+            resp.body.len()
+        );
+        let _ = stream.write_all(header.as_bytes());
+        let _ = stream.write_all(resp.body.as_bytes());
+        let _ = stream.flush();
+    }
+    Ok(())
+}
+
+/// Pure, socket-free HTTP router for `AgentWiki` views and JSON APIs.
+pub fn handle_http_request(
+    wiki: &mut AgentWiki,
+    method: &str,
+    raw_path: &str,
+    now: Timestamp,
+) -> HttpResponse {
+    if method != "GET" && method != "HEAD" {
+        return HttpResponse {
+            status: 405,
+            reason: "Method Not Allowed",
+            content_type: "text/plain; charset=utf-8",
+            body: "Only GET/HEAD requests are supported.".to_string(),
+        };
+    }
+
+    let (path, query_str) = raw_path.split_once('?').unwrap_or((raw_path, ""));
+
+    match path {
+        "/" | "/index.html" => HttpResponse::html(render_dashboard_html(wiki, now)),
+        "/graph" => HttpResponse::html(render_graph_page_html(wiki)),
+        "/lint" => HttpResponse::html(render_lint_page_html(wiki, now)),
+        "/log" => HttpResponse::html(render_log_page_html(wiki)),
+        "/api/stats" => HttpResponse::json(&api_stats_json(wiki, now)),
+        "/api/search" => {
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let k = query_param(query_str, "k")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(8)
+                .clamp(1, 32);
+            HttpResponse::json(&api_search_json(wiki, &q, k, now))
+        }
+        "/api/pack" => {
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let budget = query_param(query_str, "budget")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(900)
+                .clamp(128, 8000);
+            HttpResponse::json(&api_pack_json(wiki, &q, budget, now))
+        }
+        "/api/research" => {
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let budget = query_param(query_str, "budget")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(900)
+                .clamp(200, 8000);
+            HttpResponse::json(&api_research_json(wiki, &q, budget, now))
+        }
+        "/api/lint" => HttpResponse::json(&api_lint_json(wiki, now)),
+        "/api/graph" => {
+            let mermaid = render_architecture_mermaid(&wiki.store, 32);
+            HttpResponse::json(&JsonValue::object(vec![
+                ("nodes", JsonValue::Number(wiki.store.node_count() as f64)),
+                ("edges", JsonValue::Number(wiki.store.edge_count() as f64)),
+                ("mermaid", JsonValue::String(mermaid)),
+            ]))
+        }
+        p if p.starts_with("/node/") => {
+            let raw_id = p.trim_start_matches("/node/").trim_start_matches('N');
+            if let Ok(num) = raw_id.parse::<u64>() {
+                let nid = NodeId(num);
+                if wiki.store.node(nid).is_some() {
+                    return HttpResponse::html(render_node_page_html(wiki, nid, now));
+                }
+            }
+            HttpResponse::not_found("Node not found")
+        }
+        _ => HttpResponse::not_found("Route not found"),
+    }
+}
+
+fn api_stats_json(wiki: &AgentWiki, now: Timestamp) -> JsonValue {
+    let lint = wiki.lint(now, LintConfig::default());
+    let kinds: Vec<JsonValue> = wiki
+        .store
+        .kind_counts()
+        .into_iter()
+        .map(|(k, c)| {
+            JsonValue::object(vec![
+                ("kind", JsonValue::String(k.as_str().to_string())),
+                ("count", JsonValue::Number(c as f64)),
+            ])
+        })
+        .collect();
+    JsonValue::object(vec![
+        ("nodes", JsonValue::Number(wiki.store.node_count() as f64)),
+        ("edges", JsonValue::Number(wiki.store.edge_count() as f64)),
+        (
+            "episodes",
+            JsonValue::Number(wiki.store.episodes().len() as f64),
+        ),
+        ("health_score", JsonValue::Number(lint.health_score())),
+        ("lint_issues", JsonValue::Number(lint.total_issues() as f64)),
+        (
+            "log_entries",
+            JsonValue::Number(wiki.store.operation_log().len() as f64),
+        ),
+        ("breakdown", JsonValue::Array(kinds)),
+    ])
+}
+
+fn api_search_json(wiki: &mut AgentWiki, query: &str, top_k: usize, now: Timestamp) -> JsonValue {
+    let req = QueryRequest::current(query, now).with_top_k(top_k);
+    let res = wiki.search(&req);
+    let rows: Vec<JsonValue> = res
+        .ranked
+        .iter()
+        .filter_map(|s| {
+            let n = wiki.store.node(s.node_id)?;
+            Some(JsonValue::object(vec![
+                ("id", JsonValue::String(s.node_id.to_string())),
+                ("kind", JsonValue::String(n.kind.as_str().to_string())),
+                ("title", JsonValue::String(n.title.clone())),
+                ("digest", JsonValue::String(n.content.digest.clone())),
+                (
+                    "source_loc",
+                    n.source_loc
+                        .as_ref()
+                        .map_or(JsonValue::Null, |l| JsonValue::String(l.clone())),
+                ),
+                ("score", JsonValue::Number(s.score)),
+                ("lexical", JsonValue::Number(s.lexical_score)),
+                ("hypergraph", JsonValue::Number(s.ppr_score)),
+                ("bandit", JsonValue::Number(s.bandit_score)),
+            ]))
+        })
+        .collect();
+    JsonValue::object(vec![
+        ("query", JsonValue::String(query.to_string())),
+        ("confidence", JsonValue::Number(res.confidence)),
+        ("abstained", JsonValue::Bool(res.abstained)),
+        ("results", JsonValue::Array(rows)),
+    ])
+}
+
+fn api_pack_json(wiki: &mut AgentWiki, query: &str, budget: usize, now: Timestamp) -> JsonValue {
+    let req = QueryRequest::current(query, now);
+    let pkt = wiki.pack(&req, budget);
+    JsonValue::object(vec![
+        ("query", JsonValue::String(query.to_string())),
+        ("tokens_used", JsonValue::Number(pkt.total_tokens as f64)),
+        ("token_budget", JsonValue::Number(pkt.token_budget as f64)),
+        ("entries", JsonValue::Number(pkt.entries.len() as f64)),
+        ("rendered", JsonValue::String(pkt.rendered)),
+    ])
+}
+
+fn api_research_json(
+    wiki: &mut AgentWiki,
+    query: &str,
+    budget: usize,
+    now: Timestamp,
+) -> JsonValue {
+    let cfg = DeepResearchConfig {
+        max_iterations: 3,
+        token_budget: budget,
+        file_back: false,
+    };
+    match wiki.deep_research(query, &[], now, cfg) {
+        Ok(dossier) => JsonValue::object(vec![
+            ("query", JsonValue::String(dossier.query)),
+            (
+                "iterations",
+                JsonValue::Number(dossier.iterations_run as f64),
+            ),
+            (
+                "evidence_count",
+                JsonValue::Number(dossier.evidence_nodes.len() as f64),
+            ),
+            (
+                "citations",
+                JsonValue::Array(
+                    dossier
+                        .citations
+                        .into_iter()
+                        .map(JsonValue::String)
+                        .collect(),
+                ),
+            ),
+            (
+                "pitfalls",
+                JsonValue::Array(
+                    dossier
+                        .pitfalls
+                        .into_iter()
+                        .map(JsonValue::String)
+                        .collect(),
+                ),
+            ),
+            ("mermaid", JsonValue::String(dossier.mermaid_diagram)),
+            ("markdown", JsonValue::String(dossier.markdown)),
+        ]),
+        Err(e) => JsonValue::object(vec![("error", JsonValue::String(e.to_string()))]),
+    }
+}
+
+fn api_lint_json(wiki: &AgentWiki, now: Timestamp) -> JsonValue {
+    let rep = wiki.lint(now, LintConfig::default());
+    JsonValue::object(vec![
+        ("health_score", JsonValue::Number(rep.health_score())),
+        ("total_issues", JsonValue::Number(rep.total_issues() as f64)),
+        ("orphans", JsonValue::Number(rep.orphans.len() as f64)),
+        (
+            "broken_links",
+            JsonValue::Number(rep.broken_links.len() as f64),
+        ),
+        (
+            "knowledge_gaps",
+            JsonValue::Number(rep.knowledge_gaps.len() as f64),
+        ),
+        (
+            "stale_nodes",
+            JsonValue::Number(rep.stale_nodes.len() as f64),
+        ),
+        ("conflicts", JsonValue::Number(rep.conflicts.len() as f64)),
+        (
+            "disputed",
+            JsonValue::Number(rep.disputed_nodes.len() as f64),
+        ),
+        ("markdown", JsonValue::String(rep.to_markdown(&wiki.store))),
+    ])
+}
+
+fn render_dashboard_html(wiki: &AgentWiki, now: Timestamp) -> String {
+    let lint = wiki.lint(now, LintConfig::default());
+    let mut body = format!(
+        r#"<div class="stats">
+  <div class="card"><div class="k">Nodes</div><div class="v">{}</div></div>
+  <div class="card"><div class="k">Hyperedges</div><div class="v">{}</div></div>
+  <div class="card"><div class="k">Health Score</div><div class="v">{:.0}%</div></div>
+  <div class="card"><div class="k">Lint Issues</div><div class="v">{}</div></div>
+  <div class="card"><div class="k">Episodes</div><div class="v">{}</div></div>
+</div>
+<section class="panel">
+  <h2>Cognitive-Spectral Search &amp; DeepResearch</h2>
+  <div class="row">
+    <input id="q" type="text" placeholder="Ask about codebase modules, skills, workflows, or facts..." />
+    <button onclick="runQuery('search')">Search</button>
+    <button onclick="runQuery('pack')">Pack L0/L1/L2</button>
+    <button class="accent" onclick="runQuery('research')">DeepResearch (3-Pass)</button>
+  </div>
+  <pre id="out" class="output">Enter a query above to run live sub-millisecond retrieval or 3-pass DeepResearch.</pre>
+</section>"#,
+        wiki.store.node_count(),
+        wiki.store.edge_count(),
+        lint.health_score() * 100.0,
+        lint.total_issues(),
+        wiki.store.episodes().len()
+    );
+
+    let mut nodes: Vec<_> = wiki
+        .store
+        .nodes()
+        .filter(|n| n.status == NodeStatus::Active && n.kind != NodeKind::Episode)
+        .collect();
+    nodes.sort_by(|a, b| {
+        wiki.store
+            .incident_edges(b.id)
+            .len()
+            .cmp(&wiki.store.incident_edges(a.id).len())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    body.push_str(
+        r#"<section class="panel"><h2>Knowledge &amp; Codebase Index</h2><div class="list">"#,
+    );
+    for node in nodes.iter().take(120) {
+        let deg = wiki.store.incident_edges(node.id).len();
+        let loc_badge = node.source_loc.as_deref().map_or(String::new(), |l| {
+            format!(" <code>{}</code>", escape_html(l))
+        });
+        let rel_badge = if node.kind.is_procedural() {
+            format!(
+                " <span class=\"pill ok\">{:.0}% rel</span>",
+                node.bandit.posterior_mean(&[]) * 100.0
+            )
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            body,
+            "<a class=\"item\" href=\"/node/{}\"><span class=\"pill {}\">{}</span> <strong>{}</strong>{}{} <span class=\"muted\">({} links)</span><div class=\"digest\">{}</div></a>",
+            node.id.raw(),
+            node.kind.as_str(),
+            node.kind.as_str(),
+            escape_html(&node.title),
+            loc_badge,
+            rel_badge,
+            deg,
+            escape_html(&node.content.digest)
+        );
+    }
+    body.push_str("</div></section>");
+
+    body.push_str(
+        r"<script>
+async function runQuery(mode) {
+  const q = document.getElementById('q').value.trim();
+  const out = document.getElementById('out');
+  if (!q) { out.textContent = 'Type a query first.'; return; }
+  out.textContent = 'Running ' + mode + '...';
+  const url = '/api/' + mode + '?q=' + encodeURIComponent(q);
+  const res = await fetch(url);
+  const data = await res.json();
+  if (mode === 'search') {
+    out.textContent = JSON.stringify(data, null, 2);
+  } else if (mode === 'pack') {
+    out.textContent = data.rendered || JSON.stringify(data, null, 2);
+  } else {
+    out.textContent = data.markdown || JSON.stringify(data, null, 2);
+  }
+}
+</script>",
+    );
+
+    wrap_layout("Dashboard", &body)
+}
+
+fn render_node_page_html(wiki: &AgentWiki, nid: NodeId, now: Timestamp) -> String {
+    let Some(node) = wiki.store.node(nid) else {
+        return wrap_layout("Not Found", "<p>Node not found.</p>");
+    };
+
+    let mut focus = vec![nid];
+    let mut neighbors_html = String::new();
+    for &eid in wiki.store.incident_edges(nid) {
+        if let Some(edge) = wiki.store.edge(eid) {
+            for p in &edge.participants {
+                if p.node != nid
+                    && let Some(other) = wiki.store.node(p.node)
+                {
+                    if !focus.contains(&p.node) && focus.len() < 12 {
+                        focus.push(p.node);
+                    }
+                    let _ = writeln!(
+                        neighbors_html,
+                        "<li><span class=\"pill\">{}</span> <a href=\"/node/{}\">{}</a> ({})</li>",
+                        escape_html(edge.kind.as_str()),
+                        other.id.raw(),
+                        escape_html(&other.title),
+                        escape_html(other.kind.as_str())
+                    );
+                }
+            }
+        }
+    }
+
+    let diagram = if node.kind == NodeKind::Workflow {
+        render_workflow_mermaid(node)
+    } else {
+        render_subgraph_mermaid(&wiki.store, &focus, 20)
+    };
+
+    let body = format!(
+        r#"<div class="panel">
+  <p><a href="/">&larr; Back to Dashboard</a></p>
+  <h1><span class="pill {}">{}</span> {}</h1>
+  <div class="meta">
+    <span>ID: <code>{}</code></span>
+    <span>Status: <code>{}</code></span>
+    <span>Trust: <code>{}</code></span>
+    <span>Opinion: <code>b={:.2} d={:.2} u={:.2}</code></span>
+    <span>ACT-R: <code>{:.2}</code></span>
+    <span>Source: <code>{}</code></span>
+  </div>
+  <h3>L1 Digest</h3>
+  <p>{}</p>
+  <h3>L2 Full Content</h3>
+  <pre class="output">{}</pre>
+  <h3>Graph Neighborhood (Mermaid)</h3>
+  <pre class="mermaid">{}</pre>
+  <h3>Connected Hyperedges</h3>
+  <ul>{}</ul>
+</div>"#,
+        node.kind.as_str(),
+        node.kind.as_str(),
+        escape_html(&node.title),
+        node.id,
+        node.status.as_str(),
+        node.source_trust.as_str(),
+        node.opinion.belief,
+        node.opinion.disbelief,
+        node.opinion.uncertainty,
+        node.actr.normalized_activation(now),
+        escape_html(node.source_loc.as_deref().unwrap_or("none")),
+        escape_html(node.content.text(ResolutionTier::L1)),
+        escape_html(node.content.text(ResolutionTier::L2)),
+        escape_html(&diagram),
+        neighbors_html
+    );
+
+    wrap_layout(&node.title, &body)
+}
+
+fn render_graph_page_html(wiki: &AgentWiki) -> String {
+    let diagram = render_architecture_mermaid(&wiki.store, 32);
+    let body = format!(
+        r#"<div class="panel">
+  <h2>Global Hypergraph Architecture</h2>
+  <p class="muted">Deterministic Mermaid diagram derived directly from verified hyperedges ({} nodes, {} edges).</p>
+  <pre class="mermaid">{}</pre>
+</div>"#,
+        wiki.store.node_count(),
+        wiki.store.edge_count(),
+        escape_html(&diagram)
+    );
+    wrap_layout("Architecture Graph", &body)
+}
+
+fn render_lint_page_html(wiki: &AgentWiki, now: Timestamp) -> String {
+    let report = wiki.lint(now, LintConfig::default());
+    let body = format!(
+        r#"<div class="panel">
+  <h2>Structural Health &amp; 5-Check Lint</h2>
+  <pre class="output">{}</pre>
+</div>"#,
+        escape_html(&report.to_markdown(&wiki.store))
+    );
+    wrap_layout("Structural Lint", &body)
+}
+
+fn render_log_page_html(wiki: &AgentWiki) -> String {
+    let body = format!(
+        r#"<div class="panel">
+  <h2>Chronological Operation Log (log.md)</h2>
+  <pre class="output">{}</pre>
+</div>"#,
+        escape_html(&wiki.store.render_log_md())
+    );
+    wrap_layout("Operation Log", &body)
+}
+
+fn wrap_layout(title: &str, body: &str) -> String {
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>{} — agent_wiki_rs</title>
+<style>
+  :root {{ --bg:#0d1117; --card:#161b22; --border:#30363d; --fg:#e6edf3; --muted:#8b949e; --accent:#58a6ff; --ok:#3fb950; }}
+  body {{ margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--fg); line-height:1.5; }}
+  header {{ display:flex; align-items:center; justify-content:space-between; padding:14px 24px; border-bottom:1px solid var(--border); background:var(--card); }}
+  header a {{ color:var(--fg); text-decoration:none; margin-left:16px; font-weight:500; }}
+  header a:hover {{ color:var(--accent); }}
+  main {{ max-width:1100px; margin:24px auto; padding:0 18px; }}
+  .stats {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; margin-bottom:20px; }}
+  .card, .panel {{ background:var(--card); border:1px solid var(--border); border-radius:10px; padding:16px; margin-bottom:18px; }}
+  .card .k {{ color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:0.06em; }}
+  .card .v {{ font-size:26px; font-weight:700; margin-top:4px; }}
+  .row {{ display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; }}
+  input {{ flex:1; min-width:240px; padding:10px 12px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--fg); font-size:14px; }}
+  button {{ padding:10px 14px; border-radius:8px; border:1px solid var(--border); background:#21262d; color:var(--fg); cursor:pointer; font-weight:600; }}
+  button.accent {{ background:#1f6feb; border-color:#388bfd; }}
+  .output, pre.mermaid {{ background:#090d12; border:1px solid var(--border); border-radius:8px; padding:14px; overflow:auto; white-space:pre-wrap; font-size:13px; }}
+  .list {{ display:flex; flex-direction:column; gap:8px; }}
+  .item {{ display:block; padding:12px; border:1px solid var(--border); border-radius:8px; color:var(--fg); text-decoration:none; background:#0f141b; }}
+  .item:hover {{ border-color:var(--accent); }}
+  .digest {{ color:var(--muted); font-size:13px; margin-top:4px; }}
+  .pill {{ display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; background:#21262d; border:1px solid var(--border); text-transform:uppercase; }}
+  .pill.ok {{ color:var(--ok); border-color:var(--ok); }}
+  .meta {{ display:flex; gap:14px; flex-wrap:wrap; color:var(--muted); font-size:13px; margin-bottom:14px; }}
+  .muted {{ color:var(--muted); }}
+  a {{ color:var(--accent); }}
+</style>
+</head>
+<body>
+<header>
+  <div><strong>agent_wiki_rs</strong> <span class="muted">Hypergraph Wiki Viewer</span></div>
+  <nav><a href="/">Dashboard</a><a href="/graph">Graph</a><a href="/lint">Lint</a><a href="/log">Log</a></nav>
+</header>
+<main>{body}</main>
+<script type="module">
+  import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+  mermaid.initialize({{ startOnLoad: true, theme: 'dark' }});
+</script>
+</body>
+</html>"#,
+        escape_html(title)
+    )
+}
+
+fn query_param(qs: &str, key: &str) -> Option<String> {
+    for pair in qs.split('&') {
+        let (k, v) = pair.split_once('=')?;
+        if k == key {
+            return Some(url_decode(v));
+        }
+    }
+    None
+}
+
+fn url_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+const fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn escape_html(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{NodeDraft, SourceTrust};
+
+    #[test]
+    fn pure_http_router_serves_html_and_json_apis() {
+        let mut wiki = AgentWiki::new();
+        let now = Timestamp(1_000);
+        let res = wiki
+            .retain(
+                NodeDraft::new(
+                    NodeKind::WikiPage,
+                    "Submodular Packing",
+                    "CELF packs L0/L1/L2 context without duplicates.",
+                    now,
+                )
+                .with_trust(SourceTrust::CuratedWiki, 0.95)
+                .with_source_loc("src/retrieval/packer.rs:1"),
+            )
+            .expect("retain");
+
+        let home = handle_http_request(&mut wiki, "GET", "/", now);
+        assert_eq!(home.status, 200);
+        assert!(home.body.contains("Submodular Packing"));
+
+        let node_page = handle_http_request(
+            &mut wiki,
+            "GET",
+            &format!("/node/{}", res.node_id.raw()),
+            now,
+        );
+        assert_eq!(node_page.status, 200);
+        assert!(node_page.body.contains("src/retrieval/packer.rs:1"));
+
+        let search = handle_http_request(&mut wiki, "GET", "/api/search?q=submodular+packing", now);
+        assert_eq!(search.status, 200);
+        assert!(search.body.contains("Submodular Packing"));
+
+        let research = handle_http_request(&mut wiki, "GET", "/api/research?q=submodular", now);
+        assert_eq!(research.status, 200);
+        assert!(research.body.contains("flowchart TD"));
+
+        let lint = handle_http_request(&mut wiki, "GET", "/api/lint", now);
+        assert_eq!(lint.status, 200);
+        assert!(lint.body.contains("health_score"));
+    }
+}

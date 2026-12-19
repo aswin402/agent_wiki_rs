@@ -6,18 +6,25 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::Result;
-use crate::evolve::{DreamConfig, EpisodeFeedback, record_episode_feedback, run_dream_cycle};
+use crate::evolve::{
+    DreamConfig, EpisodeFeedback, FileBackRequest, LintConfig, file_back_synthesis,
+    record_episode_feedback, run_dream_cycle, run_structural_lint,
+};
 use crate::graph::{EpisodeOutcome, HypergraphStore, retain_node};
 use crate::ingest::{SyncManifest, ingest_transcript_text, sync_directory};
+use crate::io::compile_wiki::{WikiVerbosity, compile_wiki_tree};
 use crate::io::json::JsonValue;
-use crate::io::persistence::{parse_kind, parse_node_id, parse_trust, save_snapshot};
+use crate::io::persistence::{parse_kind, parse_node_id, parse_trust, save_full_snapshot};
 use crate::model::{ClaimKey, NodeDraft, Timestamp};
-use crate::retrieval::{PackerConfig, QueryRequest, RetrievalEngine};
+use crate::retrieval::{
+    DeepResearchConfig, PackerConfig, QueryRequest, RetrievalEngine, run_deep_research,
+};
 
 /// Runs a line-delimited JSON-RPC 2.0 MCP server over `stdin`/`stdout`.
 pub fn run_mcp_stdio(
     store: &mut HypergraphStore,
     engine: &mut RetrievalEngine,
+    manifest: &mut SyncManifest,
     snapshot_path: Option<&Path>,
 ) -> Result<()> {
     let stdin = io::stdin();
@@ -64,7 +71,7 @@ pub fn run_mcp_stdio(
                         "serverInfo",
                         JsonValue::object(vec![
                             ("name", JsonValue::String("agent-wiki-rs".to_string())),
-                            ("version", JsonValue::String("0.0.1".to_string())),
+                            ("version", JsonValue::String("0.0.2".to_string())),
                         ]),
                     ),
                 ]),
@@ -77,7 +84,7 @@ pub fn run_mcp_stdio(
                     .and_then(JsonValue::as_str)
                     .unwrap_or("");
                 let args = params.and_then(|p| p.field("arguments"));
-                let resp = handle_tool_call(store, engine, snapshot_path, tool, args);
+                let resp = handle_tool_call(store, engine, manifest, snapshot_path, tool, args);
                 rpc_result(id, resp)
             }
             _ => rpc_error(id, -32601, "method not found"),
@@ -93,6 +100,7 @@ pub fn run_mcp_stdio(
 fn handle_tool_call(
     store: &mut HypergraphStore,
     engine: &mut RetrievalEngine,
+    manifest: &mut SyncManifest,
     snapshot_path: Option<&Path>,
     tool: &str,
     args: Option<&JsonValue>,
@@ -155,20 +163,22 @@ fn handle_tool_call(
                 .and_then(|a| a.field("dir"))
                 .and_then(JsonValue::as_str)
                 .unwrap_or(".");
-            let mut manifest = SyncManifest::default();
-            match sync_directory(store, &mut manifest, dir, now) {
+            match sync_directory(store, manifest, dir, now) {
                 Ok(rep) => {
                     if let Some(p) = snapshot_path {
-                        let _ = save_snapshot(store, p);
+                        let _ = save_full_snapshot(store, manifest, p);
                     }
                     format!(
-                        "synced dir='{}': scanned={}, synced={}, skipped={}, claims={}, edges={}",
+                        "synced dir='{}': scanned={}, synced={} (code={}, symbols={}), skipped={}, claims={}, edges={}, unresolved={}",
                         dir,
                         rep.files_scanned,
                         rep.files_synced,
+                        rep.code_files_synced,
+                        rep.symbols_extracted,
                         rep.files_skipped,
                         rep.claims_extracted,
-                        rep.edges_wired
+                        rep.edges_wired,
+                        rep.unresolved_links_recorded
                     )
                 }
                 Err(e) => format!("error: {e}"),
@@ -182,7 +192,7 @@ fn handle_tool_call(
             match ingest_transcript_text(store, raw, now) {
                 Ok(rep) => {
                     if let Some(p) = snapshot_path {
-                        let _ = save_snapshot(store, p);
+                        let _ = save_full_snapshot(store, manifest, p);
                     }
                     format!(
                         "ingested turns={}, claims={}, beliefs_updated={}, quarantined={}, edges={}",
@@ -238,7 +248,7 @@ fn handle_tool_call(
             match retain_node(store, draft) {
                 Ok(outcome) => {
                     if let Some(p) = snapshot_path {
-                        let _ = save_snapshot(store, p);
+                        let _ = save_full_snapshot(store, manifest, p);
                     }
                     format!(
                         "retained {} (action={:?}, superseded={:?}, conflict={})",
@@ -287,7 +297,7 @@ fn handle_tool_call(
             match record_episode_feedback(store, fb) {
                 Ok(sum) => {
                     if let Some(p) = snapshot_path {
-                        let _ = save_snapshot(store, p);
+                        let _ = save_full_snapshot(store, manifest, p);
                     }
                     format!(
                         "recorded {} (procedures={}, reinforced={}, edges={})",
@@ -303,7 +313,7 @@ fn handle_tool_call(
         "wiki_reflect" => {
             let report = run_dream_cycle(store, now, DreamConfig::default());
             if let Some(p) = snapshot_path {
-                let _ = save_snapshot(store, p);
+                let _ = save_full_snapshot(store, manifest, p);
             }
             format!(
                 "dream complete: merged={} ({}t freed), archived_skills={}, communities={}, wiki_hubs={}, induced_workflows={}, conflicts={}",
@@ -315,6 +325,113 @@ fn handle_tool_call(
                 report.induced_workflows.len(),
                 report.unresolved_conflicts.len()
             )
+        }
+        "wiki_lint" => {
+            let report = run_structural_lint(store, now, LintConfig::default());
+            report.to_markdown(store)
+        }
+        "wiki_file_back" => {
+            let title = args
+                .and_then(|a| a.field("title"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("Filed Synthesis")
+                .to_string();
+            let query = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string();
+            let synthesis = args
+                .and_then(|a| a.field("synthesis"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string();
+            let digest = args
+                .and_then(|a| a.field("digest"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string();
+            let req = FileBackRequest {
+                title,
+                query,
+                digest,
+                synthesis,
+                cited_nodes: id_list(args.and_then(|a| a.field("cited_nodes"))),
+                tags: str_list(args.and_then(|a| a.field("tags"))),
+                timestamp: now,
+            };
+            match file_back_synthesis(store, req) {
+                Ok(out) => {
+                    if let Some(p) = snapshot_path {
+                        let _ = save_full_snapshot(store, manifest, p);
+                    }
+                    format!(
+                        "filed back {} grounded in {} evidence links",
+                        out.wiki_node_id, out.evidence_links
+                    )
+                }
+                Err(e) => format!("error: {e}"),
+            }
+        }
+        "wiki_research" => {
+            let query = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let budget = args
+                .and_then(|a| a.field("token_budget"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(900) as usize;
+            let file_back = args
+                .and_then(|a| a.field("file_back"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let tags = str_list(args.and_then(|a| a.field("tags")));
+            let cfg = DeepResearchConfig {
+                max_iterations: 3,
+                token_budget: budget,
+                file_back,
+            };
+            match run_deep_research(store, engine, query, &tags, now, cfg) {
+                Ok(dossier) => {
+                    if let Some(p) = snapshot_path {
+                        let _ = save_full_snapshot(store, manifest, p);
+                    }
+                    dossier.markdown
+                }
+                Err(e) => format!("error: {e}"),
+            }
+        }
+        "wiki_compile_wiki" => {
+            let dir = args
+                .and_then(|a| a.field("dir"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("./wiki_compiled");
+            let mode = args
+                .and_then(|a| a.field("mode"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("comprehensive");
+            let verbosity = if mode.eq_ignore_ascii_case("concise") {
+                WikiVerbosity::Concise
+            } else {
+                WikiVerbosity::Comprehensive
+            };
+            match compile_wiki_tree(store, dir, verbosity, now) {
+                Ok(rep) => {
+                    if let Some(p) = snapshot_path {
+                        let _ = save_full_snapshot(store, manifest, p);
+                    }
+                    format!(
+                        "compiled {:?} wiki to '{}': pages={}, diagrams={}, health={}%",
+                        verbosity,
+                        dir,
+                        rep.pages_written,
+                        rep.diagrams_generated,
+                        rep.lint_health_pct
+                    )
+                }
+                Err(e) => format!("error: {e}"),
+            }
         }
         "wiki_inspect" => {
             let kinds: Vec<JsonValue> = store
@@ -375,11 +492,27 @@ fn tool_manifest() -> JsonValue {
         ),
         tool_def(
             "wiki_sync",
-            "Incrementally ingest Markdown, AGENTS.md, CLAUDE.md, SKILL.md, and workflows/ from a directory.",
+            "Incrementally ingest Markdown (AGENTS.md, CLAUDE.md, SKILL.md, wiki/) and source code (.rs, .ts, .py, .go) with file:line symbols.",
         ),
         tool_def(
             "wiki_ingest_transcript",
             "Extract bi-temporal claims, entities, remedies, and pitfalls from raw multi-session transcript text.",
+        ),
+        tool_def(
+            "wiki_lint",
+            "Run the 5-check structural health linter (orphans, broken links, knowledge gaps, cascading AGM/ACT-R staleness, conflicts).",
+        ),
+        tool_def(
+            "wiki_file_back",
+            "File a synthesized answer or research dossier back into the wiki grounded in Evidence hyperedges.",
+        ),
+        tool_def(
+            "wiki_research",
+            "Run 3-pass iterative hypergraph DeepResearch with file:line citations, Mermaid diagram, and optional compounding file_back.",
+        ),
+        tool_def(
+            "wiki_compile_wiki",
+            "Auto-compile a DeepWiki + Karpathy + Obsidian Markdown tree (INDEX.md, log.md, GRAPH.md, LINT_REPORT.md, wiki/, skills/, workflows/).",
         ),
     ];
     JsonValue::object(vec![("tools", JsonValue::Array(tools))])

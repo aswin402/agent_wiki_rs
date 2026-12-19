@@ -1,4 +1,4 @@
-//! Benchmark execution harness computing standardized metrics across all 6 tracks
+//! Benchmark execution harness computing standardized metrics across all 10 tracks
 //! and formatting comparative tables across baselines and `AgentWiki`.
 
 use std::collections::BTreeSet;
@@ -164,7 +164,55 @@ pub struct WorkspaceSyncSummary {
     pub inc_sync_ms: f64,
 }
 
-/// Complete 8-track benchmark summary.
+/// Metrics for Track 9 (Polyglot Code Sync, 5-Check Structural Lint & Compounding File-Back).
+#[derive(Debug, Clone)]
+pub struct CodeLintFileBackSummary {
+    /// Source-code files ingested across Rust, TypeScript, Python, and manifests.
+    pub code_files_synced: usize,
+    /// Public symbols extracted with exact `file:line` citations.
+    pub symbols_extracted: usize,
+    /// Accuracy of returning exact `file:line` grounded citations on code symbol queries.
+    pub code_citation_acc: f64,
+    /// Cross-module `CodeImports`/`CodeDefines`/`WikiLink` hop retrieval accuracy.
+    pub cross_code_doc_hop_acc: f64,
+    /// Number of the 5 structural lint defect categories accurately detected (`0..=5`).
+    pub lint_checks_detected: usize,
+    /// Clean-graph precision (`1.0` when zero false positives are raised on a spotless graph).
+    pub lint_clean_precision: f64,
+    /// Reciprocal rank of hard cross-module synthesis query BEFORE filing back.
+    pub file_back_mrr_before: f64,
+    /// Reciprocal rank of the same query AFTER compounding `file_back`.
+    pub file_back_mrr_after: f64,
+    /// Whether updating a cited fact via AGM automatically flagged the filed-back page as stale.
+    pub cascading_stale_caught: bool,
+}
+
+/// Metrics for Track 10 (3-Pass `DeepResearch` vs Single-Shot, Mermaid Validity & `compile-wiki`).
+#[derive(Debug, Clone)]
+pub struct DeepResearchWikiSummary {
+    /// Mean evidence completeness (primary + prerequisite + pitfall + imported symbol) for single-shot top-5.
+    pub single_shot_completeness: f64,
+    /// Mean evidence completeness for 3-pass iterative hypergraph `DeepResearch`.
+    pub deep_research_completeness: f64,
+    /// Pitfall recall for single-shot top-5.
+    pub single_shot_pitfall_recall: f64,
+    /// Pitfall recall for 3-pass `DeepResearch`.
+    pub deep_research_pitfall_recall: f64,
+    /// Fraction of research dossiers surfacing grounded `file:line` citations.
+    pub citation_coverage: f64,
+    /// Total Mermaid diagrams validated across architecture, subgraphs, workflows, and timelines.
+    pub mermaid_diagrams_checked: usize,
+    /// Strict syntax validity rate across all generated Mermaid diagrams.
+    pub mermaid_valid_rate: f64,
+    /// Wall-clock compile time for `WikiVerbosity::Concise` in milliseconds.
+    pub compile_concise_ms: f64,
+    /// Wall-clock compile time for `WikiVerbosity::Comprehensive` in milliseconds.
+    pub compile_comprehensive_ms: f64,
+    /// Total pages generated in `Comprehensive` mode.
+    pub compiled_pages: usize,
+}
+
+/// Complete 10-track benchmark summary.
 #[derive(Debug, Clone)]
 pub struct BenchmarkSummary {
     /// Track 1 rows.
@@ -185,9 +233,13 @@ pub struct BenchmarkSummary {
     pub track7_transcript: Vec<TranscriptBenchRow>,
     /// Track 8 real workspace incremental sync & dogfooding report.
     pub track8_workspace: WorkspaceSyncSummary,
+    /// Track 9 polyglot code sync, 5-check structural lint, and compounding file-back report.
+    pub track9_code_lint: CodeLintFileBackSummary,
+    /// Track 10 iterative `DeepResearch` vs single-shot, Mermaid validity, and `compile-wiki` report.
+    pub track10_deep_research: DeepResearchWikiSummary,
 }
 
-/// Runs the entire 8-track benchmark suite comparing baselines against `AgentWiki`.
+/// Runs the entire 10-track benchmark suite comparing baselines against `AgentWiki`.
 #[must_use]
 pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSummary {
     let track1_multihop = run_track1_multihop(weights, label);
@@ -199,6 +251,8 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
     let track6_latency = run_track6_latency(weights);
     let track7_transcript = run_track7_transcript(weights, label);
     let track8_workspace = run_track8_workspace(weights);
+    let track9_code_lint = run_track9_code_lint(weights);
+    let track10_deep_research = run_track10_deep_research(weights);
 
     BenchmarkSummary {
         track1_multihop,
@@ -210,6 +264,8 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         track6_latency,
         track7_transcript,
         track8_workspace,
+        track9_code_lint,
+        track10_deep_research,
     }
 }
 
@@ -1367,4 +1423,659 @@ fn run_track8_workspace(weights: RetrievalWeights) -> WorkspaceSyncSummary {
         cold_sync_ms,
         inc_sync_ms,
     }
+}
+
+fn run_track9_code_lint(weights: RetrievalWeights) -> CodeLintFileBackSummary {
+    use std::fs;
+
+    use crate::AgentWiki;
+    use crate::evolve::{FileBackRequest, LintConfig, StaleReason};
+    use crate::model::{ClaimKey, EdgeKind, NodeDraft, Participant, ParticipantRole, SourceTrust};
+
+    let root = std::env::temp_dir().join(format!("agent_wiki_rs_t9_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::create_dir_all(root.join("src/storage"));
+    let _ = fs::create_dir_all(root.join("src/api"));
+    let _ = fs::create_dir_all(root.join("src/ml"));
+    let _ = fs::create_dir_all(root.join("wiki"));
+    let _ = fs::create_dir_all(root.join(".opencode/skills/wal-repair"));
+
+    let _ = fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"hyperstore\"\nversion = \"0.2.0\"\nedition = \"2024\"\n",
+    );
+    let _ = fs::write(
+        root.join("src/storage/checksum.rs"),
+        "//! Hardware CRC32C frame integrity verifier.\n\n/// Computes and verifies a CRC32C frame digest.\npub fn crc32c_verify(payload: &[u8], expected: u32) -> bool {\n    let _ = (payload, expected);\n    true\n}\n",
+    );
+    let _ = fs::write(
+        root.join("src/storage/wal.rs"),
+        "//! Write-Ahead Log durable commit writer.\n\nuse crate::storage::checksum;\n\n/// Durable append-only WAL writer.\npub struct WalWriter {\n    pub segment: u64,\n}\n\n/// Commits a verified frame to disk with fsync durability.\npub fn commit_frame(writer: &mut WalWriter, frame: &[u8]) -> bool {\n    let _ = (writer, frame);\n    true\n}\n",
+    );
+    let _ = fs::write(
+        root.join("src/api/server.ts"),
+        "// HTTP gateway for durable snapshot ingestion.\nimport { WalWriter } from '../storage/wal';\n\n// Handles incoming snapshot uploads.\nexport async function handleSnapshotUpload(buf: Uint8Array): Promise<boolean> {\n  return buf.length > 0;\n}\n\nexport class SnapshotGateway {\n  start() {}\n}\n",
+    );
+    let _ = fs::write(
+        root.join("src/ml/ranker.py"),
+        "\"\"\"Candidate reranker for retrieval fusion.\"\"\"\n\ndef score_candidates(features):\n    return sum(features)\n",
+    );
+    let _ = fs::write(
+        root.join("AGENTS.md"),
+        "# Hyperstore Rules\n\n- **WalFormat:** wal_v1\n\nConsult [[WalWriter]] and [[MissingRecoverySpec]] before changing persistence.\n",
+    );
+    let _ = fs::write(
+        root.join("wiki/architecture.md"),
+        "---\ntitle: Hyperstore Architecture\ntags: [storage, architecture]\n---\n\n# Hyperstore Architecture\n\nSnapshots enter through [[SnapshotGateway]] and commit via [[WalWriter]]. Pending design: [[MissingRecoverySpec]].\n",
+    );
+    let _ = fs::write(
+        root.join("wiki/orphan-memo.md"),
+        "---\ntitle: Unlinked Draft Memo\ntags: [scratch]\n---\n\n# Unlinked Draft Memo\n\nTemporary brainstorming note with zero incoming or outgoing links.\n",
+    );
+    let _ = fs::write(
+        root.join(".opencode/skills/wal-repair/SKILL.md"),
+        "---\nname: WAL Repair Skill\ndescription: Repair truncated write-ahead logs\ntags: [storage, ops]\ntriggers: [repair wal]\nrequires: [NonExistentTool]\n---\n\n# WAL Repair Skill\n\nTruncate corrupt tail frames after checksum verification.\n",
+    );
+
+    let mut wiki = AgentWiki::with_weights(weights);
+    let sync = wiki.sync_dir(&root, Timestamp(100)).expect("t9 sync");
+
+    // 1. Verify exact `file:line` grounded code citations across Rust, TypeScript, and Python!
+    let citation_queries = [
+        ("crc32c_verify frame integrity", "src/storage/checksum.rs:4"),
+        ("commit_frame fsync durability", "src/storage/wal.rs:11"),
+        (
+            "handleSnapshotUpload snapshot uploads",
+            "src/api/server.ts:5",
+        ),
+        ("score_candidates retrieval fusion", "src/ml/ranker.py:3"),
+    ];
+    let mut cit_ok = 0.0_f64;
+    for &(q, expected_loc) in &citation_queries {
+        let res = wiki.search(&QueryRequest::current(q, Timestamp(110)).with_top_k(3));
+        if res.ranked.iter().any(|s| {
+            wiki.store
+                .node(s.node_id)
+                .and_then(|n| n.source_loc.as_deref())
+                == Some(expected_loc)
+        }) {
+            cit_ok += 1.0;
+        }
+    }
+
+    // 2. Verify cross-module (`CodeImports` + `CodeDefines` + `WikiLink`) traversal!
+    let cross_queries = [
+        ("Hyperstore Architecture commit", "WalWriter"),
+        ("Module storage::wal integrity", "checksum"),
+        ("SnapshotGateway durable write", "wal"),
+    ];
+    let mut cross_ok = 0.0_f64;
+    for &(q, expected_sub) in &cross_queries {
+        let res = wiki.search(&QueryRequest::current(q, Timestamp(115)).with_top_k(5));
+        let exp_l = expected_sub.to_ascii_lowercase();
+        if res.ranked.iter().any(|s| {
+            wiki.store.node(s.node_id).is_some_and(|n| {
+                n.title.to_ascii_lowercase().contains(&exp_l)
+                    || n.source_loc
+                        .as_deref()
+                        .is_some_and(|loc| loc.to_ascii_lowercase().contains(&exp_l))
+            })
+        }) {
+            cross_ok += 1.0;
+        }
+    }
+
+    // 3. Retain an epistemic conflict + low-trust rumor + ground fact for cascading staleness!
+    let wal_fact_v1 = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "WAL Durability Format v1",
+                "Storage durability protocol uses framed_crc32_v1 checksums.",
+                Timestamp(120),
+            )
+            .with_trust(SourceTrust::HumanSpec, 0.95)
+            .with_claim(ClaimKey::new(
+                "storage",
+                "durability_protocol",
+                "prod",
+                "framed_crc32_v1",
+            )),
+        )
+        .expect("wal v1")
+        .node_id;
+    let _ = wiki.retain(
+        NodeDraft::new(
+            NodeKind::Fact,
+            "Cache Eviction Policy A",
+            "Edge cache eviction policy is lru.",
+            Timestamp(122),
+        )
+        .with_trust(SourceTrust::HumanSpec, 0.90)
+        .with_claim(ClaimKey::new("edge_cache", "eviction", "prod", "lru")),
+    );
+    let _ = wiki.retain(
+        NodeDraft::new(
+            NodeKind::Fact,
+            "Cache Eviction Policy B",
+            "Edge cache eviction policy is lfu.",
+            Timestamp(122),
+        )
+        .with_trust(SourceTrust::HumanSpec, 0.90)
+        .with_claim(ClaimKey::new("edge_cache", "eviction", "prod", "lfu")),
+    );
+    let _ = wiki.retain(
+        NodeDraft::new(
+            NodeKind::Fact,
+            "Rumor Durability",
+            "Rumor says durability protocol is no_fsync.",
+            Timestamp(124),
+        )
+        .with_trust(SourceTrust::Unverified, 0.40)
+        .with_claim(ClaimKey::new(
+            "storage",
+            "durability_protocol",
+            "prod",
+            "no_fsync",
+        )),
+    );
+
+    // 4. Compounding File-Back test: query an un-synthesized cross-cutting architectural question!
+    let synth_query = "unified crash safety guarantee checklist across gateway wal and crc";
+    let before_res = wiki.search(&QueryRequest::current(synth_query, Timestamp(130)).with_top_k(5));
+    let mrr_before = before_res
+        .ranked
+        .iter()
+        .position(|s| {
+            wiki.store
+                .node(s.node_id)
+                .is_some_and(|n| n.tags.iter().any(|t| t == "filed-back"))
+        })
+        .map_or(0.0, |idx| 1.0 / (idx as f64 + 1.0));
+
+    let wal_mod_id = wiki
+        .store
+        .nodes()
+        .find(|n| n.title.contains("WalWriter"))
+        .map(|n| n.id);
+    let crc_id = wiki
+        .store
+        .nodes()
+        .find(|n| n.title == "crc32c_verify")
+        .map(|n| n.id);
+    let mut cited = vec![wal_fact_v1];
+    if let Some(id) = wal_mod_id {
+        cited.push(id);
+    }
+    if let Some(id) = crc_id {
+        cited.push(id);
+    }
+
+    let fb = wiki
+        .file_back(FileBackRequest {
+            title: "Crash Safety Guarantee Checklist".to_string(),
+            query: synth_query.to_string(),
+            digest: "End-to-end crash safety checklist across SnapshotGateway, WalWriter, crc32c_verify, and framed_crc32_v1.".to_string(),
+            synthesis: "All uploads enter SnapshotGateway, commit via WalWriter::commit_frame, verify via crc32c_verify, and enforce framed_crc32_v1 durability.".to_string(),
+            cited_nodes: cited,
+            tags: vec!["storage".to_string(), "durability".to_string()],
+            timestamp: Timestamp(135),
+        })
+        .expect("file back");
+
+    let after_res = wiki.search(&QueryRequest::current(synth_query, Timestamp(140)).with_top_k(5));
+    let mrr_after = after_res
+        .ranked
+        .iter()
+        .position(|s| s.node_id == fb.wiki_node_id)
+        .map_or(0.0, |idx| 1.0 / (idx as f64 + 1.0));
+
+    // 5. Trigger cascading AGM invalidation by updating `durability_protocol` -> `framed_crc32_v2`!
+    let _ = wiki.retain(
+        NodeDraft::new(
+            NodeKind::Fact,
+            "WAL Durability Format v2",
+            "Storage durability protocol upgraded to framed_crc32_v2 with epoch headers.",
+            Timestamp(150),
+        )
+        .with_trust(SourceTrust::VerifiedTest, 0.98)
+        .with_claim(ClaimKey::new(
+            "storage",
+            "durability_protocol",
+            "prod",
+            "framed_crc32_v2",
+        )),
+    );
+
+    let lint = wiki.lint(Timestamp(160), LintConfig::default());
+    let has_orphan = !lint.orphans.is_empty();
+    let has_broken = !lint.broken_links.is_empty();
+    let has_gap = lint
+        .knowledge_gaps
+        .iter()
+        .any(|g| g.concept == "MissingRecoverySpec");
+    let cascading_stale_caught = lint.stale_nodes.iter().any(|f| {
+        f.node_id == fb.wiki_node_id
+            && matches!(&f.reason, StaleReason::CitedSupersededEvidence(v) if v.contains(&wal_fact_v1))
+    });
+    let has_conflict_and_disputed = !lint.conflicts.is_empty() && !lint.disputed_nodes.is_empty();
+    let lint_checks_detected = usize::from(has_orphan)
+        + usize::from(has_broken)
+        + usize::from(has_gap)
+        + usize::from(cascading_stale_caught)
+        + usize::from(has_conflict_and_disputed);
+
+    // 6. Verify zero false positives on a clean, fully connected graph!
+    let mut clean_wiki = AgentWiki::with_weights(weights);
+    let c1 = clean_wiki
+        .retain(NodeDraft::new(
+            NodeKind::WikiPage,
+            "Clean Hub",
+            "Summary",
+            Timestamp(10),
+        ))
+        .expect("c1")
+        .node_id;
+    let c2 = clean_wiki
+        .retain(NodeDraft::new(
+            NodeKind::Fact,
+            "Clean Fact",
+            "Verified rule",
+            Timestamp(10),
+        ))
+        .expect("c2")
+        .node_id;
+    let _ = clean_wiki.link(
+        EdgeKind::Evidence,
+        "supports",
+        vec![
+            Participant::new(c1, ParticipantRole::Subject),
+            Participant::new(c2, ParticipantRole::Source),
+        ],
+        1.0,
+        Timestamp(10),
+    );
+    let clean_lint = clean_wiki.lint(Timestamp(20), LintConfig::default());
+    let lint_clean_precision = if clean_lint.total_issues() == 0 {
+        1.0
+    } else {
+        1.0 / (1.0 + clean_lint.total_issues() as f64)
+    };
+
+    let _ = fs::remove_dir_all(&root);
+
+    CodeLintFileBackSummary {
+        code_files_synced: sync.code_files_synced,
+        symbols_extracted: sync.symbols_extracted,
+        code_citation_acc: cit_ok / citation_queries.len() as f64,
+        cross_code_doc_hop_acc: cross_ok / cross_queries.len() as f64,
+        lint_checks_detected,
+        lint_clean_precision,
+        file_back_mrr_before: mrr_before,
+        file_back_mrr_after: mrr_after,
+        cascading_stale_caught,
+    }
+}
+
+fn run_track10_deep_research(weights: RetrievalWeights) -> DeepResearchWikiSummary {
+    use std::fs;
+
+    use crate::AgentWiki;
+    use crate::io::{
+        WikiVerbosity, render_architecture_mermaid, render_belief_timeline_mermaid,
+        render_workflow_mermaid,
+    };
+    use crate::model::{ClaimKey, EdgeKind, NodeDraft, Participant, ParticipantRole, SourceTrust};
+    use crate::retrieval::DeepResearchConfig;
+
+    struct Scenario {
+        query: &'static str,
+        required: [NodeId; 4],
+        pitfall_id: NodeId,
+    }
+
+    let mut wiki = AgentWiki::with_weights(weights);
+    let now = Timestamp(500);
+
+    // Add distractor nodes so single-shot top-5 cannot accidentally grab everything.
+    for i in 0..18 {
+        let _ = wiki.retain(
+            NodeDraft::new(
+                NodeKind::WikiPage,
+                format!("General Ops Note #{i}"),
+                format!("Routine telemetry dashboard configuration and alert threshold note {i}."),
+                now,
+            )
+            .with_tags(["ops", "telemetry"]),
+        );
+    }
+
+    // Build 3 realistic multi-component scenarios where each has:
+    // (1) Primary entry skill/module, (2) Zero-overlap Prerequisite (`SkillRequires`),
+    // (3) Zero-overlap Pitfall (`SkillFailsUnder`), (4) 2-hop Imported Code Symbol (`CodeImports` -> `CodeDefines`).
+
+    let specs = [
+        (
+            "jwt_rotation",
+            "How to execute zero-downtime JWT signing key rotation?",
+            "JWT Key Rotation Skill",
+            "Rotate active signing keys with dual-key verification window.",
+            "src/auth/jwt_rotator.rs:14",
+            "Vault HSM Quorum Unlock",
+            "Unseal hardware security module shamir shares before minting key material.",
+            "Clock Skew Token Rejection Trap",
+            "Never revoke prior public key before edge proxies finish NTP drift window.",
+            "Module auth::jwks_cache",
+            "refresh_jwks_ring",
+            "src/auth/jwks_cache.rs:42",
+        ),
+        (
+            "pg_migration",
+            "How to run online PostgreSQL schema migration safely?",
+            "Online Schema Migration Skill",
+            "Execute expand-and-contract column migrations with lock timeout guards.",
+            "src/db/migrator.rs:28",
+            "Logical Replication Slot Check",
+            "Verify standby replica lag stays below 50ms prior to DDL statements.",
+            "AccessExclusive Table Lock Freeze",
+            "Adding a volatile default without NOT VALID stalls production traffic.",
+            "Module db::lock_guard",
+            "acquire_ddl_lease",
+            "src/db/lock_guard.rs:19",
+        ),
+        (
+            "cache_invalidation",
+            "How does distributed Redis cache invalidation prevent stampedes?",
+            "Distributed Cache Invalidation Skill",
+            "Coordinate generational cache keys and probabilistic early recomputation.",
+            "src/cache/invalidator.rs:33",
+            "Singleflight Leader Election",
+            "Elect one shard owner per hot key before purging stale entries.",
+            "Cold Thundering Herd Collapse",
+            "Flushing wildcard prefixes concurrently saturates backend read replicas.",
+            "Module cache::epoch_ring",
+            "bump_generation_epoch",
+            "src/cache/epoch_ring.rs:55",
+        ),
+    ];
+
+    let mut scenarios = Vec::new();
+    for s in specs {
+        let primary = wiki
+            .retain(
+                NodeDraft::new(NodeKind::Skill, s.2, s.3, now)
+                    .with_tags([s.0])
+                    .with_trust(SourceTrust::CuratedWiki, 0.94)
+                    .with_source_loc(s.4),
+            )
+            .expect("primary")
+            .node_id;
+        let prereq = wiki
+            .retain(
+                NodeDraft::new(NodeKind::Fact, s.5, s.6, now)
+                    .with_tags(["prereq"])
+                    .with_trust(SourceTrust::HumanSpec, 0.95),
+            )
+            .expect("prereq")
+            .node_id;
+        let pitfall = wiki
+            .retain(
+                NodeDraft::new(NodeKind::Fact, s.7, s.8, now)
+                    .with_tags(["pitfall"])
+                    .with_trust(SourceTrust::VerifiedTest, 0.96),
+            )
+            .expect("pitfall")
+            .node_id;
+        let dep_mod = wiki
+            .retain(
+                NodeDraft::new(NodeKind::Entity, s.9, format!("Helper module {}", s.9), now)
+                    .with_tags(["code"])
+                    .with_source_loc(s.11),
+            )
+            .expect("dep_mod")
+            .node_id;
+        let dep_sym = wiki
+            .retain(
+                NodeDraft::new(
+                    NodeKind::Entity,
+                    s.10,
+                    format!("Public fn {} at {}", s.10, s.11),
+                    now,
+                )
+                .with_tags(["code"])
+                .with_source_loc(s.11),
+            )
+            .expect("dep_sym")
+            .node_id;
+
+        let _ = wiki.link(
+            EdgeKind::SkillRequires,
+            "requires",
+            vec![
+                Participant::new(primary, ParticipantRole::Procedure),
+                Participant::new(prereq, ParticipantRole::Precondition),
+            ],
+            1.15,
+            now,
+        );
+        let _ = wiki.link(
+            EdgeKind::SkillFailsUnder,
+            "pitfall",
+            vec![
+                Participant::new(primary, ParticipantRole::Procedure),
+                Participant::new(pitfall, ParticipantRole::Context),
+            ],
+            1.2,
+            now,
+        );
+        let _ = wiki.link(
+            EdgeKind::CodeImports,
+            "imports",
+            vec![
+                Participant::new(primary, ParticipantRole::Subject),
+                Participant::new(dep_mod, ParticipantRole::Object),
+            ],
+            1.15,
+            now,
+        );
+        let _ = wiki.link(
+            EdgeKind::CodeDefines,
+            "defines",
+            vec![
+                Participant::new(dep_mod, ParticipantRole::Subject),
+                Participant::new(dep_sym, ParticipantRole::Object),
+            ],
+            1.1,
+            now,
+        );
+
+        scenarios.push(Scenario {
+            query: s.1,
+            required: [primary, prereq, pitfall, dep_sym],
+            pitfall_id: pitfall,
+        });
+    }
+
+    // Add a Workflow + evolving Claim so we can also validate workflow & timeline Mermaid diagrams!
+    let wf_id = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Workflow,
+                "Production Rollout Flow",
+                "Verified multi-stage rollout pipeline.",
+                now,
+            )
+            .with_workflow_steps([
+                "check_prereqs",
+                "run_canary",
+                "verify_slo",
+                "promote",
+            ]),
+        )
+        .expect("wf")
+        .node_id;
+    let _ = wiki.retain(
+        NodeDraft::new(NodeKind::Fact, "TLS Policy v1", "TLS 1.2", Timestamp(100))
+            .with_trust(SourceTrust::HumanSpec, 0.90)
+            .with_claim(ClaimKey::new("edge", "tls_policy", "prod", "tls12")),
+    );
+    let _ = wiki.retain(
+        NodeDraft::new(NodeKind::Fact, "TLS Policy v2", "TLS 1.3", Timestamp(300))
+            .with_trust(SourceTrust::VerifiedTest, 0.96)
+            .with_claim(ClaimKey::new("edge", "tls_policy", "prod", "tls13")),
+    );
+
+    let mut ss_comp_sum = 0.0_f64;
+    let mut dr_comp_sum = 0.0_f64;
+    let mut ss_pf_sum = 0.0_f64;
+    let mut dr_pf_sum = 0.0_f64;
+    let mut cit_cov_sum = 0.0_f64;
+    let mut diagrams = Vec::new();
+
+    for sc in &scenarios {
+        // Baseline: Single-shot top-5 search!
+        let ss = wiki.search(&QueryRequest::current(sc.query, now).with_top_k(5));
+        let ss_ids: BTreeSet<NodeId> = ss.ranked.iter().map(|s| s.node_id).collect();
+        let ss_hits = sc.required.iter().filter(|id| ss_ids.contains(id)).count();
+        ss_comp_sum += ss_hits as f64 / sc.required.len() as f64;
+        if ss_ids.contains(&sc.pitfall_id)
+            || ss.ranked.iter().any(|s| !s.pitfall_warnings.is_empty())
+        {
+            ss_pf_sum += 1.0;
+        }
+
+        // Upgrade: 3-Pass Iterative Hypergraph DeepResearch!
+        let dr = wiki
+            .deep_research(
+                sc.query,
+                &[],
+                now,
+                DeepResearchConfig {
+                    max_iterations: 3,
+                    token_budget: 1000,
+                    file_back: false,
+                },
+            )
+            .expect("deep research");
+        let dr_ids: BTreeSet<NodeId> = dr.evidence_nodes.iter().map(|s| s.node_id).collect();
+        let dr_hits = sc.required.iter().filter(|id| dr_ids.contains(id)).count();
+        dr_comp_sum += dr_hits as f64 / sc.required.len() as f64;
+        if !dr.pitfalls.is_empty() && dr_ids.contains(&sc.pitfall_id) {
+            dr_pf_sum += 1.0;
+        }
+        if !dr.citations.is_empty() {
+            cit_cov_sum += 1.0;
+        }
+        diagrams.push(dr.mermaid_diagram);
+    }
+
+    // Collect architecture, workflow, and belief timeline Mermaid diagrams for strict syntax validation.
+    diagrams.push(render_architecture_mermaid(&wiki.store, 24));
+    if let Some(wf) = wiki.store.node(wf_id) {
+        diagrams.push(render_workflow_mermaid(wf));
+    }
+    diagrams.push(render_belief_timeline_mermaid(
+        &wiki.store,
+        "edge|tls_policy|prod",
+    ));
+
+    // Benchmark `compile-wiki` in BOTH Concise & Comprehensive modes!
+    let out_concise =
+        std::env::temp_dir().join(format!("agent_wiki_rs_t10_concise_{}", std::process::id()));
+    let out_comp =
+        std::env::temp_dir().join(format!("agent_wiki_rs_t10_comp_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&out_concise);
+    let _ = fs::remove_dir_all(&out_comp);
+
+    let t0 = Instant::now();
+    let _ = wiki
+        .compile_wiki(&out_concise, WikiVerbosity::Concise, now)
+        .expect("compile concise");
+    let compile_concise_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    let t1 = Instant::now();
+    let comp_rep = wiki
+        .compile_wiki(&out_comp, WikiVerbosity::Comprehensive, now)
+        .expect("compile comprehensive");
+    let compile_comprehensive_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+    // Extract & validate Mermaid blocks from compiled GRAPH.md as well!
+    if let Ok(graph_md) = fs::read_to_string(out_comp.join("GRAPH.md")) {
+        for blk in extract_mermaid_blocks(&graph_md) {
+            diagrams.push(blk);
+        }
+    }
+
+    let valid_diagrams = diagrams.iter().filter(|d| is_valid_mermaid(d)).count();
+
+    let _ = fs::remove_dir_all(&out_concise);
+    let _ = fs::remove_dir_all(&out_comp);
+
+    let n = scenarios.len() as f64;
+    DeepResearchWikiSummary {
+        single_shot_completeness: ss_comp_sum / n,
+        deep_research_completeness: dr_comp_sum / n,
+        single_shot_pitfall_recall: ss_pf_sum / n,
+        deep_research_pitfall_recall: dr_pf_sum / n,
+        citation_coverage: cit_cov_sum / n,
+        mermaid_diagrams_checked: diagrams.len(),
+        mermaid_valid_rate: valid_diagrams as f64 / diagrams.len().max(1) as f64,
+        compile_concise_ms,
+        compile_comprehensive_ms,
+        compiled_pages: comp_rep.pages_written,
+    }
+}
+
+fn extract_mermaid_blocks(md: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut in_block = false;
+    let mut cur = String::new();
+    for line in md.lines() {
+        if line.trim() == "```mermaid" {
+            in_block = true;
+            cur.clear();
+        } else if in_block && line.trim() == "```" {
+            in_block = false;
+            blocks.push(cur.clone());
+        } else if in_block {
+            cur.push_str(line);
+            cur.push('\n');
+        }
+    }
+    blocks
+}
+
+fn is_valid_mermaid(diagram: &str) -> bool {
+    let mut lines = diagram.lines().map(str::trim).filter(|l| !l.is_empty());
+    let Some(header) = lines.next() else {
+        return false;
+    };
+    if header != "flowchart TD" && header != "flowchart LR" {
+        return false;
+    }
+    let mut body_lines = 0_usize;
+    for line in lines {
+        body_lines += 1;
+        // Must have even number of double quotes and no forbidden raw HTML tags.
+        if line.matches('"').count() % 2 != 0
+            || line.contains('<')
+            || line.contains('>') && !line.contains("-->") && !line.contains("-.->")
+        {
+            return false;
+        }
+        // Validate edges if arrow appears; otherwise validate node declaration starts with ASCII alphanumeric ID.
+        if line.contains("-->") || line.contains("-.->") {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() < 3 {
+                return false;
+            }
+        } else if !line
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+        {
+            return false;
+        }
+    }
+    body_lines > 0
 }

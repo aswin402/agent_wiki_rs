@@ -549,6 +549,8 @@ pub struct Node {
     pub workflow_steps: Vec<String>,
     /// Optional community cluster ID assigned during Dream consolidation.
     pub community_id: Option<u64>,
+    /// Optional grounded source file/line citation (e.g., `"src/retrieval/packer.rs:42"`).
+    pub source_loc: Option<String>,
     /// Monotonic version counter incremented on revision/refinement.
     pub version: u32,
 }
@@ -584,6 +586,8 @@ pub struct NodeDraft {
     pub workflow_steps: Vec<String>,
     /// Optional precomputed dense embedding.
     pub embedding: Option<Vec<f32>>,
+    /// Optional grounded source file/line citation.
+    pub source_loc: Option<String>,
 }
 
 impl NodeDraft {
@@ -610,6 +614,7 @@ impl NodeDraft {
             claim_key: None,
             workflow_steps: Vec::new(),
             embedding: None,
+            source_loc: None,
         }
     }
 
@@ -686,6 +691,13 @@ impl NodeDraft {
     #[must_use]
     pub fn with_embedding(mut self, embedding: Vec<f32>) -> Self {
         self.embedding = Some(embedding);
+        self
+    }
+
+    /// Attaches a grounded source file/line citation (e.g., `"src/lib.rs:12"`).
+    #[must_use]
+    pub fn with_source_loc(mut self, loc: impl Into<String>) -> Self {
+        self.source_loc = Some(loc.into());
         self
     }
 }

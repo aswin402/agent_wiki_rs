@@ -12,8 +12,9 @@
 //!   activation, empirical skill routing, and CELF multi-resolution submodular knapsack packing).
 //! - [`evolve`]: Closed-loop self-improvement via online credit assignment, MDL workflow induction,
 //!   offline Dream consolidation, held-out Pareto validation gates, and bilevel meta-tuning.
-//! - [`io`]: Deterministic JSON snapshots, Karpathy-style Markdown wiki mirroring, and MCP stdio server.
-//! - [`mod@bench`]: 6-track comparative benchmark suite evaluating baselines vs iterative engine versions.
+//! - [`io`]: Deterministic JSON snapshots, auto-compiled `DeepWiki` + Karpathy Markdown wikis,
+//!   deterministic Mermaid diagrams, local HTTP viewer, and MCP stdio server.
+//! - [`mod@bench`]: 10-track comparative benchmark suite evaluating baselines vs iterative engine versions.
 
 pub mod bench;
 pub mod error;
@@ -28,8 +29,9 @@ use std::path::Path;
 
 use crate::error::Result;
 use crate::evolve::{
-    DreamConfig, DreamReport, EpisodeFeedback, FeedbackSummary, GateDecision, MetaTuneReport,
-    ReplayCase, meta_tune_weights, record_episode_feedback, run_dream_cycle,
+    DreamConfig, DreamReport, EpisodeFeedback, FeedbackSummary, FileBackOutcome, FileBackRequest,
+    GateDecision, LintConfig, LintReport, MetaTuneReport, ReplayCase, file_back_synthesis,
+    meta_tune_weights, record_episode_feedback, run_dream_cycle, run_structural_lint,
     validate_and_promote_candidates,
 };
 use crate::graph::{HypergraphStore, RetainOutcome, retain_node};
@@ -37,10 +39,11 @@ use crate::ingest::{
     SyncManifest, SyncReport, TranscriptIngestReport, TranscriptTurn, ingest_transcript_text,
     ingest_transcript_turns, sync_directory,
 };
+use crate::io::{CompileWikiReport, WikiVerbosity};
 use crate::model::{BiTemporal, EdgeId, EdgeKind, NodeDraft, Opinion, Participant, Timestamp};
 use crate::retrieval::{
-    ContextPacket, Embedder, PackerConfig, QueryRequest, RetrievalEngine, RetrievalResult,
-    RetrievalWeights,
+    ContextPacket, DeepResearchConfig, DeepResearchDossier, Embedder, PackerConfig, QueryRequest,
+    RetrievalEngine, RetrievalResult, RetrievalWeights, run_deep_research,
 };
 
 /// High-level facade combining the bi-temporal hypergraph store, sync manifest, and cognitive engine.
@@ -158,18 +161,53 @@ impl AgentWiki {
         meta_tune_weights(&self.store, &mut self.engine, train_cases, held_out)
     }
 
-    /// Saves the hypergraph to a deterministic JSON snapshot.
-    pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
-        io::save_snapshot(&self.store, path)
+    /// Runs the 5-check deterministic structural linter (orphans, broken links, knowledge gaps,
+    /// cascading AGM / ACT-R staleness, and epistemic conflicts).
+    #[must_use]
+    pub fn lint(&self, now: Timestamp, cfg: LintConfig) -> LintReport {
+        run_structural_lint(&self.store, now, cfg)
     }
 
-    /// Loads an [`AgentWiki`] from a JSON snapshot.
+    /// Files a synthesized answer or research dossier back into the wiki as a grounded `WikiPage`.
+    pub fn file_back(&mut self, req: FileBackRequest) -> Result<FileBackOutcome> {
+        file_back_synthesis(&mut self.store, req)
+    }
+
+    /// Runs iterative multi-turn hypergraph `DeepResearch` with `file:line` citations,
+    /// Mermaid subgraph rendering, and optional compounding file-back.
+    pub fn deep_research(
+        &mut self,
+        query: &str,
+        tags: &[String],
+        now: Timestamp,
+        cfg: DeepResearchConfig,
+    ) -> Result<DeepResearchDossier> {
+        run_deep_research(&mut self.store, &mut self.engine, query, tags, now, cfg)
+    }
+
+    /// Compiles a full `DeepWiki-Open` + Karpathy + Obsidian Markdown wiki tree (`INDEX.md`,
+    /// `log.md`, `GRAPH.md`, `LINT_REPORT.md`, `wiki/`, `skills/`, `workflows/`).
+    pub fn compile_wiki(
+        &mut self,
+        out_dir: impl AsRef<Path>,
+        verbosity: WikiVerbosity,
+        now: Timestamp,
+    ) -> Result<CompileWikiReport> {
+        io::compile_wiki_tree(&mut self.store, out_dir, verbosity, now)
+    }
+
+    /// Saves the hypergraph and sync manifest losslessly to a deterministic JSON snapshot.
+    pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
+        io::save_full_snapshot(&self.store, &self.sync_manifest, path)
+    }
+
+    /// Loads an [`AgentWiki`] (including sync manifest, episodes, log, and unresolved links).
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
-        let store = io::load_snapshot(path)?;
+        let (store, sync_manifest) = io::load_full_snapshot(path)?;
         Ok(Self {
             store,
             engine: RetrievalEngine::default(),
-            sync_manifest: SyncManifest::default(),
+            sync_manifest,
         })
     }
 

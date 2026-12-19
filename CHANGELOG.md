@@ -6,6 +6,51 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.0.2] - 2026-12-19
+
+Major capability upgrade integrating the highest-leverage ideas from **Andrej Karpathy's `llm-wiki`** and **`AsyncFuncAI/deepwiki-open`** directly onto the bi-temporal hypergraph foundation — still 100% zero-dependency safe Rust (`unsafe_code = "forbid"`).
+
+### ✨ New Features
+
+- **Polyglot Structural Source-Code Indexing & `file:line` Citations (`src/ingest/code_parser.rs`, `src/ingest/sync.rs`)**
+  - Zero-dependency structural parsers for **Rust** (`.rs`), **TypeScript / JavaScript** (`.ts`, `.tsx`, `.js`, `.jsx`), **Python** (`.py`), **Go** (`.go`), plus `Cargo.toml` and `package.json` manifests.
+  - Materializes module entities and public symbol definitions with exact `file:line` (`Node::source_loc`), automatically wiring typed `EdgeKind::CodeDefines` and `EdgeKind::CodeImports` hyperedges alongside Markdown docs and `SKILL.md`.
+  - Incremental re-sync automatically supersedes previous `CodeDefines` symbols when a source file changes, preventing ghost symbol drift.
+- **5-Check Structural Knowledge Linter (`src/evolve/lint.rs`, `agent-wiki lint`, MCP `wiki_lint`)**
+  - Deterministically audits: (1) **Orphan Pages**, (2) **Broken / Dangling Links** (`[[wikilinks]]` and `requires:`), (3) **Knowledge Gaps** (repeated missing concepts or entities lacking wiki syntheses), (4) **Stale & Cascade-Invalidated Nodes** (filed-back syntheses citing AGM-superseded facts + long-decayed ACT-R facts), and (5) **Epistemic Conflicts & Disputed Claims**.
+  - Emits composite structural `health_score()` and structured `LINT_REPORT.md`.
+- **Compounding "File Back" Engine & Chronological `log.md` (`src/evolve/file_back.rs`, `src/graph/store.rs`, `agent-wiki file-back`, MCP `wiki_file_back`)**
+  - Files query syntheses and research dossiers back into the hypergraph as permanent `WikiPage` nodes grounded via `Evidence` hyperedges to every cited fact/symbol; later AGM supersession of any cited fact automatically flags the synthesis stale during `lint`.
+  - Append-only chronological operation log (`sync`, `file-back`, `research`, `compile-wiki`) persisted across restarts and exported as `log.md`.
+- **3-Pass Iterative Hypergraph `DeepResearch` (`src/retrieval/deep_research.rs`, `agent-wiki research`, MCP `wiki_research`)**
+  - Expands across 3 structured passes (initial 5-stage retrieval → mandatory `SkillRequires` prerequisites, `SkillFailsUnder` pitfalls, directional `CodeImports` with super-hub damping, and `CodeDefines` symbols → targeted follow-up queries & CELF packing).
+  - Returns a grounded Markdown dossier with exact `file:line` citations, surfaced pitfalls, conflict alerts, deterministic Mermaid subgraph diagram, and optional `--file-back`.
+- **Deterministic Syntax-Guaranteed Mermaid Generator (`src/io/mermaid.rs`)**
+  - Emits exact, zero-hallucination `flowchart TD` / `flowchart LR` diagrams directly from verified hyperedges (`render_architecture_mermaid`, `render_subgraph_mermaid`, `render_workflow_mermaid`, `render_belief_timeline_mermaid`).
+- **Auto-Compiled Codebase Wiki (`src/io/compile_wiki.rs`, `agent-wiki compile-wiki`, MCP `wiki_compile_wiki`)**
+  - Generates Obsidian/Dataview-ready wiki trees in `Concise` (`L1`) or `Comprehensive` (`L2`) modes with importance-ranked `INDEX.md`, `GRAPH.md`, `LINT_REPORT.md`, `log.md`, embedded local Mermaid neighborhood diagrams, `skills/*/SKILL.md`, and `workflows/*.md`.
+- **Single-Binary Zero-Dep Local Web Viewer (`src/io/web.rs`, `agent-wiki serve [port]`)**
+  - Pure-`std` HTTP/1.1 localhost server exposing interactive HTML views (`/`, `/node/<id>`, `/graph`, `/lint`, `/log`) and JSON APIs (`/api/stats`, `/api/search`, `/api/pack`, `/api/research`, `/api/lint`, `/api/graph`).
+- **Lossless v2 Snapshot Persistence (`src/io/persistence.rs`)**
+  - Persists `SyncManifest`, `source_loc`, `community_id`, `episodes`, `operation_log`, and `unresolved_links` losslessly across CLI/MCP restarts (enabling 100% incremental no-op file skipping across process boundaries).
+- **Expanded MCP Server (8 → 12 Tools)**
+  - Added `wiki_lint`, `wiki_file_back`, `wiki_research`, and `wiki_compile_wiki` alongside persistent `SyncManifest` snapshots.
+
+### 🐛 Fixes & Dogfooding Refinements
+
+- Ignored fenced code blocks and inline backtick code spans in `extract_links` (`src/ingest/markdown_parser.rs`) so literal syntax mentions like `` `[[wikilinks]]` `` in documentation are never misclassified as broken links (eliminating 4 false positives on `agent_wiki_rs` itself → `100.0%` live repo lint health across 319 nodes).
+- Enforced directional `CodeImports` expansion with super-hub damping in `DeepResearch` so utility modules (`model`, `error`) never pollute Pass 3 with unrelated importers.
+- Fixed per-source unresolved link clearing in `sync_directory` so files having both `[[wikilinks]]` and `requires:` retain all dangling links cleanly.
+
+### 📊 Benchmark Highlights (`v0.0.2` — Expanded 8 → 10 Tracks)
+
+- **Zero regressions across Tracks 1–8** (`100%` Recall@5 / 3-hop / Temporal / ConflictF1 / AspectCov / Synonym@3 / Abstention, `560 µs` @ 500n, `840 µs` @ 2k, `1.44 ms` @ 5k, `1.99 ms` @ 10k, `53.6 ms` Dream @ 10k).
+- **Track 9 (Polyglot Code Sync + 5-Check Lint + File-Back)**: `100.0%` exact `file:line` citation accuracy across Rust/TS/Python, `100.0%` cross-module hop accuracy, `5/5` structural lint defect classes caught (`100.0%` clean-graph precision), compounding File-Back MRR lift `0.000 -> 1.000`, cascading AGM staleness detection verified.
+- **Track 10 (3-Pass `DeepResearch` + Mermaid + `compile-wiki`)**: Evidence completeness `66.7%` (single-shot) → **`100.0%`** (`+33.3%`), pitfall recall `0.0%` → **`100.0%`**, `100.0%` `file:line` citation coverage, **`100.0%`** strict Mermaid syntax validity, and `~2.0 ms` full wiki compilation.
+- **23 unit & integration tests** passing with zero `clippy::pedantic` or `rustdoc` warnings.
+
+---
+
 ## [0.0.1] - 2026-12-19
 
 Initial public release of **`agent_wiki_rs`** — a zero-dependency, pure-Rust bi-temporal attributed hypergraph knowledge, skill, workflow, and self-improvement engine for AI agent harnesses.
@@ -54,4 +99,5 @@ Initial public release of **`agent_wiki_rs`** — a zero-dependency, pure-Rust b
 - Clean under `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (pedantic), and `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`.
 - 19 unit and end-to-end integration tests verifying simplex conservation, 5-generation bi-temporal history, hard budget bounds, persistence fidelity, Pareto gate safety, and benchmark superiority.
 
+[0.0.2]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.2
 [0.0.1]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.1

@@ -1,6 +1,7 @@
 //! Indexed in-memory store for the bi-temporal attributed hypergraph.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use crate::error::{Result, WikiError};
 use crate::model::{
@@ -69,6 +70,19 @@ pub struct EpisodeRecord {
     pub error_note: Option<String>,
 }
 
+/// Chronological append-only operation entry (Karpathy `log.md` pattern).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogEntry {
+    /// Operation timestamp.
+    pub timestamp: Timestamp,
+    /// Operation verb (`ingest`, `sync`, `file-back`, `dream`, `lint`, `research`, `compile`).
+    pub op: String,
+    /// Short human-readable title.
+    pub title: String,
+    /// Concise detail summary.
+    pub summary: String,
+}
+
 /// Core bi-temporal attributed hypergraph database with deterministic `BTreeMap` indices.
 #[derive(Debug, Clone, Default)]
 pub struct HypergraphStore {
@@ -85,6 +99,10 @@ pub struct HypergraphStore {
     claim_slots: BTreeMap<String, Vec<NodeId>>,
     /// Chronological episode log.
     episodes: Vec<EpisodeRecord>,
+    /// Chronological append-only wiki operation log (exported to `log.md`).
+    operation_log: Vec<LogEntry>,
+    /// Unresolved `[[wikilink]]` or `requires:` references recorded during sync for structural linting.
+    unresolved_links: Vec<(NodeId, String)>,
     /// Monotonic revision counter bumped on mutations (used for index invalidation).
     revision: u64,
 }
@@ -160,6 +178,68 @@ impl HypergraphStore {
         &self.episodes
     }
 
+    /// Returns the chronological operation log (`log.md` backing store).
+    #[must_use]
+    pub fn operation_log(&self) -> &[LogEntry] {
+        &self.operation_log
+    }
+
+    /// Appends a chronological entry to the operation log.
+    pub fn record_log(
+        &mut self,
+        timestamp: Timestamp,
+        op: impl Into<String>,
+        title: impl Into<String>,
+        summary: impl Into<String>,
+    ) {
+        self.operation_log.push(LogEntry {
+            timestamp,
+            op: op.into(),
+            title: title.into(),
+            summary: summary.into(),
+        });
+        if self.operation_log.len() > 2000 {
+            let excess = self.operation_log.len() - 2000;
+            self.operation_log.drain(0..excess);
+        }
+    }
+
+    /// Formats the chronological operation log in Karpathy's grep-friendly `log.md` format.
+    #[must_use]
+    pub fn render_log_md(&self) -> String {
+        let mut out = String::from("# AgentWiki Operation Log\n\n");
+        for entry in &self.operation_log {
+            let _ = writeln!(
+                out,
+                "## [t={}] {} | {}\n{}\n",
+                entry.timestamp.raw(),
+                entry.op,
+                entry.title,
+                entry.summary
+            );
+        }
+        out
+    }
+
+    /// Records an unresolved link or missing prerequisite target discovered during sync.
+    pub fn record_unresolved_link(&mut self, source: NodeId, target: impl Into<String>) {
+        let pair = (source, target.into());
+        if !self.unresolved_links.contains(&pair) {
+            self.unresolved_links.push(pair);
+        }
+    }
+
+    /// Clears unresolved link records originating from `source` (used on incremental re-sync).
+    pub fn clear_unresolved_for(&mut self, source: NodeId) {
+        self.unresolved_links.retain(|(s, _)| *s != source);
+    }
+
+    /// Returns all currently recorded unresolved link pointers.
+    #[must_use]
+    pub fn unresolved_links(&self) -> &[(NodeId, String)] {
+        &self.unresolved_links
+    }
+
     /// Looks up all fact nodes indexed under the given canonical claim slot ID.
     #[must_use]
     pub fn facts_in_slot(&self, slot_id: &str) -> &[NodeId] {
@@ -204,6 +284,7 @@ impl HypergraphStore {
             embedding: draft.embedding,
             workflow_steps: draft.workflow_steps,
             community_id: None,
+            source_loc: draft.source_loc,
             version: 1,
         };
         self.nodes.insert(id, node);
