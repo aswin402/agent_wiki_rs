@@ -6,9 +6,9 @@ use std::fmt::Write as _;
 use crate::error::{Result, WikiError};
 use crate::evolve::{Instinct, RejectedEdit};
 use crate::model::{
-    ActrTrace, BanditStats, BiTemporal, EdgeId, EdgeKind, EpisodeId, Hyperedge, Node, NodeDraft,
-    NodeId, NodeKind, NodeStatus, Opinion, Participant, ParticipantRole, TemporalQuery,
-    TierContent, Timestamp,
+    ActrTrace, BanditStats, BiTemporal, BlockEditOp, BlockEditOutcome, CoreMemoryBlock, EdgeId,
+    EdgeKind, EpisodeId, Hyperedge, Node, NodeDraft, NodeId, NodeKind, NodeStatus, OntologySchema,
+    Opinion, Participant, ParticipantRole, TemporalQuery, TierContent, Timestamp, apply_block_edit,
 };
 
 /// Outcome classification for an executed agent episode.
@@ -108,6 +108,10 @@ pub struct HypergraphStore {
     instincts: BTreeMap<String, Instinct>,
     /// Persistent `SkillOpt` Rejected-Edit Tabu Buffer preventing circular re-proposals of failed edits.
     rejected_edits: BTreeMap<String, RejectedEdit>,
+    /// Pinned Core Memory & Shared Multi-Agent CAS Blocks (`Letta` RAM tier).
+    core_blocks: BTreeMap<String, CoreMemoryBlock>,
+    /// Declarative domain ontology (`Cognee`-inspired `is_a` taxonomy & relation schema).
+    ontology: OntologySchema,
     /// Monotonic revision counter bumped on mutations (used for index invalidation).
     revision: u64,
 }
@@ -247,6 +251,75 @@ impl HypergraphStore {
         self.revision = self.revision.saturating_add(1);
     }
 
+    /// Inserts or replaces a [`CoreMemoryBlock`] by its canonical label.
+    pub fn upsert_block(&mut self, block: CoreMemoryBlock) {
+        self.core_blocks.insert(block.label.clone(), block);
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    /// Looks up a [`CoreMemoryBlock`] by canonical label.
+    #[must_use]
+    pub fn block(&self, label: &str) -> Option<&CoreMemoryBlock> {
+        let key = label.trim().to_ascii_lowercase().replace(' ', "_");
+        self.core_blocks.get(&key)
+    }
+
+    /// Returns all stored [`CoreMemoryBlock`]s in deterministic label order.
+    #[must_use]
+    pub const fn core_blocks(&self) -> &BTreeMap<String, CoreMemoryBlock> {
+        &self.core_blocks
+    }
+
+    /// Applies an atomic, `AgentShield`-guarded, CAS-versioned edit to a [`CoreMemoryBlock`].
+    pub fn edit_block(
+        &mut self,
+        label: &str,
+        op: BlockEditOp,
+        agent_id: Option<&str>,
+        expected_version: Option<u64>,
+        now: Timestamp,
+    ) -> Result<BlockEditOutcome> {
+        let key = label.trim().to_ascii_lowercase().replace(' ', "_");
+        let block = self.core_blocks.get_mut(&key).ok_or_else(|| {
+            WikiError::InvalidInput(format!("core memory block '{key}' not found"))
+        })?;
+        let outcome = apply_block_edit(block, op, agent_id, expected_version, now)?;
+        self.revision = self.revision.saturating_add(1);
+        Ok(outcome)
+    }
+
+    /// Returns the active [`OntologySchema`].
+    #[must_use]
+    pub const fn ontology(&self) -> &OntologySchema {
+        &self.ontology
+    }
+
+    /// Replaces the active [`OntologySchema`] and bumps store revision.
+    pub fn set_ontology(&mut self, ontology: OntologySchema) {
+        self.ontology = ontology;
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    /// `MemLifecycle` TTL sweep: archives all active/candidate nodes whose `expires_at <= now`.
+    ///
+    /// Returns the list of newly expired [`NodeId`]s.
+    pub fn sweep_expired(&mut self, now: Timestamp) -> Vec<NodeId> {
+        let mut expired = Vec::new();
+        for node in self.nodes.values_mut() {
+            if matches!(node.status, NodeStatus::Active | NodeStatus::Candidate)
+                && node.is_expired_at(now)
+            {
+                node.status = NodeStatus::Archived;
+                node.temporal.close_valid(now);
+                expired.push(node.id);
+            }
+        }
+        if !expired.is_empty() {
+            self.revision = self.revision.saturating_add(1);
+        }
+        expired
+    }
+
     /// Returns the chronological operation log (`log.md` backing store).
     #[must_use]
     pub fn operation_log(&self) -> &[LogEntry] {
@@ -359,6 +432,8 @@ impl HypergraphStore {
             resource_uri: draft.resource_uri,
             okf_type: draft.okf_type,
             extra_frontmatter: draft.extra_frontmatter,
+            access: draft.access,
+            expires_at: draft.expires_at,
             version: 1,
         };
         self.nodes.insert(id, node);

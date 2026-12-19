@@ -1,7 +1,7 @@
 //! Unified hypergraph node representation spanning wiki pages, entities,
 //! bi-temporal facts, skills, workflows, raw sources, and episodes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::model::{BiTemporal, NodeId, Opinion, SourceTrust, Timestamp};
@@ -514,6 +514,102 @@ impl BanditStats {
     }
 }
 
+/// Multi-agent governance visibility for a knowledge node (`MemOS` `MemCube` ACL).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum AccessVisibility {
+    /// Readable by all agents and global queries (default for backwards compatibility).
+    #[default]
+    Public,
+    /// Readable only by `owner` and agents explicitly listed in `allowed_agents`.
+    Shared,
+    /// Strictly isolated to `owner` (never leaked to other agents or unscoped queries).
+    Private,
+}
+
+impl AccessVisibility {
+    /// Canonical lowercase label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Public => "public",
+            Self::Shared => "shared",
+            Self::Private => "private",
+        }
+    }
+
+    /// Parses `"public"`, `"shared"`, or `"private"`.
+    #[must_use]
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "private" => Self::Private,
+            "shared" => Self::Shared,
+            _ => Self::Public,
+        }
+    }
+}
+
+/// Governed access-control policy attached to a hypergraph node (`MemCube` RBAC).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AccessPolicy {
+    /// Owning agent/user identifier (empty = system/global).
+    pub owner: String,
+    /// Visibility tier (`Public`, `Shared`, `Private`).
+    pub visibility: AccessVisibility,
+    /// Explicit peer agent allow-list when `visibility == AccessVisibility::Shared`.
+    pub allowed_agents: BTreeSet<String>,
+}
+
+impl AccessPolicy {
+    /// Unrestricted public visibility policy.
+    #[must_use]
+    pub fn public() -> Self {
+        Self::default()
+    }
+
+    /// Strictly private policy visible only to `owner`.
+    #[must_use]
+    pub fn private(owner: impl Into<String>) -> Self {
+        Self {
+            owner: owner.into().trim().to_ascii_lowercase(),
+            visibility: AccessVisibility::Private,
+            allowed_agents: BTreeSet::new(),
+        }
+    }
+
+    /// Shared policy visible to `owner` and `allowed_agents`.
+    #[must_use]
+    pub fn shared<I, S>(owner: impl Into<String>, allowed_agents: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        Self {
+            owner: owner.into().trim().to_ascii_lowercase(),
+            visibility: AccessVisibility::Shared,
+            allowed_agents: allowed_agents
+                .into_iter()
+                .map(|s| s.into().trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect(),
+        }
+    }
+
+    /// Returns `true` when `requester` is authorized to read this node.
+    #[must_use]
+    pub fn can_read(&self, requester: Option<&str>) -> bool {
+        match self.visibility {
+            AccessVisibility::Public => true,
+            AccessVisibility::Private => {
+                requester.is_some_and(|r| r.trim().to_ascii_lowercase() == self.owner)
+            }
+            AccessVisibility::Shared => requester.is_some_and(|r| {
+                let low = r.trim().to_ascii_lowercase();
+                low == self.owner || self.allowed_agents.contains(&low)
+            }),
+        }
+    }
+}
+
 /// Complete node in the unified knowledge hypergraph.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Node {
@@ -561,8 +657,23 @@ pub struct Node {
     pub okf_type: Option<String>,
     /// Lossless forward-compatible custom YAML frontmatter keys (`OKF` extensibility conformance).
     pub extra_frontmatter: BTreeMap<String, String>,
+    /// Multi-agent RBAC visibility & ownership policy (`MemCube` governance).
+    pub access: AccessPolicy,
+    /// Optional Time-To-Live expiration timestamp (`MemLifecycle` auto-expiry).
+    pub expires_at: Option<Timestamp>,
     /// Monotonic version counter incremented on revision/refinement.
     pub version: u32,
+}
+
+impl Node {
+    /// Returns `true` if this node has an explicit TTL that has elapsed by `now`.
+    #[must_use]
+    pub const fn is_expired_at(&self, now: Timestamp) -> bool {
+        match self.expires_at {
+            Some(exp) => now.raw() >= exp.raw(),
+            None => false,
+        }
+    }
 }
 
 /// Ergonomic input payload for creating a new node.
@@ -608,6 +719,10 @@ pub struct NodeDraft {
     pub okf_type: Option<String>,
     /// Lossless forward-compatible custom YAML frontmatter keys.
     pub extra_frontmatter: BTreeMap<String, String>,
+    /// Multi-agent RBAC visibility & ownership policy.
+    pub access: AccessPolicy,
+    /// Optional Time-To-Live expiration timestamp.
+    pub expires_at: Option<Timestamp>,
 }
 
 impl NodeDraft {
@@ -640,6 +755,8 @@ impl NodeDraft {
             resource_uri: None,
             okf_type: None,
             extra_frontmatter: BTreeMap::new(),
+            access: AccessPolicy::public(),
+            expires_at: None,
         }
     }
 
@@ -765,6 +882,38 @@ impl NodeDraft {
     #[must_use]
     pub fn with_extra_frontmatter(mut self, extra: BTreeMap<String, String>) -> Self {
         self.extra_frontmatter = extra;
+        self
+    }
+
+    /// Attaches an explicit multi-agent [`AccessPolicy`] (`MemCube` RBAC).
+    #[must_use]
+    pub fn with_access(mut self, access: AccessPolicy) -> Self {
+        self.access = access;
+        self
+    }
+
+    /// Restricts this node to a single owning agent (`AccessVisibility::Private`).
+    #[must_use]
+    pub fn with_private_owner(mut self, owner: impl Into<String>) -> Self {
+        self.access = AccessPolicy::private(owner);
+        self
+    }
+
+    /// Shares this node strictly between `owner` and `allowed_agents` (`AccessVisibility::Shared`).
+    #[must_use]
+    pub fn with_shared_access<I, S>(mut self, owner: impl Into<String>, allowed_agents: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.access = AccessPolicy::shared(owner, allowed_agents);
+        self
+    }
+
+    /// Sets a Time-To-Live expiration timestamp (`MemLifecycle` auto-expiry).
+    #[must_use]
+    pub const fn with_ttl(mut self, expires_at: Timestamp) -> Self {
+        self.expires_at = Some(expires_at);
         self
     }
 }

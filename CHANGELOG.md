@@ -6,6 +6,39 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.0.8] - 2026-12-20
+
+Major OS-grade multi-agent context engine upgrade integrating the highest-leverage mechanisms from **`letta-ai/letta`** *(MemGPT + Letta Code Context Repositories)*, **`volcengine/OpenViking`**, **`topoteretes/cognee`**, and **`MemTensor/MemOS`** — still 100% pure-`std` safe Rust (`unsafe_code = "forbid"`, **0 external crates**).
+
+### ✨ New Features
+
+- **Pinned Core Memory Blocks (`RAM` tier) & Shared Multi-Agent CAS Blocks (`src/model/blocks.rs`, `agent-wiki block`, MCP `wiki_block_edit`, Web `/api/blocks`)**
+  - Named, size-capped (`limit_chars`) pinned blocks (`persona`, `human`, `active_task`, `policies`, `shared/*`) with atomic `append`, `replace`, `rethink`, `pin`/`unpin`, and `read_only` protection.
+  - **Optimistic Concurrency CAS (`expected_version`)** prevents concurrent swarm subagents from silently clobbering shared blocks; every edit is screened by **`AgentShield`**, persisted in $O(1)$ WAL (`WalOp::UpsertBlock`) & schema **v6 snapshots**, and injected deterministically BEFORE `<!-- CACHE_BREAKPOINT -->` (`100.0%` multi-turn KV-prefix stability).
+- **Virtual Context Filesystem (`wiki://`) & Priority-Queue Directory Recursive Retrieval (`src/retrieval/vfs.rs`, `agent-wiki vfs`, MCP `wiki_vfs`, Web `/api/vfs`)**
+  - Mounts the entire hypergraph and Core Memory Blocks into deterministic URIs (`wiki://blocks/`, `wiki://code/<dir>/`, `wiki://skills/`, `wiki://workflows/`, `wiki://wiki/`, `wiki://memories/`, `wiki://resources/`, `wiki://sessions/`) with bottom-up `.abstract` (`L0`) and `.overview` (`L1`) directory sidecars and native `ls`, `tree`, `cat --tier l0|l1|l2`, and `grep`.
+  - **Priority-Queue Directory Recursive Search (`vfs find`)** expands top directories via `L0`/`L1` score propagation, prunes unrelated sibling subtrees (`500` unrelated leaves pruned on `agent_wiki_rs`), bridges cross-tree hyperedges (`CodeCalls`/`CodeImports`/`WikiLink`), and emits an auditable **`RetrievalTrajectory`**.
+- **Declarative Domain Ontologies & Lint Check #11 (`src/model/ontology.rs`, `src/evolve/lint.rs`, `agent-wiki ontology`, Web `/api/ontology`)**
+  - Supports cycle-safe `is_a` type hierarchies (`PostgreSQL → RelationalDB → Storage`), alias canonicalization, **zero-LLM query-time ontological expansion** (`0.0% → 100.0%` abstract taxonomy recall), and **Lint Check #11** catching schema-violating hyperedge relations.
+- **Intent-Driven Auto-Router (`src/retrieval/auto_router.rs`, `agent-wiki ask`, MCP `wiki_ask`)**
+  - `FEELING_LUCKY`-inspired single entry point classifying queries deterministically across **6 strategies** (`DirectLookup`, `TemporalHistory`, `ProceduralSkill`, `DeepResearch`, `BlastRadiusImpact`, `VfsRecursive`) with explainable `AUTO_ROUTER` metadata.
+- **Governed `MemCube` Containers (Multi-Agent RBAC ACL + TTL Lifecycle + `.memcube.json`) (`src/io/memcube.rs`, `src/model/node.rs`, `agent-wiki cube`, MCP `wiki_cube`)**
+  - Added node-level `AccessPolicy` (`Public`, `Shared`, `Private`) and `expires_at: Option<Timestamp>` TTL enforced inside retrieval (`0.0%` cross-agent leakage), VFS, and `sweep_expired` lifecycle cleanup.
+  - Portable `.memcube.json` export/inspect/mount with FNV-1a integrity checksums, cube-level RBAC/TTL gates, `AgentShield` payload screening, and formal AGM belief-revision merging.
+- **`MemScheduler` Markov Predictive Next-Turn Prefetch (`src/evolve/scheduler.rs`, `agent-wiki prefetch`, MCP `wiki_prefetch`)**
+  - Learns sparse first-order Markov node/skill transition probabilities from rewarded episode sequences smoothed by hyperedge priors and ACT-R activation, respecting ACL/TTL policies and optionally pre-warming a pinned `prefetch/hot_context` Core Memory Block.
+  - Expanded MCP JSON-RPC 2.0 server from 25 → **30 tools** (`wiki_block_edit`, `wiki_vfs`, `wiki_ask`, `wiki_cube`, `wiki_prefetch`), structural linter from 10 → **11 checks**, and persistence to backwards-compatible **schema v6**.
+
+### 📊 Benchmark Highlights (`v0.0.8` — Expanded 20 → 22 Tracks)
+
+- **Zero regressions across Tracks 1–20** (`593 µs` search p50 @ 500n, `862 µs` @ 2k, `1.49 ms` @ 5k, **`1.91 ms`** @ 10k nodes; `240.4×` WAL write speedup).
+- **Track 21 (`Letta` Core Memory Blocks & `OpenViking` `wiki://` VFS Recursive Retrieval)**: **`100.0%`** Core Block safety guards (ACL + CAS + char limit + `AgentShield`), **`100.0%`** pinned KV-prefix hit rate, **`100.0%`** `wiki://` VFS Top-1 accuracy, **`3`** unrelated subtrees pruned, cross-tree hypergraph bridge hit (`true`), auditable `RetrievalTrajectory` (`true`).
+- **Track 22 (`Cognee` Ontology + Auto-Router + `MemOS` `MemCube` ACL/TTL & `MemScheduler`)**: Ontology `is_a` recall **`0.0% → 100.0%`**, Lint Check #11 caught (`true`), **`100.0%`** 6-intent Auto-Router accuracy, **`0.0%`** RBAC ACL leakage, exact TTL expiry & sweep (`true`), exact `.memcube.json` mount (`true`), **`100.0%`** `MemScheduler` next-turn prefetch Hit@3.
+- **Live Dogfooding on `agent_wiki_rs`**: Synced `87` files (`513` symbols, `436` calls, `134` boundaries, `1,530` edges, `0` unresolved), `AgentShield` `PASS (clean)` across `804` nodes, `vfs find` pruned `6/9` subtrees (`500` leaves) + bridged `8` hyperedges, `ask` auto-routed `src/io/wal.rs` blast radius to all `5` exact downstream modules, and `.memcube.json` exported/verified/mounted `587` nodes + `1,198` edges + `1` block cleanly.
+- **53 unit & integration tests** passing with zero `clippy::pedantic` or `rustdoc` warnings.
+
+---
+
 ## [0.0.7] - 2026-12-19
 
 Major operational durability, real-time workspace sync, live coding-agent A/B evaluation, external benchmark adapter, and CI/release engineering upgrade — still 100% pure-`std` safe Rust (`unsafe_code = "forbid"`, **0 external crates**).

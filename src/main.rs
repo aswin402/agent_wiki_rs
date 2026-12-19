@@ -9,19 +9,23 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use agent_wiki_rs::AgentWiki;
 use agent_wiki_rs::evolve::{
     AbEvalConfig, DreamConfig, DriftConfig, FileBackRequest, InstinctConfig, LintConfig,
-    LiveAbConfig, SkillEvalCase, SkillOptConfig, active_instincts_for_project,
+    LiveAbConfig, SchedulerConfig, SkillEvalCase, SkillOptConfig, active_instincts_for_project,
     parse_eval_suite_json, parse_live_ab_manifest_json, parse_paired_observations_json,
     parse_swebench_tasks_json,
 };
 use agent_wiki_rs::graph::git_changed_files;
 use agent_wiki_rs::io::{
-    HarnessTarget, PreCompactRequest, SkillPackageConfig, SkillPackageTarget, StagedFile,
-    ToolObservation, WalOp, WatchConfig, WatchState, WikiVerbosity, generate_harness_hooks_config,
-    hook_observe, hook_pre_compact, hook_session_end, hook_session_start, list_staged_proposals,
-    run_mcp_stdio, serve_web_ui, wal_path_for, watch_loop,
+    HarnessTarget, MemCubeExportConfig, PreCompactRequest, SkillPackageConfig, SkillPackageTarget,
+    StagedFile, ToolObservation, WalOp, WatchConfig, WatchState, WikiVerbosity,
+    generate_harness_hooks_config, hook_observe, hook_pre_compact, hook_session_end,
+    hook_session_start, list_staged_proposals, run_mcp_stdio, serve_web_ui, wal_path_for,
+    watch_loop,
 };
-use agent_wiki_rs::model::{NodeDraft, NodeId, NodeKind, SourceTrust, Timestamp};
-use agent_wiki_rs::retrieval::{CompressConfig, DeepResearchConfig, QueryRequest};
+use agent_wiki_rs::model::{
+    AccessVisibility, BlockEditOp, BlockVisibility, CoreMemoryBlock, DEFAULT_BLOCK_CHAR_LIMIT,
+    NodeDraft, NodeId, NodeKind, OntologySchema, ResolutionTier, SourceTrust, Timestamp,
+};
+use agent_wiki_rs::retrieval::{CompressConfig, DeepResearchConfig, QueryRequest, VfsSearchConfig};
 
 fn main() {
     if let Err(err) = run() {
@@ -113,7 +117,8 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             let wal_draft = draft.clone();
             let res = wiki.retain(draft)?;
             if use_wal {
-                let bytes = AgentWiki::append_wal(&db_path, &WalOp::RetainNode(wal_draft))?;
+                let bytes =
+                    AgentWiki::append_wal(&db_path, &WalOp::RetainNode(Box::new(wal_draft)))?;
                 println!(
                     "Retained {} ({:?}) [WAL +{} bytes]",
                     res.node_id, res.action, bytes
@@ -1032,6 +1037,388 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 }
             }
         }
+        "block" => {
+            let sub = args.get(1).map_or("list", String::as_str);
+            let agent = flag_value(&args, "--agent");
+            let exp_ver =
+                flag_value(&args, "--expected-version").and_then(|s| s.parse::<u64>().ok());
+            let mut wiki = load_or_new(&db_path)?;
+            let now = now_ts();
+            match sub {
+                "list" => {
+                    for b in wiki.store.core_blocks().values() {
+                        if b.can_read(agent) {
+                            println!(
+                                "{} [v{}, pinned={}, {:?}, {}/{} chars] — {}",
+                                b.label,
+                                b.version,
+                                b.pinned,
+                                b.visibility,
+                                b.chars_used(),
+                                b.limit_chars,
+                                b.description
+                            );
+                        }
+                    }
+                }
+                "get" => {
+                    let label = args.get(2).map_or("persona", String::as_str);
+                    if let Some(b) = wiki.store.block(label).filter(|b| b.can_read(agent)) {
+                        println!(
+                            "# Block '{}' (v{}, pinned={}, {}/{} chars)\n{}",
+                            b.label,
+                            b.version,
+                            b.pinned,
+                            b.chars_used(),
+                            b.limit_chars,
+                            b.value
+                        );
+                    } else {
+                        eprintln!("Block '{label}' not found or access denied");
+                        process::exit(1);
+                    }
+                }
+                "create" => {
+                    if args.len() < 4 {
+                        eprintln!(
+                            "Usage: agent-wiki block create <label> <value> [--desc <text>] [--limit N] [--agent <owner>] [--private|--shared <a,b>]"
+                        );
+                        process::exit(2);
+                    }
+                    let desc = flag_value(&args, "--desc").unwrap_or("");
+                    let limit = flag_value(&args, "--limit")
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(DEFAULT_BLOCK_CHAR_LIMIT);
+                    let mut blk = CoreMemoryBlock::new(&args[2], desc, &args[3], limit, now)?;
+                    if args.iter().any(|a| a == "--read-only") {
+                        blk = blk.with_read_only(true);
+                    }
+                    if args.iter().any(|a| a == "--private") {
+                        blk = blk.with_access(
+                            agent.unwrap_or("system"),
+                            BlockVisibility::Private,
+                            Vec::<String>::new(),
+                        );
+                    } else if let Some(shared_csv) = flag_value(&args, "--shared") {
+                        let peers: Vec<String> = shared_csv
+                            .split(',')
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        blk = blk.with_access(
+                            agent.unwrap_or("system"),
+                            BlockVisibility::Shared,
+                            peers,
+                        );
+                    }
+                    let label = blk.label.clone();
+                    let wal_blk = blk.clone();
+                    wiki.upsert_block(blk);
+                    let _ = AgentWiki::append_wal(&db_path, &WalOp::UpsertBlock(wal_blk))?;
+                    println!("Created Core Memory Block '{label}' (v1)");
+                }
+                "append" | "rethink" | "replace" | "pin" | "unpin" => {
+                    if args.len() < 3 {
+                        eprintln!(
+                            "Usage: agent-wiki block <append|replace|rethink|pin|unpin> <label> [args...]"
+                        );
+                        process::exit(2);
+                    }
+                    let label = &args[2];
+                    let op = match sub {
+                        "append" => BlockEditOp::Append {
+                            text: args.get(3).cloned().unwrap_or_default(),
+                        },
+                        "replace" => BlockEditOp::Replace {
+                            old_str: args.get(3).cloned().unwrap_or_default(),
+                            new_str: args.get(4).cloned().unwrap_or_default(),
+                        },
+                        "pin" => BlockEditOp::SetPinned { pinned: true },
+                        "unpin" => BlockEditOp::SetPinned { pinned: false },
+                        _ => BlockEditOp::Rethink {
+                            new_value: args.get(3).cloned().unwrap_or_default(),
+                        },
+                    };
+                    let out = wiki.edit_block(label, op, agent, exp_ver, now)?;
+                    if let Some(blk) = wiki.store.block(&out.label) {
+                        let _ = AgentWiki::append_wal(&db_path, &WalOp::UpsertBlock(blk.clone()))?;
+                    }
+                    println!(
+                        "Updated block '{}' v{} -> v{} ({}/{} chars)",
+                        out.label,
+                        out.old_version,
+                        out.new_version,
+                        out.chars_used,
+                        out.limit_chars
+                    );
+                }
+                other => {
+                    eprintln!("Unknown block subcommand '{other}'");
+                    process::exit(2);
+                }
+            }
+        }
+        "vfs" => {
+            let sub = args.get(1).map_or("ls", String::as_str);
+            let uri = args
+                .get(2)
+                .filter(|a| !a.starts_with("--"))
+                .map_or("wiki://", String::as_str);
+            let agent = flag_value(&args, "--agent");
+            let wiki = load_or_new(&db_path)?;
+            let now = now_ts();
+            match sub {
+                "ls" => {
+                    for e in wiki.vfs_ls(uri, agent, now)? {
+                        println!(
+                            "{:<5} {:<48} ({:>3}) {}",
+                            e.kind.as_str(),
+                            e.uri,
+                            e.child_count,
+                            e.abstract_l0
+                        );
+                    }
+                }
+                "tree" => {
+                    let depth = flag_value(&args, "--depth")
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(3);
+                    println!("{}", wiki.vfs_tree(uri, depth, agent, now)?);
+                }
+                "cat" => {
+                    let tier = match flag_value(&args, "--tier")
+                        .unwrap_or("l1")
+                        .to_ascii_lowercase()
+                        .as_str()
+                    {
+                        "l0" => ResolutionTier::L0,
+                        "l2" => ResolutionTier::L2,
+                        _ => ResolutionTier::L1,
+                    };
+                    println!("{}", wiki.vfs_cat(uri, tier, agent, now)?);
+                }
+                "grep" => {
+                    if args.len() < 3 {
+                        eprintln!("Usage: agent-wiki vfs grep <pattern> [scope_uri]");
+                        process::exit(2);
+                    }
+                    let pat = &args[2];
+                    let scope = args
+                        .get(3)
+                        .filter(|a| !a.starts_with("--"))
+                        .map_or("wiki://", String::as_str);
+                    for h in wiki.vfs_grep(scope, pat, agent, now) {
+                        println!("{} — {}", h.uri, h.snippet);
+                    }
+                }
+                "find" => {
+                    if args.len() < 3 {
+                        eprintln!(
+                            "Usage: agent-wiki vfs find <query> [--scope wiki://...] [--beam N]"
+                        );
+                        process::exit(2);
+                    }
+                    let query = &args[2];
+                    let scope = flag_value(&args, "--scope").unwrap_or("wiki://");
+                    let beam = flag_value(&args, "--beam")
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(3);
+                    let res = wiki.vfs_search(
+                        query,
+                        scope,
+                        &VfsSearchConfig {
+                            beam_width: beam,
+                            agent_id: agent.map(ToString::to_string),
+                            now,
+                            ..VfsSearchConfig::default()
+                        },
+                    );
+                    println!("{}", res.trajectory.to_markdown());
+                    for h in &res.hits {
+                        println!("  [{:.3}] {} — {}", h.score, h.uri, h.title);
+                    }
+                }
+                other => {
+                    eprintln!("Unknown vfs subcommand '{other}' (use ls|tree|cat|grep|find)");
+                    process::exit(2);
+                }
+            }
+        }
+        "ontology" => {
+            let sub = args.get(1).map_or("show", String::as_str);
+            let mut wiki = load_or_new(&db_path)?;
+            match sub {
+                "load" => {
+                    if args.len() < 3 {
+                        eprintln!("Usage: agent-wiki ontology load <schema.json>");
+                        process::exit(2);
+                    }
+                    let raw = fs::read_to_string(&args[2])?;
+                    let ont = OntologySchema::parse_json(&raw)?;
+                    let tc = ont.types.len();
+                    let rc = ont.allowed_relations.len();
+                    let name = ont.name.clone();
+                    wiki.set_ontology(ont);
+                    let _ = wiki.compact_wal(&db_path)?;
+                    println!("Loaded ontology '{name}': types={tc}, allowed_relations={rc}");
+                }
+                "expand" => {
+                    let q = args.get(2).map_or("", String::as_str);
+                    let terms = wiki.store.ontology().expand_query_terms(q);
+                    println!("Ontology expansion for '{q}': {}", terms.join(", "));
+                }
+                _ => {
+                    println!("{}", wiki.store.ontology().to_json().to_json_string());
+                }
+            }
+        }
+        "ask" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki ask <query> [--budget N] [--agent <id>] [--project <p>]"
+                );
+                process::exit(2);
+            }
+            let budget = flag_value(&args, "--budget")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(900);
+            let agent = flag_value(&args, "--agent");
+            let project = flag_value(&args, "--project");
+            let mut wiki = load_or_new(&db_path)?;
+            let rep = wiki.ask(&args[1], agent, project, budget, now_ts())?;
+            println!("{}", rep.rendered);
+        }
+        "cube" => {
+            let sub = args.get(1).map_or("inspect", String::as_str);
+            let agent = flag_value(&args, "--agent");
+            let now = now_ts();
+            match sub {
+                "export" => {
+                    let out = args
+                        .get(2)
+                        .filter(|a| !a.starts_with("--"))
+                        .map_or("export.memcube.json", String::as_str);
+                    let wiki = load_or_new(&db_path)?;
+                    let cube_id = flag_value(&args, "--id").unwrap_or("agent_wiki_cube");
+                    let vis = AccessVisibility::parse(
+                        flag_value(&args, "--visibility").unwrap_or("public"),
+                    );
+                    let allowed = flag_value(&args, "--allow").map_or_else(
+                        std::collections::BTreeSet::new,
+                        |csv| {
+                            csv.split(',')
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                                .collect()
+                        },
+                    );
+                    let rep = wiki.export_cube(
+                        &MemCubeExportConfig {
+                            cube_id: cube_id.to_string(),
+                            owner: agent.unwrap_or("system").to_string(),
+                            visibility: vis,
+                            allowed_agents: allowed,
+                            filter_tag: flag_value(&args, "--tag").map(ToString::to_string),
+                            filter_project: flag_value(&args, "--project").map(ToString::to_string),
+                            exporting_agent: agent.map(ToString::to_string),
+                            now,
+                            ..MemCubeExportConfig::default()
+                        },
+                        out,
+                    )?;
+                    println!(
+                        "Exported MemCube '{}' to {} ({} bytes, nodes={}, edges={}, blocks={}, checksum={})",
+                        rep.metadata.cube_id,
+                        rep.path.display(),
+                        rep.bytes_written,
+                        rep.metadata.node_count,
+                        rep.metadata.edge_count,
+                        rep.metadata.block_count,
+                        rep.metadata.checksum
+                    );
+                }
+                "mount" => {
+                    if args.len() < 3 {
+                        eprintln!(
+                            "Usage: agent-wiki cube mount <file.memcube.json> [--agent <id>]"
+                        );
+                        process::exit(2);
+                    }
+                    let mut wiki = load_or_new(&db_path)?;
+                    let rep = wiki.mount_cube(&args[2], agent, now)?;
+                    let _ = wiki.compact_wal(&db_path)?;
+                    println!(
+                        "Mounted MemCube '{}': nodes={}, edges={}, blocks={}, ontology_types={}, security_blocked={}",
+                        rep.cube_id,
+                        rep.nodes_mounted,
+                        rep.edges_mounted,
+                        rep.blocks_mounted,
+                        rep.ontology_types_merged,
+                        rep.security_blocked
+                    );
+                }
+                "sweep-ttl" => {
+                    let mut wiki = load_or_new(&db_path)?;
+                    let expired = wiki.sweep_expired(now);
+                    if !expired.is_empty() {
+                        let _ = wiki.compact_wal(&db_path)?;
+                    }
+                    println!("Swept {} expired TTL nodes", expired.len());
+                }
+                _ => {
+                    if args.len() < 3 {
+                        eprintln!("Usage: agent-wiki cube inspect <file.memcube.json>");
+                        process::exit(2);
+                    }
+                    let meta = AgentWiki::inspect_cube(&args[2])?;
+                    println!(
+                        "MemCube '{}' [VALID checksum={}]\n  owner={} visibility={:?} nodes={} edges={} blocks={} provenance={}",
+                        meta.cube_id,
+                        meta.checksum,
+                        meta.owner,
+                        meta.visibility,
+                        meta.node_count,
+                        meta.edge_count,
+                        meta.block_count,
+                        meta.provenance
+                    );
+                }
+            }
+        }
+        "prefetch" => {
+            let agent = flag_value(&args, "--agent");
+            let pin = args.iter().any(|a| a == "--pin");
+            let mut recent = Vec::new();
+            let mut idx = 1_usize;
+            while idx < args.len() {
+                if args[idx] == "--agent" {
+                    idx += 2;
+                    continue;
+                }
+                if !args[idx].starts_with("--")
+                    && let Ok(n) = args[idx].trim_start_matches(['n', 'N']).parse::<u64>()
+                {
+                    recent.push(NodeId(n));
+                }
+                idx += 1;
+            }
+            let mut wiki = load_or_new(&db_path)?;
+            let now = now_ts();
+            let plan = if pin {
+                let p = wiki.prefetch_pin_hot_block(
+                    &recent,
+                    agent,
+                    now,
+                    SchedulerConfig::default(),
+                    1_200,
+                )?;
+                let _ = wiki.compact_wal(&db_path)?;
+                p
+            } else {
+                wiki.prefetch_next_turn(&recent, agent, now, SchedulerConfig::default())
+            };
+            println!("{}", plan.to_markdown());
+        }
         "mcp" => {
             let mut wiki = load_or_new(&db_path)?;
             run_mcp_stdio(
@@ -1085,6 +1472,12 @@ fn print_usage() {
            watch [dir] [--once] [--ticks N] [--interval-ms N]        Real-time polling filesystem watcher (incremental sync + Shield + Drift + DOX)\n  \
            live-ab <tasks.json> --cmd-a <cmd> --cmd-b <cmd> [--json] Live paired CLI A/B harness with Exact McNemar + Bootstrap CI + token savings\n  \
            ingest-dataset <locomo|longmemeval|swebench> <file>       Ingest external LoCoMo/LongMemEval/SWE-bench datasets (--eval for QA score)\n  \
+           block <list|get|create|append|replace|rethink|pin|unpin>  Manage bounded pinned Core Memory & Shared Multi-Agent CAS Blocks (Letta)\n  \
+           vfs <ls|tree|cat|grep|find> [wiki://...]                  Browse wiki:// Virtual Context FS or run Directory Recursive Retrieval (OpenViking)\n  \
+           ontology <load|show|expand> [...]                         Load/inspect Cognee-style domain ontology (is_a closure + Lint Check #11)\n  \
+           ask <query> [--budget N] [--agent <id>]                   Intent-driven Auto-Router (Direct/Temporal/Procedural/DeepResearch/Impact/VFS)\n  \
+           cube <export|inspect|mount|sweep-ttl> [...]               Governed portable .memcube.json containers with RBAC ACL, TTL & checksum (MemOS)\n  \
+           prefetch <node_ids...> [--pin] [--agent <id>]             MemScheduler Markov predictive next-turn working-memory prefetch\n  \
            search <query> [top_k]                                    Run 5-stage cognitive-spectral search with confidence\n  \
            pack <query> [token_budget] [--cache-aligned]             Pack L0/L1/L2 context (optional Headroom KV-CacheAligner)\n  \
            compress <file> [--max-tokens N] [--query <focus>]        SmartCrusher JSON/log/code compressor + reversible CCR cache\n  \
@@ -1114,7 +1507,7 @@ fn print_usage() {
            compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (drift, how-to guides, llms.txt, static HTML)\n  \
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (25 tools + WAL + side-channel)\n\n\
-         Run `cargo run --release --bin agent-wiki-bench` for the 20-track benchmark suite."
+           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (30 tools + WAL + side-channel)\n\n\
+         Run `cargo run --release --bin agent-wiki-bench` for the 22-track benchmark suite."
     );
 }

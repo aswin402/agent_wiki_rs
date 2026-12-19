@@ -1,4 +1,4 @@
-//! CLI runner for the 20-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 22-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v12 (WAL+Watch+LiveAB)",
+        "AgentWiki v13 (Letta+VFS+Cognee+MemOS)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 20-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 22-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -381,5 +381,39 @@ fn main() {
         t20.locomo_qa_acc * 100.0,
         t20.longmemeval_qa_acc * 100.0,
         t20.swebench_localization_acc * 100.0
+    );
+
+    let t21 = &summary.track21_blocks_vfs;
+    println!("\nTRACK 21: Letta Core Memory Blocks & OpenViking wiki:// VFS Recursive Retrieval");
+    println!("{}", "-".repeat(84));
+    println!(
+        "  Core Blocks: Guards (ACL/CAS/Limit/Shield) {:.1}% | Pinned KV-Prefix Hit: {:.1}%",
+        t21.block_guard_acc * 100.0,
+        t21.pinned_kv_hit_rate * 100.0
+    );
+    println!(
+        "  wiki:// VFS: Top-1 Acc {:.1}% | Subtrees Pruned: {} | Hypergraph Bridge: {} | Trajectory Audited: {}",
+        t21.vfs_top1_acc * 100.0,
+        t21.vfs_dirs_pruned,
+        t21.vfs_hypergraph_bridge_hit,
+        t21.vfs_trajectory_audited
+    );
+
+    let t22 = &summary.track22_ont_cube_sched;
+    println!("\nTRACK 22: Cognee Ontology + Auto-Router + MemOS MemCube ACL/TTL & MemScheduler");
+    println!("{}", "-".repeat(84));
+    println!(
+        "  Ontology is_a Recall: {:.1}% -> {:.1}% | Lint #11 Caught: {} | 6-Intent Auto-Router Acc: {:.1}%",
+        t22.ontology_recall_before * 100.0,
+        t22.ontology_recall_after * 100.0,
+        t22.ontology_lint_violation_caught,
+        t22.auto_router_acc * 100.0
+    );
+    println!(
+        "  MemCube: ACL Leakage {:.1}% | TTL Exact: {} | Mount Exact: {} | MemScheduler Prefetch Hit@3: {:.1}%",
+        t22.acl_leakage_rate * 100.0,
+        t22.ttl_expiry_exact,
+        t22.memcube_roundtrip_exact,
+        t22.prefetch_hit_at_3 * 100.0
     );
 }

@@ -22,7 +22,7 @@ use crate::io::mermaid::{
 };
 use crate::io::wal::inspect_wal;
 use crate::model::{NodeId, NodeKind, NodeStatus, ResolutionTier, Timestamp};
-use crate::retrieval::{DeepResearchConfig, QueryRequest};
+use crate::retrieval::{DeepResearchConfig, QueryRequest, vfs_ls};
 
 /// Pure HTTP response produced by [`handle_http_request`], enabling deterministic testing without sockets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -267,6 +267,59 @@ pub fn handle_http_request(
             ]))
         }
         "/api/topology" => HttpResponse::json(&api_topology_json(wiki)),
+        "/api/blocks" => {
+            let rows: Vec<JsonValue> = wiki
+                .store
+                .core_blocks()
+                .values()
+                .map(|b| {
+                    JsonValue::object(vec![
+                        ("label", JsonValue::String(b.label.clone())),
+                        ("description", JsonValue::String(b.description.clone())),
+                        ("pinned", JsonValue::Bool(b.pinned)),
+                        ("read_only", JsonValue::Bool(b.read_only)),
+                        (
+                            "visibility",
+                            JsonValue::String(b.visibility.as_str().to_string()),
+                        ),
+                        ("version", JsonValue::Number(b.version as f64)),
+                        ("chars_used", JsonValue::Number(b.chars_used() as f64)),
+                        ("limit_chars", JsonValue::Number(b.limit_chars as f64)),
+                    ])
+                })
+                .collect();
+            HttpResponse::json(&JsonValue::object(vec![
+                ("count", JsonValue::Number(rows.len() as f64)),
+                ("blocks", JsonValue::Array(rows)),
+            ]))
+        }
+        "/api/ontology" => HttpResponse::json(&wiki.store.ontology().to_json()),
+        "/api/vfs" => {
+            let uri = query_param(query_str, "uri").unwrap_or_else(|| "wiki://".to_string());
+            let agent = query_param(query_str, "agent");
+            match vfs_ls(&wiki.store, &uri, agent.as_deref(), now) {
+                Ok(entries) => {
+                    let rows: Vec<JsonValue> = entries
+                        .iter()
+                        .map(|e| {
+                            JsonValue::object(vec![
+                                ("uri", JsonValue::String(e.uri.clone())),
+                                ("name", JsonValue::String(e.name.clone())),
+                                ("kind", JsonValue::String(e.kind.as_str().to_string())),
+                                ("child_count", JsonValue::Number(e.child_count as f64)),
+                                ("abstract_l0", JsonValue::String(e.abstract_l0.clone())),
+                            ])
+                        })
+                        .collect();
+                    HttpResponse::json(&JsonValue::object(vec![
+                        ("uri", JsonValue::String(uri)),
+                        ("count", JsonValue::Number(rows.len() as f64)),
+                        ("entries", JsonValue::Array(rows)),
+                    ]))
+                }
+                Err(err) => HttpResponse::not_found(&err.to_string()),
+            }
+        }
         "/api/wal" => {
             let db_path = std::env::var("AGENT_WIKI_DB")
                 .unwrap_or_else(|_| ".agent_wiki/store.json".to_string());

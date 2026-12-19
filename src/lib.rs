@@ -34,13 +34,13 @@ use crate::evolve::{
     ExternalQaEvalReport, FeedbackSummary, FileBackOutcome, FileBackRequest, GateDecision,
     InstinctConfig, InstinctDecayReport, InstinctEvolveReport, InstinctObservationOutcome,
     LintConfig, LintReport, LiveAbConfig, LiveAbReport, LiveAbTask, MetaTuneReport,
-    PairedObservation, ReplayCase, ShieldReport, SkillEvalCase, SkillOptConfig, SkillOptReport,
-    SkillPatch, attach_drift_edges, decay_and_prune_instincts, detect_doc_code_drift,
-    enforce_shield_quarantine, evaluate_external_qa, evaluate_paired_ab,
+    PairedObservation, PrefetchPlan, ReplayCase, SchedulerConfig, ShieldReport, SkillEvalCase,
+    SkillOptConfig, SkillOptReport, SkillPatch, attach_drift_edges, decay_and_prune_instincts,
+    detect_doc_code_drift, enforce_shield_quarantine, evaluate_external_qa, evaluate_paired_ab,
     evolve_instincts_to_skills, file_back_synthesis, ingest_locomo_json, ingest_longmemeval_jsonl,
-    meta_tune_weights, observe_instinct, optimize_skill_text, record_episode_feedback,
-    run_dream_cycle, run_eval_suite, run_live_ab_suite, run_structural_lint, scan_store_security,
-    validate_and_promote_candidates,
+    meta_tune_weights, observe_instinct, optimize_skill_text, predict_next_turn,
+    prefetch_and_pin_hot_block, record_episode_feedback, run_dream_cycle, run_eval_suite,
+    run_live_ab_suite, run_structural_lint, scan_store_security, validate_and_promote_candidates,
 };
 use crate::graph::{
     ArchitectureTopology, DEFAULT_COMPLEXITY_THRESHOLD, HypergraphStore, ImpactReport,
@@ -52,18 +52,20 @@ use crate::ingest::{
 };
 use crate::io::{
     AdoptReport, CompileWikiReport, DoxCompileReport, DoxComplianceReport, DoxResolution,
-    HarvestReport, OkfExportReport, OkfImportReport, OkfValidationReport, RollbackReport,
-    SkillPackageConfig, SkillPackageReport, StagedFile, StagedProposalManifest, StaticSiteReport,
-    WalCompactionReport, WalOp, WalReplayReport, WalStatus, WatchConfig, WatchState,
-    WatchTickReport, WikiVerbosity,
+    HarvestReport, MemCubeExportConfig, MemCubeExportReport, MemCubeMetadata, MemCubeMountReport,
+    OkfExportReport, OkfImportReport, OkfValidationReport, RollbackReport, SkillPackageConfig,
+    SkillPackageReport, StagedFile, StagedProposalManifest, StaticSiteReport, WalCompactionReport,
+    WalOp, WalReplayReport, WalStatus, WatchConfig, WatchState, WatchTickReport, WikiVerbosity,
 };
 use crate::model::{
-    BiTemporal, EdgeId, EdgeKind, NodeDraft, NodeId, Opinion, Participant, Timestamp,
+    BiTemporal, BlockEditOp, BlockEditOutcome, CoreMemoryBlock, EdgeId, EdgeKind, NodeDraft,
+    NodeId, OntologySchema, Opinion, Participant, ResolutionTier, Timestamp,
 };
 use crate::retrieval::{
-    CcrCache, CompressConfig, CompressedOutput, ContextPacket, DeepResearchConfig,
+    AutoAskReport, CcrCache, CompressConfig, CompressedOutput, ContextPacket, DeepResearchConfig,
     DeepResearchDossier, Embedder, PackerConfig, QueryRequest, RetrievalEngine, RetrievalResult,
-    RetrievalWeights, run_deep_research,
+    RetrievalWeights, VfsEntry, VfsGrepHit, VfsSearchConfig, VfsSearchResult, auto_ask,
+    run_deep_research, vfs_cat, vfs_grep, vfs_ls, vfs_recursive_search, vfs_tree,
 };
 
 /// High-level facade combining the bi-temporal hypergraph store, sync manifest, CCR cache, and cognitive engine.
@@ -561,6 +563,150 @@ impl AgentWiki {
         top_k: usize,
     ) -> ExternalQaEvalReport {
         evaluate_external_qa(self, cases, top_k)
+    }
+
+    /// Inserts or updates a pinned Core Memory Block (`Letta` RAM tier).
+    pub fn upsert_block(&mut self, block: CoreMemoryBlock) {
+        self.store.upsert_block(block);
+    }
+
+    /// Applies an atomic, `AgentShield`-guarded, optimistic-CAS edit to a Core Memory Block.
+    pub fn edit_block(
+        &mut self,
+        label: &str,
+        op: BlockEditOp,
+        agent_id: Option<&str>,
+        expected_version: Option<u64>,
+        now: Timestamp,
+    ) -> Result<BlockEditOutcome> {
+        self.store
+            .edit_block(label, op, agent_id, expected_version, now)
+    }
+
+    /// Sets the active declarative domain [`OntologySchema`] (`Cognee`-inspired `is_a` taxonomy).
+    pub fn set_ontology(&mut self, ontology: OntologySchema) {
+        self.store.set_ontology(ontology);
+    }
+
+    /// Sweeps all active/candidate nodes whose explicit TTL has elapsed by `now`.
+    pub fn sweep_expired(&mut self, now: Timestamp) -> Vec<NodeId> {
+        self.store.sweep_expired(now)
+    }
+
+    /// Lists entries under a `wiki://` virtual context filesystem URI.
+    pub fn vfs_ls(
+        &self,
+        uri: &str,
+        agent_id: Option<&str>,
+        now: Timestamp,
+    ) -> Result<Vec<VfsEntry>> {
+        vfs_ls(&self.store, uri, agent_id, now)
+    }
+
+    /// Renders an indented `wiki://` virtual filesystem tree up to `max_depth`.
+    pub fn vfs_tree(
+        &self,
+        uri: &str,
+        max_depth: usize,
+        agent_id: Option<&str>,
+        now: Timestamp,
+    ) -> Result<String> {
+        vfs_tree(&self.store, uri, max_depth, agent_id, now)
+    }
+
+    /// Reads a `wiki://` URI at progressive disclosure tier `L0`, `L1`, or `L2`.
+    pub fn vfs_cat(
+        &self,
+        uri: &str,
+        tier: ResolutionTier,
+        agent_id: Option<&str>,
+        now: Timestamp,
+    ) -> Result<String> {
+        vfs_cat(&self.store, uri, tier, agent_id, now)
+    }
+
+    /// Runs case-insensitive substring grep scoped under a `wiki://` URI.
+    #[must_use]
+    pub fn vfs_grep(
+        &self,
+        scope_uri: &str,
+        pattern: &str,
+        agent_id: Option<&str>,
+        now: Timestamp,
+    ) -> Vec<VfsGrepHit> {
+        vfs_grep(&self.store, scope_uri, pattern, agent_id, now)
+    }
+
+    /// Runs priority-queue Directory Recursive Retrieval over `wiki://` with an audited trajectory.
+    #[must_use]
+    pub fn vfs_search(
+        &self,
+        query: &str,
+        scope_uri: &str,
+        cfg: &VfsSearchConfig,
+    ) -> VfsSearchResult {
+        vfs_recursive_search(&self.store, query, scope_uri, cfg)
+    }
+
+    /// Intent-driven Auto-Router (`FEELING_LUCKY`-inspired): automatically selects the optimal
+    /// retrieval strategy (Direct, Temporal, Procedural, `DeepResearch`, Impact, or VFS Recursive).
+    pub fn ask(
+        &mut self,
+        query: &str,
+        agent_id: Option<&str>,
+        project_scope: Option<&str>,
+        token_budget: usize,
+        now: Timestamp,
+    ) -> Result<AutoAskReport> {
+        auto_ask(self, query, agent_id, project_scope, token_budget, now)
+    }
+
+    /// Exports a governed, checksummed `.memcube.json` container atomically to `out_path`.
+    pub fn export_cube(
+        &self,
+        cfg: &MemCubeExportConfig,
+        out_path: impl AsRef<Path>,
+    ) -> Result<MemCubeExportReport> {
+        io::export_memcube(&self.store, cfg, out_path)
+    }
+
+    /// Inspects and checksum-verifies a `.memcube.json` file without mutating state.
+    pub fn inspect_cube(path: impl AsRef<Path>) -> Result<MemCubeMetadata> {
+        io::inspect_memcube(path)
+    }
+
+    /// Verifies checksum, TTL, RBAC ACL & `AgentShield`, then mounts a `.memcube.json` container.
+    pub fn mount_cube(
+        &mut self,
+        path: impl AsRef<Path>,
+        requesting_agent: Option<&str>,
+        now: Timestamp,
+    ) -> Result<MemCubeMountReport> {
+        io::mount_memcube(&mut self.store, path, requesting_agent, now)
+    }
+
+    /// `MemScheduler` next-turn Markov predictive prefetch plan (ACL & TTL enforced).
+    #[must_use]
+    pub fn prefetch_next_turn(
+        &self,
+        recent_nodes: &[NodeId],
+        agent_id: Option<&str>,
+        now: Timestamp,
+        cfg: SchedulerConfig,
+    ) -> PrefetchPlan {
+        predict_next_turn(&self.store, recent_nodes, agent_id, now, cfg)
+    }
+
+    /// Predicts next-turn context and pre-warms a pinned `prefetch/hot_context` Core Memory Block.
+    pub fn prefetch_pin_hot_block(
+        &mut self,
+        recent_nodes: &[NodeId],
+        agent_id: Option<&str>,
+        now: Timestamp,
+        cfg: SchedulerConfig,
+        max_chars: usize,
+    ) -> Result<PrefetchPlan> {
+        prefetch_and_pin_hot_block(&mut self.store, recent_nodes, agent_id, now, cfg, max_chars)
     }
 
     /// Exports a Karpathy-style Markdown wiki + `SKILL.md` tree to `dir`.

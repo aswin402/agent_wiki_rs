@@ -8,6 +8,7 @@ pub mod http;
 pub mod json;
 pub mod markdown;
 pub mod mcp;
+pub mod memcube;
 pub mod mermaid;
 pub mod okf;
 pub mod persistence;
@@ -33,6 +34,10 @@ pub use http::HttpEmbedder;
 pub use json::JsonValue;
 pub use markdown::export_markdown_wiki;
 pub use mcp::{maybe_spill_to_sidechannel, run_mcp_stdio};
+pub use memcube::{
+    MemCubeExportConfig, MemCubeExportReport, MemCubeMetadata, MemCubeMountReport, export_memcube,
+    inspect_memcube, mount_memcube,
+};
 pub use mermaid::{
     render_architecture_mermaid, render_belief_timeline_mermaid, render_c4_architecture_mermaid,
     render_er_mermaid, render_sequence_mermaid, render_subgraph_mermaid, render_workflow_mermaid,

@@ -14,7 +14,7 @@ env:
 
 jobs:
   quality:
-    name: Format, Clippy, Docs, Tests & 20-Track Benchmarks
+    name: Format, Clippy, Docs, Tests & 22-Track Benchmarks
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

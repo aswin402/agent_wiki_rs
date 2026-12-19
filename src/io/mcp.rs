@@ -10,10 +10,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::error::Result;
 use crate::evolve::{
     DreamConfig, DriftConfig, EpisodeFeedback, FileBackRequest, InstinctConfig, LintConfig,
-    SkillEvalCase, SkillOptConfig, active_instincts_for_project, attach_drift_edges,
-    detect_doc_code_drift, enforce_shield_quarantine, evolve_instincts_to_skills,
-    file_back_synthesis, observe_instinct, optimize_skill_text, record_episode_feedback,
-    run_dream_cycle, run_structural_lint, scan_store_security,
+    SchedulerConfig, SkillEvalCase, SkillOptConfig, active_instincts_for_project,
+    attach_drift_edges, detect_doc_code_drift, enforce_shield_quarantine,
+    evolve_instincts_to_skills, file_back_synthesis, observe_instinct, optimize_skill_text,
+    predict_next_turn, prefetch_and_pin_hot_block, record_episode_feedback, run_dream_cycle,
+    run_structural_lint, scan_store_security,
 };
 use crate::graph::{
     DEFAULT_COMPLEXITY_THRESHOLD, EpisodeOutcome, HypergraphStore, analyze_impact,
@@ -23,16 +24,21 @@ use crate::ingest::{SyncManifest, ingest_transcript_text, sync_directory};
 use crate::io::compile_wiki::{WikiVerbosity, compile_wiki_tree};
 use crate::io::dox::resolve_dox_chain;
 use crate::io::json::JsonValue;
+use crate::io::memcube::{MemCubeExportConfig, export_memcube, inspect_memcube, mount_memcube};
 use crate::io::okf::export_okf_bundle;
 use crate::io::persistence::{parse_kind, parse_node_id, parse_trust, save_full_snapshot};
 use crate::io::skill_packager::{SkillPackageConfig, SkillPackageTarget, package_agent_skills};
 use crate::io::wal::{WalOp, append_wal_op, compact_wal_to_snapshot, inspect_wal};
 use crate::io::watch::{WatchConfig, WatchState, watch_once};
 use crate::model::node::estimate_tokens;
-use crate::model::{ClaimKey, NodeDraft, Timestamp};
+use crate::model::{
+    AccessVisibility, BlockEditOp, BlockVisibility, ClaimKey, CoreMemoryBlock,
+    DEFAULT_BLOCK_CHAR_LIMIT, NodeDraft, ResolutionTier, Timestamp,
+};
 use crate::retrieval::{
     CcrCache, CompressConfig, DeepResearchConfig, PackerConfig, QueryRequest, RetrievalEngine,
-    run_deep_research,
+    VfsSearchConfig, auto_ask, run_deep_research, vfs_cat, vfs_grep, vfs_ls, vfs_recursive_search,
+    vfs_tree,
 };
 
 /// `CodeWiki v2.0`-inspired MCP file side-channel spillover: if `content` exceeds `max_inline_tokens`,
@@ -127,7 +133,7 @@ pub fn run_mcp_stdio(
                         "serverInfo",
                         JsonValue::object(vec![
                             ("name", JsonValue::String("agent-wiki-rs".to_string())),
-                            ("version", JsonValue::String("0.0.7".to_string())),
+                            ("version", JsonValue::String("0.0.8".to_string())),
                         ]),
                     ),
                 ]),
@@ -316,7 +322,7 @@ fn handle_tool_call(
             match retain_node(store, draft) {
                 Ok(outcome) => {
                     if let Some(p) = snapshot_path {
-                        let _ = append_wal_op(p, &WalOp::RetainNode(wal_draft));
+                        let _ = append_wal_op(p, &WalOp::RetainNode(Box::new(wal_draft)));
                     }
                     format!(
                         "retained {} (action={:?}, superseded={:?}, conflict={})",
@@ -956,6 +962,395 @@ fn handle_tool_call(
                 Err(err) => format!("wiki_watch_tick error: {err}"),
             }
         }
+        "wiki_block_edit" => {
+            let action = args
+                .and_then(|a| a.field("action"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("list");
+            let label = args
+                .and_then(|a| a.field("label"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("persona");
+            let agent = args
+                .and_then(|a| a.field("agent_id"))
+                .and_then(JsonValue::as_str);
+            let exp_ver = args
+                .and_then(|a| a.field("expected_version"))
+                .and_then(JsonValue::as_u64);
+            match action {
+                "list" => {
+                    let mut out = String::from("# Core Memory Blocks\n");
+                    for b in store.core_blocks().values() {
+                        if b.can_read(agent) {
+                            let _ = writeln!(
+                                out,
+                                "- `{}` (v{}, pinned={}, {:?}, {}/{} chars): {}",
+                                b.label,
+                                b.version,
+                                b.pinned,
+                                b.visibility,
+                                b.chars_used(),
+                                b.limit_chars,
+                                b.description
+                            );
+                        }
+                    }
+                    out
+                }
+                "get" => store
+                    .block(label)
+                    .filter(|b| b.can_read(agent))
+                    .map_or_else(
+                        || format!("block '{label}' not found or access denied"),
+                        |b| {
+                            format!(
+                                "[{} v{} pinned={} {}/{} chars]\n{}",
+                                b.label,
+                                b.version,
+                                b.pinned,
+                                b.chars_used(),
+                                b.limit_chars,
+                                b.value
+                            )
+                        },
+                    ),
+                "create" => {
+                    let desc = args
+                        .and_then(|a| a.field("description"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let val = args
+                        .and_then(|a| a.field("value"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let limit = args
+                        .and_then(|a| a.field("limit_chars"))
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(DEFAULT_BLOCK_CHAR_LIMIT as u64)
+                        as usize;
+                    let vis = BlockVisibility::parse(
+                        args.and_then(|a| a.field("visibility"))
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("public"),
+                    );
+                    let shared = str_list(args.and_then(|a| a.field("shared_agents")));
+                    match CoreMemoryBlock::new(label, desc, val, limit, now) {
+                        Ok(mut blk) => {
+                            if let Some(a) = agent {
+                                blk = blk.with_access(a, vis, shared);
+                            }
+                            let wal_blk = blk.clone();
+                            store.upsert_block(blk);
+                            if let Some(p) = snapshot_path {
+                                let _ = append_wal_op(p, &WalOp::UpsertBlock(wal_blk));
+                            }
+                            format!("created block '{label}' (v1)")
+                        }
+                        Err(err) => format!("wiki_block_edit error: {err}"),
+                    }
+                }
+                "append" | "replace" | "rethink" | "pin" | "unpin" => {
+                    let op = match action {
+                        "append" => BlockEditOp::Append {
+                            text: args
+                                .and_then(|a| a.field("text"))
+                                .and_then(JsonValue::as_str)
+                                .unwrap_or("")
+                                .to_string(),
+                        },
+                        "replace" => BlockEditOp::Replace {
+                            old_str: args
+                                .and_then(|a| a.field("old_str"))
+                                .and_then(JsonValue::as_str)
+                                .unwrap_or("")
+                                .to_string(),
+                            new_str: args
+                                .and_then(|a| a.field("new_str"))
+                                .and_then(JsonValue::as_str)
+                                .unwrap_or("")
+                                .to_string(),
+                        },
+                        "pin" => BlockEditOp::SetPinned { pinned: true },
+                        "unpin" => BlockEditOp::SetPinned { pinned: false },
+                        _ => BlockEditOp::Rethink {
+                            new_value: args
+                                .and_then(|a| a.field("value"))
+                                .and_then(JsonValue::as_str)
+                                .unwrap_or("")
+                                .to_string(),
+                        },
+                    };
+                    match store.edit_block(label, op, agent, exp_ver, now) {
+                        Ok(out) => {
+                            if let Some(p) = snapshot_path
+                                && let Some(blk) = store.block(&out.label)
+                            {
+                                let _ = append_wal_op(p, &WalOp::UpsertBlock(blk.clone()));
+                            }
+                            format!(
+                                "updated block '{}' v{} -> v{} ({}/{} chars)",
+                                out.label,
+                                out.old_version,
+                                out.new_version,
+                                out.chars_used,
+                                out.limit_chars
+                            )
+                        }
+                        Err(err) => format!("wiki_block_edit error: {err}"),
+                    }
+                }
+                other => format!("unknown wiki_block_edit action '{other}'"),
+            }
+        }
+        "wiki_vfs" => {
+            let op = args
+                .and_then(|a| a.field("op"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("ls");
+            let uri = args
+                .and_then(|a| a.field("uri"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("wiki://");
+            let agent = args
+                .and_then(|a| a.field("agent_id"))
+                .and_then(JsonValue::as_str);
+            match op {
+                "ls" => match vfs_ls(store, uri, agent, now) {
+                    Ok(entries) => {
+                        let mut out = format!("# VFS `{uri}` ({} entries)\n", entries.len());
+                        for e in entries {
+                            let _ = writeln!(
+                                out,
+                                "- [{}] `{}` ({} children) — {}",
+                                e.kind.as_str(),
+                                e.uri,
+                                e.child_count,
+                                e.abstract_l0
+                            );
+                        }
+                        out
+                    }
+                    Err(err) => format!("wiki_vfs error: {err}"),
+                },
+                "tree" => {
+                    let depth = args
+                        .and_then(|a| a.field("max_depth"))
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(3) as usize;
+                    vfs_tree(store, uri, depth, agent, now)
+                        .unwrap_or_else(|e| format!("wiki_vfs error: {e}"))
+                }
+                "cat" => {
+                    let tier = match args
+                        .and_then(|a| a.field("tier"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("l1")
+                        .to_ascii_lowercase()
+                        .as_str()
+                    {
+                        "l0" => ResolutionTier::L0,
+                        "l2" => ResolutionTier::L2,
+                        _ => ResolutionTier::L1,
+                    };
+                    vfs_cat(store, uri, tier, agent, now)
+                        .unwrap_or_else(|e| format!("wiki_vfs error: {e}"))
+                }
+                "grep" => {
+                    let pat = args
+                        .and_then(|a| a.field("pattern"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let hits = vfs_grep(store, uri, pat, agent, now);
+                    let mut out = format!("# VFS Grep `{pat}` in `{uri}` ({} hits)\n", hits.len());
+                    for h in hits.iter().take(20) {
+                        let _ = writeln!(out, "- `{}`: {}", h.uri, h.snippet);
+                    }
+                    out
+                }
+                "find" => {
+                    let q = args
+                        .and_then(|a| a.field("query"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let beam = args
+                        .and_then(|a| a.field("beam_width"))
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(3) as usize;
+                    let top_k = args
+                        .and_then(|a| a.field("top_k"))
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(6) as usize;
+                    let res = vfs_recursive_search(
+                        store,
+                        q,
+                        uri,
+                        &VfsSearchConfig {
+                            top_k,
+                            beam_width: beam,
+                            agent_id: agent.map(ToString::to_string),
+                            now,
+                            ..VfsSearchConfig::default()
+                        },
+                    );
+                    let mut out = res.trajectory.to_markdown();
+                    out.push_str("\n## Hits\n");
+                    for h in &res.hits {
+                        let _ = writeln!(out, "- `{}` ({:.3}) — {}", h.uri, h.score, h.digest);
+                    }
+                    out
+                }
+                other => format!("unknown wiki_vfs op '{other}' (use ls|tree|cat|grep|find)"),
+            }
+        }
+        "wiki_ask" => {
+            let query = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let budget = args
+                .and_then(|a| a.field("token_budget"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(900) as usize;
+            let agent = args
+                .and_then(|a| a.field("agent_id"))
+                .and_then(JsonValue::as_str);
+            let project = args
+                .and_then(|a| a.field("project_scope"))
+                .and_then(JsonValue::as_str);
+            let mut tmp_wiki = crate::AgentWiki {
+                store: std::mem::take(store),
+                engine: std::mem::take(engine),
+                sync_manifest: std::mem::take(manifest),
+                ccr: std::mem::take(ccr),
+            };
+            let res = auto_ask(&mut tmp_wiki, query, agent, project, budget, now);
+            *store = tmp_wiki.store;
+            *engine = tmp_wiki.engine;
+            *manifest = tmp_wiki.sync_manifest;
+            *ccr = tmp_wiki.ccr;
+            match res {
+                Ok(rep) => rep.rendered,
+                Err(err) => format!("wiki_ask error: {err}"),
+            }
+        }
+        "wiki_cube" => {
+            let action = args
+                .and_then(|a| a.field("action"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("inspect");
+            let path = args
+                .and_then(|a| a.field("path"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("cube.memcube.json");
+            let agent = args
+                .and_then(|a| a.field("agent_id"))
+                .and_then(JsonValue::as_str);
+            match action {
+                "export" => {
+                    let cube_id = args
+                        .and_then(|a| a.field("cube_id"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("exported_cube");
+                    let vis = AccessVisibility::parse(
+                        args.and_then(|a| a.field("visibility"))
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("public"),
+                    );
+                    let cfg = MemCubeExportConfig {
+                        cube_id: cube_id.to_string(),
+                        owner: agent.unwrap_or("system").to_string(),
+                        visibility: vis,
+                        allowed_agents: str_list(args.and_then(|a| a.field("allowed_agents")))
+                            .into_iter()
+                            .collect(),
+                        filter_tag: args
+                            .and_then(|a| a.field("tag"))
+                            .and_then(JsonValue::as_str)
+                            .map(ToString::to_string),
+                        exporting_agent: agent.map(ToString::to_string),
+                        now,
+                        ..MemCubeExportConfig::default()
+                    };
+                    match export_memcube(store, &cfg, path) {
+                        Ok(rep) => format!(
+                            "Exported MemCube '{}' to `{}` (nodes={}, edges={}, blocks={}, checksum={})",
+                            rep.metadata.cube_id,
+                            rep.path.display(),
+                            rep.metadata.node_count,
+                            rep.metadata.edge_count,
+                            rep.metadata.block_count,
+                            rep.metadata.checksum
+                        ),
+                        Err(err) => format!("wiki_cube export error: {err}"),
+                    }
+                }
+                "mount" => match mount_memcube(store, path, agent, now) {
+                    Ok(rep) => {
+                        if let Some(p) = snapshot_path {
+                            let _ = compact_wal_to_snapshot(store, manifest, p);
+                        }
+                        format!(
+                            "Mounted MemCube '{}': nodes={}, edges={}, blocks={}, ontology_types={}, security_blocked={}",
+                            rep.cube_id,
+                            rep.nodes_mounted,
+                            rep.edges_mounted,
+                            rep.blocks_mounted,
+                            rep.ontology_types_merged,
+                            rep.security_blocked
+                        )
+                    }
+                    Err(err) => format!("wiki_cube mount error: {err}"),
+                },
+                "sweep_ttl" => {
+                    let expired = store.sweep_expired(now);
+                    if !expired.is_empty()
+                        && let Some(p) = snapshot_path
+                    {
+                        let _ = compact_wal_to_snapshot(store, manifest, p);
+                    }
+                    format!("Swept {} expired TTL nodes", expired.len())
+                }
+                _ => match inspect_memcube(path) {
+                    Ok(meta) => format!(
+                        "MemCube '{}' [valid checksum={}] owner={} vis={:?} nodes={} edges={} blocks={}",
+                        meta.cube_id,
+                        meta.checksum,
+                        meta.owner,
+                        meta.visibility,
+                        meta.node_count,
+                        meta.edge_count,
+                        meta.block_count
+                    ),
+                    Err(err) => format!("wiki_cube inspect error: {err}"),
+                },
+            }
+        }
+        "wiki_prefetch" => {
+            let recent = id_list(args.and_then(|a| a.field("recent_nodes")));
+            let agent = args
+                .and_then(|a| a.field("agent_id"))
+                .and_then(JsonValue::as_str);
+            let pin = args
+                .and_then(|a| a.field("pin_hot_block"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let top_k = args
+                .and_then(|a| a.field("top_k"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(5) as usize;
+            let cfg = SchedulerConfig {
+                top_k,
+                ..SchedulerConfig::default()
+            };
+            if pin {
+                match prefetch_and_pin_hot_block(store, &recent, agent, now, cfg, 1_200) {
+                    Ok(plan) => plan.to_markdown(),
+                    Err(err) => format!("wiki_prefetch error: {err}"),
+                }
+            } else {
+                predict_next_turn(store, &recent, agent, now, cfg).to_markdown()
+            }
+        }
         _ => format!("unknown tool: {tool}"),
     };
 
@@ -1069,6 +1464,26 @@ fn tool_manifest() -> JsonValue {
         tool_def(
             "wiki_watch_tick",
             "Run a deterministic real-time workspace watch tick to detect added/edited/removed files, sync incrementally, and run AgentShield, Drift, and DOX checks.",
+        ),
+        tool_def(
+            "wiki_block_edit",
+            "Create, read, list, append, replace, rethink, or pin/unpin bounded Core Memory & Shared Multi-Agent CAS Blocks (AgentShield-guarded, KV-prefix pinned).",
+        ),
+        tool_def(
+            "wiki_vfs",
+            "Navigate the wiki:// virtual context filesystem (ls, tree, cat L0/L1/L2, grep) or run priority-queue Directory Recursive Retrieval (find) with an auditable RetrievalTrajectory.",
+        ),
+        tool_def(
+            "wiki_ask",
+            "Intent-driven Auto-Router (FEELING_LUCKY): automatically classifies the query and executes DirectLookup, TemporalHistory, ProceduralSkill, DeepResearch, BlastRadiusImpact, or VfsRecursive.",
+        ),
+        tool_def(
+            "wiki_cube",
+            "Export, inspect, or mount checksum-verified, ACL/TTL-governed portable .memcube.json containers (or sweep expired TTL nodes).",
+        ),
+        tool_def(
+            "wiki_prefetch",
+            "Run MemScheduler first-order Markov predictive next-turn working-memory prefetch with optional hot Core Memory Block pinning.",
         ),
     ];
     JsonValue::object(vec![("tools", JsonValue::Array(tools))])

@@ -18,7 +18,9 @@ use crate::evolve::drift::{DriftConfig, DriftFinding, detect_doc_code_drift};
 use crate::evolve::shield::{SecurityFinding, scan_store_security};
 use crate::graph::{ConflictAlert, HypergraphStore, active_conflicts, analyze_topology};
 use crate::io::dox::{DoxViolation, lint_store_dox_contracts};
-use crate::model::{EdgeKind, NodeId, NodeKind, NodeStatus, ParticipantRole, Timestamp};
+use crate::model::{
+    EdgeKind, NodeId, NodeKind, NodeStatus, OntologyViolation, ParticipantRole, Timestamp,
+};
 
 /// Configuration thresholds for [`run_structural_lint`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -98,12 +100,14 @@ pub struct LintReport {
     pub drift_findings: Vec<DriftFinding>,
     /// Check 10: Hierarchical `DOX` (`AGENTS.md`) contract integrity & constraint-weakening violations.
     pub dox_violations: Vec<DoxViolation>,
+    /// Check 11: Domain ontology relation schema violations (`Cognee`-inspired type subsumption).
+    pub ontology_violations: Vec<OntologyViolation>,
     /// Total active nodes audited.
     pub active_nodes_audited: usize,
 }
 
 impl LintReport {
-    /// Total number of structural issues found across all 10 checks.
+    /// Total number of structural issues found across all 11 checks.
     #[must_use]
     pub fn total_issues(&self) -> usize {
         self.orphans.len()
@@ -117,6 +121,7 @@ impl LintReport {
             + self.security_findings.len()
             + self.drift_findings.len()
             + self.dox_violations.len()
+            + self.ontology_violations.len()
     }
 
     /// Composite structural health score in `[0.0, 1.0]` (`1.0` = spotless).
@@ -133,7 +138,8 @@ impl LintReport {
             + 0.5 * self.complex_modules.len() as f64
             + 2.0 * self.security_findings.len() as f64
             + 0.4 * self.drift_findings.len() as f64
-            + 1.25 * self.dox_violations.len() as f64;
+            + 1.25 * self.dox_violations.len() as f64
+            + 1.0 * self.ontology_violations.len() as f64;
         (1.0 - (weighted_penalty / (denom + weighted_penalty))).clamp(0.0, 1.0)
     }
 
@@ -144,7 +150,7 @@ impl LintReport {
             "# AgentWiki Structural Lint Report\n\n\
              - **Active Nodes Audited:** {}\n\
              - **Health Score:** {:.1}%\n\
-             - **Total Findings:** {} (orphans={}, broken_links={}, gaps={}, stale={}, conflicts={}, disputed={}, dep_cycles={}, complex_modules={}, security={}, drift={}, dox={})\n",
+             - **Total Findings:** {} (orphans={}, broken_links={}, gaps={}, stale={}, conflicts={}, disputed={}, dep_cycles={}, complex_modules={}, security={}, drift={}, dox={}, ontology={})\n",
             self.active_nodes_audited,
             self.health_score() * 100.0,
             self.total_issues(),
@@ -159,6 +165,7 @@ impl LintReport {
             self.security_findings.len(),
             self.drift_findings.len(),
             self.dox_violations.len(),
+            self.ontology_violations.len(),
         );
 
         if !self.stale_nodes.is_empty() {
@@ -252,6 +259,22 @@ impl LintReport {
                     "- **[{}]** `{}` — {}",
                     v.kind.as_str(),
                     v.location,
+                    v.detail
+                );
+            }
+        }
+        if !self.ontology_violations.is_empty() {
+            out.push_str("\n## Ontology Schema Violations\n");
+            for v in &self.ontology_violations {
+                let _ = writeln!(
+                    out,
+                    "- `{}` (`{}`:{}) --[{}]--> `{}`:{}: {}",
+                    v.edge_id,
+                    v.subject_node,
+                    v.subject_type,
+                    v.predicate,
+                    v.object_node,
+                    v.object_type,
                     v.detail
                 );
             }
@@ -445,11 +468,12 @@ pub fn run_structural_lint(store: &HypergraphStore, now: Timestamp, cfg: LintCon
         .map(|n| n.id)
         .collect();
 
-    // Check 6, 7, 8, 9 & 10: Tarjan SCC Cycles, Complexity, AgentShield, Doc-vs-Code Drift & DOX Contracts.
+    // Check 6..11: Tarjan SCC Cycles, Complexity, AgentShield, Doc-vs-Code Drift, DOX & Ontology.
     let topo = analyze_topology(store, cfg.max_module_complexity);
     let shield = scan_store_security(store);
     let drift = detect_doc_code_drift(store, DriftConfig::default());
     let dox_violations = lint_store_dox_contracts(store);
+    let ontology_violations = lint_store_ontology(store);
 
     LintReport {
         orphans,
@@ -463,6 +487,77 @@ pub fn run_structural_lint(store: &HypergraphStore, now: Timestamp, cfg: LintCon
         security_findings: shield.findings,
         drift_findings: drift.findings,
         dox_violations,
+        ontology_violations,
         active_nodes_audited: active_nodes.len(),
     }
+}
+
+/// Validates active hyperedges against the store's declarative [`crate::model::OntologySchema`] (Lint Check #11).
+#[must_use]
+pub fn lint_store_ontology(store: &HypergraphStore) -> Vec<OntologyViolation> {
+    let ont = store.ontology();
+    if ont.allowed_relations.is_empty() {
+        return Vec::new();
+    }
+    let mut violations = Vec::new();
+    for edge in store.edges() {
+        let Some(sub_p) = edge
+            .participants
+            .iter()
+            .find(|p| matches!(p.role, ParticipantRole::Subject | ParticipantRole::Source))
+        else {
+            continue;
+        };
+        let Some(obj_p) = edge
+            .participants
+            .iter()
+            .find(|p| matches!(p.role, ParticipantRole::Object | ParticipantRole::Output))
+        else {
+            continue;
+        };
+        let (Some(sub_node), Some(obj_node)) = (store.node(sub_p.node), store.node(obj_p.node))
+        else {
+            continue;
+        };
+        if sub_node.status != NodeStatus::Active || obj_node.status != NodeStatus::Active {
+            continue;
+        }
+        let sub_ty = resolve_node_ontology_type(store, sub_node);
+        let obj_ty = resolve_node_ontology_type(store, obj_node);
+        if let (Some(st), Some(ot)) = (sub_ty, obj_ty)
+            && !ont.validate_relation(&st, &edge.label, &ot)
+        {
+            violations.push(OntologyViolation {
+                edge_id: edge.id,
+                subject_node: sub_node.id,
+                object_node: obj_node.id,
+                predicate: edge.label.clone(),
+                subject_type: st.clone(),
+                object_type: ot.clone(),
+                detail: format!(
+                    "relation '{}' does not permit ({st} -> {ot}) under ontology '{}'",
+                    edge.label, ont.name
+                ),
+            });
+        }
+    }
+    violations
+}
+
+fn resolve_node_ontology_type(
+    store: &HypergraphStore,
+    node: &crate::model::Node,
+) -> Option<String> {
+    let ont = store.ontology();
+    if let Some(ref ot) = node.okf_type
+        && let Some(canon) = ont.canonicalize(ot)
+    {
+        return Some(canon);
+    }
+    for tag in &node.tags {
+        if let Some(canon) = ont.canonicalize(tag) {
+            return Some(canon);
+        }
+    }
+    ont.canonicalize(&node.title)
 }

@@ -10,7 +10,7 @@
 //! line left by an abrupt process crash is safely skipped without losing previously
 //! committed operations.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -27,7 +27,8 @@ use crate::io::persistence::{
     parse_status, parse_trust, save_full_snapshot,
 };
 use crate::model::{
-    BiTemporal, ClaimKey, EdgeKind, NodeDraft, NodeId, Opinion, Participant, Timestamp,
+    AccessPolicy, AccessVisibility, BiTemporal, BlockVisibility, ClaimKey, CoreMemoryBlock,
+    EdgeKind, NodeDraft, NodeId, Opinion, Participant, Timestamp,
 };
 
 const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
@@ -37,7 +38,7 @@ const FNV_PRIME: u64 = 0x0100_0000_01b3;
 #[derive(Debug, Clone)]
 pub enum WalOp {
     /// Retains a node through formal AGM belief revision & Subjective Logic fusion.
-    RetainNode(NodeDraft),
+    RetainNode(Box<NodeDraft>),
     /// Adds a typed n-ary bi-temporal hyperedge.
     AddHyperedge {
         /// Typed hyperedge kind.
@@ -88,6 +89,8 @@ pub enum WalOp {
         /// Missing target title or path.
         target: String,
     },
+    /// Upserts a Core Memory Block state snapshot (append/replace/rethink result).
+    UpsertBlock(CoreMemoryBlock),
 }
 
 /// Read-only inspection summary of snapshot + WAL files on disk.
@@ -295,7 +298,7 @@ pub fn compact_wal_to_snapshot(
 fn apply_wal_op(store: &mut HypergraphStore, op: WalOp) -> Result<()> {
     match op {
         WalOp::RetainNode(draft) => {
-            let _ = retain_node(store, draft)?;
+            let _ = retain_node(store, *draft)?;
         }
         WalOp::AddHyperedge {
             kind,
@@ -350,6 +353,9 @@ fn apply_wal_op(store: &mut HypergraphStore, op: WalOp) -> Result<()> {
         }
         WalOp::RecordUnresolvedLink { source, target } => {
             store.record_unresolved_link(source, target);
+        }
+        WalOp::UpsertBlock(block) => {
+            store.upsert_block(block);
         }
     }
     Ok(())
@@ -454,6 +460,34 @@ fn encode_wal_record(op: &WalOp) -> String {
                 ("target", JsonValue::String(target.clone())),
             ]),
         ),
+        WalOp::UpsertBlock(b) => (
+            "upsert_block",
+            JsonValue::object(vec![
+                ("label", JsonValue::String(b.label.clone())),
+                ("description", JsonValue::String(b.description.clone())),
+                ("value", JsonValue::String(b.value.clone())),
+                ("limit_chars", JsonValue::Number(b.limit_chars as f64)),
+                ("pinned", JsonValue::Bool(b.pinned)),
+                ("read_only", JsonValue::Bool(b.read_only)),
+                ("owner", JsonValue::String(b.owner.clone())),
+                (
+                    "visibility",
+                    JsonValue::String(b.visibility.as_str().to_string()),
+                ),
+                (
+                    "shared_agents",
+                    JsonValue::Array(
+                        b.shared_agents
+                            .iter()
+                            .cloned()
+                            .map(JsonValue::String)
+                            .collect(),
+                    ),
+                ),
+                ("version", JsonValue::Number(b.version as f64)),
+                ("updated_at", JsonValue::Number(b.updated_at.raw() as f64)),
+            ]),
+        ),
     };
 
     let payload_str = payload.to_json_string();
@@ -493,7 +527,7 @@ fn decode_wal_record(line: &str) -> Result<WalOp> {
     }
 
     match op_name {
-        "retain_node" => Ok(WalOp::RetainNode(decode_node_draft(payload)?)),
+        "retain_node" => Ok(WalOp::RetainNode(Box::new(decode_node_draft(payload)?))),
         "add_hyperedge" => {
             let kind = parse_edge_kind(
                 payload
@@ -636,6 +670,59 @@ fn decode_wal_record(line: &str) -> Result<WalOp> {
                 .unwrap_or("")
                 .to_string(),
         }),
+        "upsert_block" => Ok(WalOp::UpsertBlock(CoreMemoryBlock {
+            label: payload
+                .field("label")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("default")
+                .to_string(),
+            description: payload
+                .field("description")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string(),
+            value: payload
+                .field("value")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string(),
+            limit_chars: payload
+                .field("limit_chars")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(2_000) as usize,
+            pinned: payload
+                .field("pinned")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(true),
+            read_only: payload
+                .field("read_only")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false),
+            owner: payload
+                .field("owner")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("system")
+                .to_string(),
+            visibility: BlockVisibility::parse(
+                payload
+                    .field("visibility")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("public"),
+            ),
+            shared_agents: extract_str_array(payload.field("shared_agents"))
+                .into_iter()
+                .collect(),
+            version: payload
+                .field("version")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(1),
+            updated_at: Timestamp(
+                payload
+                    .field("updated_at")
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(0),
+            ),
+        })),
         other => Err(WikiError::Parse(format!("unknown WAL op '{other}'"))),
     }
 }
@@ -706,6 +793,32 @@ fn encode_node_draft(d: &NodeDraft) -> JsonValue {
             .map(|(k, v)| (k.clone(), JsonValue::String(v.clone())))
             .collect();
         fields.push(("extra_frontmatter", JsonValue::Object(map)));
+    }
+    if d.access.visibility != AccessVisibility::Public || !d.access.owner.is_empty() {
+        fields.push((
+            "access",
+            JsonValue::object(vec![
+                ("owner", JsonValue::String(d.access.owner.clone())),
+                (
+                    "visibility",
+                    JsonValue::String(d.access.visibility.as_str().to_string()),
+                ),
+                (
+                    "allowed_agents",
+                    JsonValue::Array(
+                        d.access
+                            .allowed_agents
+                            .iter()
+                            .cloned()
+                            .map(JsonValue::String)
+                            .collect(),
+                    ),
+                ),
+            ]),
+        ));
+    }
+    if let Some(exp) = d.expires_at {
+        fields.push(("expires_at", JsonValue::Number(exp.raw() as f64)));
     }
     JsonValue::object(fields)
 }
@@ -808,6 +921,29 @@ fn decode_node_draft(item: &JsonValue) -> Result<NodeDraft> {
             }
         }
         draft = draft.with_extra_frontmatter(map);
+    }
+    if let Some(acc) = item.field("access") {
+        let owner = acc
+            .field("owner")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("")
+            .to_string();
+        let visibility = AccessVisibility::parse(
+            acc.field("visibility")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("public"),
+        );
+        let allowed_agents: BTreeSet<String> = extract_str_array(acc.field("allowed_agents"))
+            .into_iter()
+            .collect();
+        draft = draft.with_access(AccessPolicy {
+            owner,
+            visibility,
+            allowed_agents,
+        });
+    }
+    if let Some(exp) = item.field("expires_at").and_then(JsonValue::as_u64) {
+        draft = draft.with_ttl(Timestamp(exp));
     }
     Ok(draft)
 }
@@ -984,7 +1120,7 @@ mod tests {
         let new_id = retain_node(&mut store, new_draft.clone())
             .expect("retain skill")
             .node_id;
-        append_wal_op(&snap, &WalOp::RetainNode(new_draft)).expect("append node");
+        append_wal_op(&snap, &WalOp::RetainNode(Box::new(new_draft))).expect("append node");
         append_wal_op(
             &snap,
             &WalOp::AddHyperedge {

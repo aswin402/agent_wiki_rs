@@ -13,7 +13,8 @@ use std::collections::{BTreeMap, BinaryHeap};
 use std::fmt::Write as _;
 
 use crate::graph::{ConflictAlert, HypergraphStore};
-use crate::model::{NodeId, NodeKind, ResolutionTier};
+use crate::model::node::estimate_tokens;
+use crate::model::{NodeId, NodeKind, ResolutionTier, render_pinned_blocks};
 use crate::retrieval::cognitive::{RetrievalResult, ScoredNode};
 use crate::retrieval::lexical::LexicalIndex;
 use crate::retrieval::tokenizer::sparse_cosine;
@@ -192,18 +193,69 @@ pub fn pack_context(
     retrieval: &RetrievalResult,
     cfg: PackerConfig,
 ) -> ContextPacket {
+    pack_context_for_agent(store, lexical, retrieval, cfg, None)
+}
+
+/// Packs retrieved candidates plus any pinned [`crate::model::CoreMemoryBlock`]s readable by `agent_id`
+/// into a multi-resolution [`ContextPacket`] strictly respecting `cfg.token_budget`.
+#[must_use]
+pub fn pack_context_for_agent(
+    store: &HypergraphStore,
+    lexical: &LexicalIndex,
+    retrieval: &RetrievalResult,
+    cfg: PackerConfig,
+    agent_id: Option<&str>,
+) -> ContextPacket {
+    let raw_pinned = render_pinned_blocks(store.core_blocks(), agent_id);
+    let (pinned_section, pinned_tokens) = if raw_pinned.is_empty() {
+        (String::new(), 0_usize)
+    } else {
+        let t = estimate_tokens(&raw_pinned);
+        if t <= cfg.token_budget {
+            (raw_pinned, t)
+        } else {
+            (String::new(), 0_usize)
+        }
+    };
+    let entry_budget = cfg.token_budget.saturating_sub(pinned_tokens);
+
     if retrieval.ranked.is_empty() || cfg.token_budget == 0 {
+        let (rendered, stable_prefix_hash, stable_prefix_tokens) = if pinned_section.is_empty() {
+            (String::new(), 0, 0)
+        } else if cfg.cache_aligned {
+            render_cache_aligned_packet(
+                &[],
+                &retrieval.conflict_alerts,
+                &pinned_section,
+                pinned_tokens,
+                pinned_tokens,
+                cfg.token_budget,
+            )
+        } else {
+            let text = render_packet(
+                &[],
+                &retrieval.conflict_alerts,
+                &pinned_section,
+                pinned_tokens,
+                cfg.token_budget,
+            );
+            let h = fnv1a_64(text.as_bytes());
+            (text, h, pinned_tokens)
+        };
         return ContextPacket {
             entries: Vec::new(),
-            total_tokens: 0,
+            total_tokens: pinned_tokens,
             token_budget: cfg.token_budget,
             objective_value: 0.0,
             conflict_alerts: retrieval.conflict_alerts.clone(),
-            stable_prefix_hash: 0,
-            stable_prefix_tokens: 0,
-            rendered: String::new(),
+            stable_prefix_hash,
+            stable_prefix_tokens,
+            rendered,
         };
     }
+
+    let mut effective_cfg = cfg;
+    effective_cfg.token_budget = entry_budget;
 
     let pool: Vec<&ScoredNode> = retrieval.ranked.iter().take(28).collect();
     let m = pool.len();
@@ -275,17 +327,17 @@ pub fn pack_context(
         }
     }
 
-    let (greedy_states, greedy_obj) = run_celf_knapsack(&candidates, &sim, cfg);
+    let (greedy_states, greedy_obj) = run_celf_knapsack(&candidates, &sim, effective_cfg);
 
     // Khuller/Leskovec single-item guarantee comparison.
     let mut best_single_states = vec![TierState::None; m];
     let mut best_single_obj = 0.0_f64;
     for i in 0..m {
         for tier in [TierState::L2, TierState::L1, TierState::L0] {
-            if candidates[i].cost(tier) <= cfg.token_budget {
+            if candidates[i].cost(tier) <= effective_cfg.token_budget {
                 let mut st = vec![TierState::None; m];
                 st[i] = tier;
-                let obj = evaluate_objective(&candidates, &sim, &st, cfg);
+                let obj = evaluate_objective(&candidates, &sim, &st, effective_cfg);
                 if obj > best_single_obj {
                     best_single_obj = obj;
                     best_single_states = st;
@@ -304,22 +356,22 @@ pub fn pack_context(
     // Spare-budget L0 navigation pointers — strictly redundancy-guarded so duplicate clusters
     // never leak back in!
     let mut used_tokens: usize = (0..m).map(|i| candidates[i].cost(chosen_states[i])).sum();
-    if cfg.include_l0_pointers {
+    if effective_cfg.include_l0_pointers {
         for i in 0..m {
             if chosen_states[i] == TierState::None
-                && used_tokens + candidates[i].cost_l0 <= cfg.token_budget
+                && used_tokens + candidates[i].cost_l0 <= effective_cfg.token_budget
             {
                 let max_sim_to_packed = (0..m)
                     .filter(|&k| chosen_states[k] != TierState::None)
                     .map(|k| sim[i][k])
                     .fold(0.0_f64, f64::max);
-                if max_sim_to_packed < cfg.redundancy_guard {
+                if max_sim_to_packed < effective_cfg.redundancy_guard {
                     chosen_states[i] = TierState::L0;
                     used_tokens += candidates[i].cost_l0;
                 }
             }
         }
-        final_obj = evaluate_objective(&candidates, &sim, &chosen_states, cfg);
+        final_obj = evaluate_objective(&candidates, &sim, &chosen_states, effective_cfg);
     }
 
     let mut entries = Vec::new();
@@ -350,11 +402,13 @@ pub fn pack_context(
             .then_with(|| a.node_id.cmp(&b.node_id))
     });
 
-    let total_tokens: usize = entries.iter().map(|e| e.tokens).sum();
+    let total_tokens: usize = entries.iter().map(|e| e.tokens).sum::<usize>() + pinned_tokens;
     let (rendered, stable_prefix_hash, stable_prefix_tokens) = if cfg.cache_aligned {
         render_cache_aligned_packet(
             &entries,
             &retrieval.conflict_alerts,
+            &pinned_section,
+            pinned_tokens,
             total_tokens,
             cfg.token_budget,
         )
@@ -362,11 +416,12 @@ pub fn pack_context(
         let text = render_packet(
             &entries,
             &retrieval.conflict_alerts,
+            &pinned_section,
             total_tokens,
             cfg.token_budget,
         );
         let h = fnv1a_64(text.as_bytes());
-        (text, h, 0)
+        (text, h, pinned_tokens)
     };
 
     ContextPacket {
@@ -569,10 +624,15 @@ fn evaluate_objective(
 fn render_packet(
     entries: &[PackedEntry],
     conflicts: &[ConflictAlert],
+    pinned_section: &str,
     total_tokens: usize,
     budget: usize,
 ) -> String {
     let mut out = format!("# AgentWiki Context Packet ({total_tokens}/{budget} tokens)\n");
+    if !pinned_section.is_empty() {
+        out.push('\n');
+        out.push_str(pinned_section);
+    }
     if !conflicts.is_empty() {
         out.push_str("\n## Epistemic Conflict Alerts\n");
         for alert in conflicts {
@@ -612,6 +672,8 @@ fn render_packet(
 fn render_cache_aligned_packet(
     entries: &[PackedEntry],
     conflicts: &[ConflictAlert],
+    pinned_section: &str,
+    pinned_tokens: usize,
     total_tokens: usize,
     budget: usize,
 ) -> (String, u64, usize) {
@@ -638,7 +700,11 @@ fn render_cache_aligned_packet(
     });
 
     let mut prefix = String::from("# AgentWiki Stable Context Prefix\n");
-    let mut stable_tokens = 0_usize;
+    let mut stable_tokens = pinned_tokens;
+    if !pinned_section.is_empty() {
+        prefix.push('\n');
+        prefix.push_str(pinned_section);
+    }
     let mut last_kind: Option<NodeKind> = None;
     for entry in &stable {
         if last_kind != Some(entry.kind) {

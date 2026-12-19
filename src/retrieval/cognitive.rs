@@ -13,7 +13,7 @@ use crate::retrieval::hypergraph_ppr::{
     HypergraphCache, HypergraphPprConfig, run_hypergraph_diffusion_cached,
 };
 use crate::retrieval::lexical::{Embedder, LexicalIndex, NoopEmbedder};
-use crate::retrieval::packer::{ContextPacket, PackerConfig, pack_context};
+use crate::retrieval::packer::{ContextPacket, PackerConfig, pack_context_for_agent};
 use crate::retrieval::semantic::LocalSemanticIndex;
 
 /// Tunable fusion weights (also evolved by the `MemEvolve` bilevel meta-optimizer).
@@ -66,6 +66,8 @@ pub struct QueryRequest {
     pub include_candidates: bool,
     /// Optional active project scope (`Some("proj")` isolates retrieval to global + `"proj"` only).
     pub project_scope: Option<String>,
+    /// Optional requesting agent ID for `MemCube` RBAC visibility (`Private`/`Shared` ACL gating).
+    pub agent_id: Option<String>,
     /// Maximum ranked results returned by `search`.
     pub top_k: usize,
 }
@@ -82,6 +84,7 @@ impl QueryRequest {
             routing_mode: RoutingMode::Exploit,
             include_candidates: false,
             project_scope: None,
+            agent_id: None,
             top_k: 12,
         }
     }
@@ -134,6 +137,14 @@ impl QueryRequest {
         } else {
             Some(p)
         };
+        self
+    }
+
+    /// Sets the requesting agent identity for `MemCube` ACL enforcement and pinned block visibility.
+    #[must_use]
+    pub fn with_agent_id(mut self, agent_id: impl Into<String>) -> Self {
+        let a = agent_id.into().trim().to_ascii_lowercase();
+        self.agent_id = if a.is_empty() { None } else { Some(a) };
         self
     }
 
@@ -225,12 +236,27 @@ impl RetrievalEngine {
         embedder: &dyn Embedder,
     ) -> RetrievalResult {
         self.lexical.sync(store);
-        let q_emb = embedder.embed(&req.query);
+        // Zero-LLM domain ontology expansion (`Cognee`-inspired `is_a` transitive closure):
+        // when no ontology is loaded, this is a zero-cost no-op.
+        let ont_expansions = if store.ontology().is_empty() {
+            Vec::new()
+        } else {
+            store.ontology().expand_query_terms(&req.query)
+        };
+        let effective_query = if ont_expansions.is_empty() {
+            req.query.clone()
+        } else {
+            format!("{} {}", req.query, ont_expansions.join(" "))
+        };
+        let q_emb = embedder.embed(&effective_query);
 
         // Stage 1: Zero-allocation O(touched) inverted lexical/subword/dense seeding.
-        let mut seed_signals =
-            self.lexical
-                .score_query_fast(store, &req.query, &req.context_tags, q_emb.as_deref());
+        let mut seed_signals = self.lexical.score_query_fast(
+            store,
+            &effective_query,
+            &req.context_tags,
+            q_emb.as_deref(),
+        );
 
         // Stage 1B: Adaptive ColBERT-MaxSim Local PPMI Semantic Channel
         // (zero-dependency pure synonym & paraphrase recall; skipped on >2k corpora when lexical already hits!).
@@ -322,6 +348,14 @@ impl RetrievalEngine {
                 TemporalQuery::AllHistory => true,
             };
             if !status_ok || !node.temporal.matches(req.temporal) {
+                continue;
+            }
+            // `MemLifecycle` TTL expiration gate: expired ephemeral nodes stay invisible at current time.
+            if matches!(req.temporal, TemporalQuery::Current(_)) && node.is_expired_at(ref_time) {
+                continue;
+            }
+            // `MemCube` multi-agent RBAC visibility gate: zero cross-agent private memory leakage!
+            if !node.access.can_read(req.agent_id.as_deref()) {
                 continue;
             }
             // Project-scope isolation gate (`affaan-m/ecc` v2.1: zero cross-project contamination!).
@@ -524,7 +558,13 @@ impl RetrievalEngine {
         let mut pool_req = req.clone();
         pool_req.top_k = req.top_k.max(32);
         let result = self.search(store, &pool_req);
-        pack_context(store, &self.lexical, &result, packer_cfg)
+        pack_context_for_agent(
+            store,
+            &self.lexical,
+            &result,
+            packer_cfg,
+            req.agent_id.as_deref(),
+        )
     }
 }
 

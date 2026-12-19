@@ -459,6 +459,24 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert_eq!(t20.locomo_qa_acc, 1.0);
     assert_eq!(t20.longmemeval_qa_acc, 1.0);
     assert_eq!(t20.swebench_localization_acc, 1.0);
+
+    let t21 = &summary.track21_blocks_vfs;
+    assert_eq!(t21.block_guard_acc, 1.0);
+    assert_eq!(t21.pinned_kv_hit_rate, 1.0);
+    assert_eq!(t21.vfs_top1_acc, 1.0);
+    assert!(t21.vfs_dirs_pruned >= 2);
+    assert!(t21.vfs_hypergraph_bridge_hit);
+    assert!(t21.vfs_trajectory_audited);
+
+    let t22 = &summary.track22_ont_cube_sched;
+    assert_eq!(t22.ontology_recall_before, 0.0);
+    assert_eq!(t22.ontology_recall_after, 1.0);
+    assert!(t22.ontology_lint_violation_caught);
+    assert_eq!(t22.auto_router_acc, 1.0);
+    assert_eq!(t22.acl_leakage_rate, 0.0);
+    assert!(t22.ttl_expiry_exact);
+    assert!(t22.memcube_roundtrip_exact);
+    assert_eq!(t22.prefetch_hit_at_3, 1.0);
 }
 
 #[test]
@@ -570,6 +588,12 @@ fn full_snapshot_preserves_sync_manifest_log_and_compiles_wiki_and_web_routes() 
     let web_wal = handle_http_request(&mut reloaded, "GET", "/api/wal", Timestamp(155));
     assert_eq!(web_wal.status, 200);
     assert!(web_wal.body.contains("pending_records"));
+    let web_blocks = handle_http_request(&mut reloaded, "GET", "/api/blocks", Timestamp(155));
+    assert_eq!(web_blocks.status, 200);
+    let web_ont = handle_http_request(&mut reloaded, "GET", "/api/ontology", Timestamp(155));
+    assert_eq!(web_ont.status, 200);
+    let web_vfs = handle_http_request(&mut reloaded, "GET", "/api/vfs?uri=wiki://", Timestamp(155));
+    assert_eq!(web_vfs.status, 200);
 
     let _ = fs::remove_dir_all(&dir);
 }

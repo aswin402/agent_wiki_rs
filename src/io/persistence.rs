@@ -11,7 +11,8 @@ use crate::graph::{EpisodeOutcome, EpisodeRecord, HypergraphStore};
 use crate::ingest::SyncManifest;
 use crate::io::json::JsonValue;
 use crate::model::{
-    BiTemporal, ClaimKey, EdgeKind, EpisodeId, NodeDraft, NodeId, NodeKind, NodeStatus, Opinion,
+    AccessPolicy, AccessVisibility, BiTemporal, BlockVisibility, ClaimKey, CoreMemoryBlock,
+    EdgeKind, EpisodeId, NodeDraft, NodeId, NodeKind, NodeStatus, OntologySchema, Opinion,
     Participant, ParticipantRole, SourceTrust, Timestamp,
 };
 
@@ -142,6 +143,32 @@ pub fn save_full_snapshot(
                     .map(|(k, v)| (k.clone(), JsonValue::String(v.clone())))
                     .collect();
                 fields.push(("extra_frontmatter", JsonValue::Object(extra_map)));
+            }
+            if n.access.visibility != AccessVisibility::Public || !n.access.owner.is_empty() {
+                fields.push((
+                    "access",
+                    JsonValue::object(vec![
+                        ("owner", JsonValue::String(n.access.owner.clone())),
+                        (
+                            "visibility",
+                            JsonValue::String(n.access.visibility.as_str().to_string()),
+                        ),
+                        (
+                            "allowed_agents",
+                            JsonValue::Array(
+                                n.access
+                                    .allowed_agents
+                                    .iter()
+                                    .cloned()
+                                    .map(JsonValue::String)
+                                    .collect(),
+                            ),
+                        ),
+                    ]),
+                ));
+            }
+            if let Some(exp) = n.expires_at {
+                fields.push(("expires_at", JsonValue::Number(exp.raw() as f64)));
             }
             if let Some(ref c) = n.claim_key {
                 fields.push((
@@ -360,8 +387,40 @@ pub fn save_full_snapshot(
         })
         .collect();
 
-    let root = JsonValue::object(vec![
-        ("schema_version", JsonValue::Number(5.0)),
+    let blocks_arr: Vec<JsonValue> = store
+        .core_blocks()
+        .values()
+        .map(|b| {
+            JsonValue::object(vec![
+                ("label", JsonValue::String(b.label.clone())),
+                ("description", JsonValue::String(b.description.clone())),
+                ("value", JsonValue::String(b.value.clone())),
+                ("limit_chars", JsonValue::Number(b.limit_chars as f64)),
+                ("pinned", JsonValue::Bool(b.pinned)),
+                ("read_only", JsonValue::Bool(b.read_only)),
+                ("owner", JsonValue::String(b.owner.clone())),
+                (
+                    "visibility",
+                    JsonValue::String(b.visibility.as_str().to_string()),
+                ),
+                (
+                    "shared_agents",
+                    JsonValue::Array(
+                        b.shared_agents
+                            .iter()
+                            .cloned()
+                            .map(JsonValue::String)
+                            .collect(),
+                    ),
+                ),
+                ("version", JsonValue::Number(b.version as f64)),
+                ("updated_at", JsonValue::Number(b.updated_at.raw() as f64)),
+            ])
+        })
+        .collect();
+
+    let mut root_fields = vec![
+        ("schema_version", JsonValue::Number(6.0)),
         ("nodes", JsonValue::Array(nodes)),
         ("edges", JsonValue::Array(edges)),
         ("episodes", JsonValue::Array(episodes)),
@@ -369,8 +428,13 @@ pub fn save_full_snapshot(
         ("unresolved_links", JsonValue::Array(unresolved)),
         ("instincts", JsonValue::Array(instincts_arr)),
         ("rejected_edits", JsonValue::Array(rejected_arr)),
+        ("core_blocks", JsonValue::Array(blocks_arr)),
         ("sync_manifest", manifest_obj),
-    ]);
+    ];
+    if !store.ontology().is_empty() {
+        root_fields.push(("ontology", store.ontology().to_json()));
+    }
+    let root = JsonValue::object(root_fields);
 
     let target = path.as_ref();
     if let Some(parent) = target.parent()
@@ -506,6 +570,30 @@ pub fn load_full_snapshot(path: impl AsRef<Path>) -> Result<(HypergraphStore, Sy
                             node.extra_frontmatter.insert(k.clone(), s.to_string());
                         }
                     }
+                }
+                if let Some(acc) = item.field("access") {
+                    let owner = acc
+                        .field("owner")
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let visibility = AccessVisibility::parse(
+                        acc.field("visibility")
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("public"),
+                    );
+                    let allowed_agents: BTreeSet<String> =
+                        extract_str_array(acc.field("allowed_agents"))
+                            .into_iter()
+                            .collect();
+                    node.access = AccessPolicy {
+                        owner,
+                        visibility,
+                        allowed_agents,
+                    };
+                }
+                if let Some(exp) = item.field("expires_at").and_then(JsonValue::as_u64) {
+                    node.expires_at = Some(Timestamp(exp));
                 }
                 if let (Some(b), Some(d), Some(u)) = (
                     item.field("belief").and_then(JsonValue::as_f64),
@@ -804,6 +892,68 @@ pub fn load_full_snapshot(path: impl AsRef<Path>) -> Result<(HypergraphStore, Sy
                 ),
             });
         }
+    }
+
+    if let Some(arr) = root.field("core_blocks").and_then(JsonValue::as_array) {
+        for item in arr {
+            let Some(label) = item.field("label").and_then(JsonValue::as_str) else {
+                continue;
+            };
+            let shared_agents: BTreeSet<String> = extract_str_array(item.field("shared_agents"))
+                .into_iter()
+                .collect();
+            store.upsert_block(CoreMemoryBlock {
+                label: label.to_string(),
+                description: item
+                    .field("description")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                value: item
+                    .field("value")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                limit_chars: item
+                    .field("limit_chars")
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(2_000) as usize,
+                pinned: item
+                    .field("pinned")
+                    .and_then(JsonValue::as_bool)
+                    .unwrap_or(true),
+                read_only: item
+                    .field("read_only")
+                    .and_then(JsonValue::as_bool)
+                    .unwrap_or(false),
+                owner: item
+                    .field("owner")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("system")
+                    .to_string(),
+                visibility: BlockVisibility::parse(
+                    item.field("visibility")
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("public"),
+                ),
+                shared_agents,
+                version: item
+                    .field("version")
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(1),
+                updated_at: Timestamp(
+                    item.field("updated_at")
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(0),
+                ),
+            });
+        }
+    }
+
+    if let Some(ont_val) = root.field("ontology")
+        && let Ok(ont) = OntologySchema::from_json(ont_val)
+    {
+        store.set_ontology(ont);
     }
 
     if let Some(JsonValue::Object(map)) = root.field("sync_manifest") {
