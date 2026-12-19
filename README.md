@@ -27,7 +27,7 @@
     <br />
     <a href="docs/BENCHMARK_LOG.md">View Benchmarks</a>
     &middot;
-    <a href="CHANGELOG.md">Changelog (v0.0.5)</a>
+    <a href="CHANGELOG.md">Changelog (v0.0.6)</a>
     &middot;
     <a href="https://github.com/aswin402/agent_wiki_rs/issues/new">Report Bug</a>
     &middot;
@@ -125,7 +125,10 @@ flowchart TD
 | **Self-Improvement** | **MDL Workflow Induction + Dream + Held-Out Pareto Gate** | Compiles repeated multi-step traces into workflows via Minimum Description Length and blocks any regressive candidate (`0` regressions) |
 | **DeepResearch & Code** | **3-Pass Hypergraph Expansion + 8-Language Call/Boundary/SQL Parser** | Indexes `.rs/.ts/.py/.go/.java/.cs/.cpp/.sql` symbols, `CodeCalls`/`CodeExtends`, CLI/HTTP/MCP/ENV boundaries, surfaces zero-overlap prerequisites & pitfalls, and compounds answers via `--file-back` |
 | **Topology & Impact** | **Tarjan SCC + Kahn Layering + Reverse-Dependency Blast Radius** | Auto-detects zero-in-degree entry points, circular dependency cycles, C4 layers, bottom-up subsystem trees, and exact downstream code + doc + `SKILL.md` blast radius |
-| **Structural Health, Drift & Shield** | **9-Check `lint` + Three-Stream Drift + `AgentShield`** | Catches orphans, broken links, gaps, conflicts, AGM stale syntheses, SCC cycles, complexity hotspots, doc-vs-code drift (`missing_in_docs`/`missing_in_code`/`signature_mismatch`), prompt injection & leaked secrets |
+| **Context Compression & KV Cache** | **`SmartCrusher` + Reversible `CCR` + `CacheAligner`** | Compresses raw JSON/logs/code by 69–94% preserving 100% of errors behind content-addressed `ccr_<hex>` lossless lookup, and partitions stable context prefixes before `<!-- CACHE_BREAKPOINT -->` for 100% KV-cache hits |
+| **Hierarchical Work Contracts** | **`DOX` `AGENTS.md` Tree + Constraint-Weakening Guard + Lint #10** | Compiles root/child `AGENTS.md` trees with `Child DOX Index`, resolves root-to-target inheritance before editing, and blocks child rules weakening parent hard invariants or stale post-edit DOX passes |
+| **Open Knowledge Interop** | **Google Cloud `OKF` v0.3 Bundle Export / Import / Validator** | Binds external cloud/data `resource:` URIs (`bigquery://`, `postgres://`, `dashboard://`), preserves custom YAML frontmatter losslessly (v5 snapshots), and emits self-contained Git-native OKF v0.3 bundles |
+| **Structural Health, Drift & Shield** | **10-Check `lint` + Three-Stream Drift + `AgentShield`** | Catches orphans, broken links, gaps, conflicts, AGM stale syntheses, SCC cycles, complexity hotspots, doc-vs-code drift, DOX violations, prompt injection & leaked secrets |
 | **SkillOpt Text-Space Evolution** | **Bounded Patch Algebra + Tabu Buffer + Exact `McNemar`/Bootstrap CI** | Iteratively patches `Skill` Markdown rules under a decaying `lr` budget with contrastive episode mining, persistent rejected-edit tabu memory, and non-destructive `stage -> adopt / rollback` |
 | **Universal Skill Packaging** | **C3.1–C3.3 Patterns + Test How-To + Master Router Skill + `llms.txt`** | Extracts design patterns, runnable test tutorials (`Demonstrates`), `OpenAPI`/`.ipynb`/`llms.txt`, and compiles drop-in Claude/Codex/OpenCode/Cursor/`llms.txt` skill packages |
 | **Continuous Learning & Hooks** | **Project-Scoped Instincts + Lifecycle Hooks + `PreCompact`** | Isolates project habits (`0%` leak), auto-promotes universal habits at ≥2 projects, clusters mature instincts into skills, and preserves state across context compaction |
@@ -146,9 +149,9 @@ flowchart TD
 <!-- BENCHMARKS -->
 ## Benchmarks
 
-Measured deterministically across **16 adversarial evaluation tracks** (`cargo run --release --bin agent-wiki-bench`) against standard harness baselines (`FlatBM25`, `HybridRRF`, `BinaryGraphPPR`). See the full `v1 → v10` iteration log in [docs/BENCHMARK_LOG.md](docs/BENCHMARK_LOG.md).
+Measured deterministically across **18 adversarial evaluation tracks** (`cargo run --release --bin agent-wiki-bench`) against standard harness baselines (`FlatBM25`, `HybridRRF`, `BinaryGraphPPR`). See the full `v1 → v11` iteration log in [docs/BENCHMARK_LOG.md](docs/BENCHMARK_LOG.md).
 
-| Track & Metric | FlatBM25 (FTS5-like) | HybridRRF (QMD-like) | BinaryGraphPPR (GraphRAG-like) | **`agent_wiki_rs` v0.0.5** |
+| Track & Metric | FlatBM25 (FTS5-like) | HybridRRF (QMD-like) | BinaryGraphPPR (GraphRAG-like) | **`agent_wiki_rs` v0.0.6** |
 |---|---:|---:|---:|---:|
 | **T1 — Multi-Hop Recall@5 / MRR / NDCG@10** | 44.4% / 0.173 / 0.275 | 47.2% / 0.179 / 0.272 | 80.6% / 0.319 / 0.516 | **100.0% / 0.944 / 0.961** |
 | **T1 — 3-Hop Hit@5 / Hub-Clean%** | 50.0% / 77.8% | 60.0% / 77.8% | 40.0% / 44.4% | **100.0% / 100.0%** |
@@ -160,19 +163,21 @@ Measured deterministically across **16 adversarial evaluation tracks** (`cargo r
 | **T4 — Cumulative Regret (↓) / Adapt Lag (↓)** | 84.40 / 20.0ep | 84.40 / 20.0ep | 84.40 / 20.0ep | **5.62 / 0.7ep** |
 | **T4B — Context Split (PG / SQLite) + Pitfall** | — | — | — | **100% / 100% / Blocked** |
 | **T5 — Held-Out Lift / Harmful Candidate Gate** | — | — | — | **0.930 → 1.000 / Rejected 1/1** |
-| **T6 — Search p50 (500 / 2k / 5k / 10k nodes)** | — | — | — | **561µs / 833µs / 1.43ms / 1.90ms** |
-| **T6 — Dream Consolidation (5k / 10k nodes)** | — | — | — | **26.6 ms / 52.6 ms** |
+| **T6 — Search p50 (500 / 2k / 5k / 10k nodes)** | — | — | — | **602µs / 875µs / 1.86ms / 2.25ms** |
+| **T6 — Dream Consolidation (5k / 10k nodes)** | — | — | — | **36.0 ms / 56.2 ms** |
 | **T7 — Auto-Transcript Temporal / Synonym@3** | 33.3% / 0.0% | 33.3% / 12.5% | — | **100.0% / 100.0%** |
 | **T7 — Cross-Session Hop / Abstention Safety** | 50.0% / 68.8% | 50.0% / 77.1% | — | **100.0% / 100.0%** |
-| **T8 — Repo Incremental Sync QA / Skip** | — | — | — | **100.0% / 5/5 (0.38ms)** |
+| **T8 — Repo Incremental Sync QA / Skip** | — | — | — | **100.0% / 5/5 (0.37ms)** |
 | **T9 — Code `file:line` / 5-Check Lint / File-Back** | — | — | — | **100% / 5/5 / MRR +1.000** |
 | **T10 — 3-Pass DeepResearch / Pitfalls / Mermaid** | 66.7% / 0.0% (1-shot) | — | — | **100% / 100% / 100%** |
 | **T11 — Tarjan SCC F1 / Entry-Leaf / Impact R&P** | — | — | — | **1.000 / 100% / 100% & 100%** |
-| **T12 — C4 Rubric / Multimodal Mermaid / Static Site** | — | — | — | **100% / 100% / 0.30 ms** |
+| **T12 — C4 Rubric / Multimodal Mermaid / Static Site** | — | — | — | **100% / 100% / 0.27 ms** |
 | **T13 — Scope Leak / Global Promo / Shield F1 / PreCompact** | — | — | — | **0.0% / 100% / 1.000 / 100%** |
 | **T14 — CI/Docker Ops QA / Inc Wiki Skip / Side-Ch / Eval** | — | — | — | **100% / 100% / -91.7% tok / 100%** |
 | **T15 — SkillOpt Pass Lift / Tabu Skips / Stat False Promo / Rollback** | — | — | — | **0→100% (+0.75) / 2 / 0.0% / Exact** |
 | **T16 — 3-Stream Drift F1 / Patterns / Router Acc / Packaged** | — | — | — | **1.000 / 5 / 100.0% / 28 files** |
+| **T17 — SmartCrusher JSON / Log / Code / Anomalies / KV-Cache Hit** | 0% / 0% / 0% / — / 0% | — | — | **92.7% / 94.2% / 69.9% / 100% / 100%** |
+| **T18 — DOX Chain / DOX Guards / OKF v0.3 Valid & Round-Trip** | — | — | — | **100% / 100% / Exact & 100%** |
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -206,7 +211,7 @@ Measured deterministically across **16 adversarial evaluation tracks** (`cargo r
    ```sh
    cargo test
    ```
-4. Reproduce the full 16-track benchmark suite
+4. Reproduce the full 18-track benchmark suite
    ```sh
    cargo run --release --bin agent-wiki-bench
    ```
@@ -224,41 +229,50 @@ Measured deterministically across **16 adversarial evaluation tracks** (`cargo r
 # 1. Incrementally ingest Markdown + 8-language code + tests + SQL + OpenAPI + .ipynb + llms.txt + CI/Docker
 ./target/release/agent-wiki sync .
 
-# 2. Run 9-check structural/drift/security lint, Three-Stream Drift detector & AgentShield
+# 2. Run 10-check structural/drift/DOX/security lint, Three-Stream Drift & AgentShield
 ./target/release/agent-wiki lint
 ./target/release/agent-wiki drift --attach-edges
 ./target/release/agent-wiki shield --quarantine
 
-# 3. Optimize a Skill in text-space (bounded lr edits + tabu buffer + non-destructive staging)
+# 3. Compress verbose raw JSON/logs/code via Headroom SmartCrusher + reversible CCR & KV-CacheAligner
+./target/release/agent-wiki compress build.log --max-tokens 300
+./target/release/agent-wiki ccr-get ccr_7406f79d4743efea --filter "ERROR"
+./target/release/agent-wiki pack "hypergraph diffusion" 800 --cache-aligned
+
+# 4. Compile, resolve & verify hierarchical DOX AGENTS.md work contracts
+./target/release/agent-wiki dox compile . --project my_app
+./target/release/agent-wiki dox resolve src/retrieval/packer.rs
+./target/release/agent-wiki dox verify --git
+
+# 5. Export, validate & import Google Cloud Open Knowledge Format (OKF v0.3) bundles
+./target/release/agent-wiki okf-export ./okf_bundle --name my_app
+./target/release/agent-wiki okf-validate ./okf_bundle
+./target/release/agent-wiki okf-import ./okf_bundle
+
+# 6. Optimize a Skill in text-space (bounded lr edits + tabu buffer + non-destructive staging)
 ./target/release/agent-wiki skill-opt n5 --epochs 3 --lr 3 --stage
 ./target/release/agent-wiki adopt run_1700000000
 ./target/release/agent-wiki rollback run_1700000000
 
-# 4. Run Exact McNemar + Bootstrap 95% CI paired A/B gate or offline SkillOpt-Sleep cycle
+# 7. Run Exact McNemar + Bootstrap 95% CI paired A/B gate, SkillOpt-Sleep, or multi-harness Skill Packager
 ./target/release/agent-wiki ab-eval paired_eval.json --require-sig
 ./target/release/agent-wiki sleep --harvest .agent_wiki --project my_app
-
-# 5. Compile drop-in multi-harness Agent Skill packages (Claude/Codex/OpenCode/Cursor/llms.txt + Router Skill)
 ./target/release/agent-wiki package-skills ./agent_skills_pack --project my_app --target all
 
-# 6. Record project-scoped instincts & generate harness lifecycle hooks
+# 8. Instincts, hooks, impact, DeepResearch, C4 wiki, HTTP viewer (/api/dox, /api/okf, /api/drift) & CI eval
 ./target/release/agent-wiki instinct observe my_app rust "editing Cargo.toml" "run cargo clippy --all-targets"
 ./target/release/agent-wiki install-hooks claude my_app
-
-# 7. Compute reverse-dependency blast radius, run 3-pass DeepResearch, compile C4 wiki or launch HTTP viewer
 ./target/release/agent-wiki impact --git .
 ./target/release/agent-wiki research "how does submodular context packing eliminate duplicates" --file-back 650
 ./target/release/agent-wiki compile-wiki ./wiki_compiled comprehensive --static-site
 ./target/release/agent-wiki export-wiki ./wiki_export
-./target/release/agent-wiki serve 7878   # exposes /api/drift, /api/patterns, /api/shield, /api/lint, /api/search
-
-# 8. CI-gate your knowledge base & skills with a declarative wiki_eval.json suite
+./target/release/agent-wiki serve 7878
 ./target/release/agent-wiki eval wiki_eval.json
 ```
 
 ### MCP Server Integration
 
-`agent-wiki mcp` runs a built-in JSON-RPC 2.0 **Model Context Protocol (MCP)** stdio server exposing **19 tools** (`wiki_pack`, `wiki_search`, `wiki_retain`, `wiki_feedback`, `wiki_reflect`, `wiki_inspect`, `wiki_sync`, `wiki_ingest_transcript`, `wiki_lint`, `wiki_file_back`, `wiki_research`, `wiki_compile_wiki`, `wiki_topology`, `wiki_impact`, `wiki_shield`, `wiki_instinct`, `wiki_drift`, `wiki_skill_opt`, `wiki_package_skills`) with automatic file side-channel spillover for oversized outputs.
+`agent-wiki mcp` runs a built-in JSON-RPC 2.0 **Model Context Protocol (MCP)** stdio server exposing **23 tools** (`wiki_pack`, `wiki_search`, `wiki_retain`, `wiki_feedback`, `wiki_reflect`, `wiki_inspect`, `wiki_sync`, `wiki_ingest_transcript`, `wiki_lint`, `wiki_file_back`, `wiki_research`, `wiki_compile_wiki`, `wiki_topology`, `wiki_impact`, `wiki_shield`, `wiki_instinct`, `wiki_drift`, `wiki_skill_opt`, `wiki_package_skills`, `wiki_compress`, `wiki_retrieve_cached`, `wiki_dox_resolve`, `wiki_okf_export`) with automatic file side-channel spillover and reversible CCR cache.
 
 Drop it into **Claude Code**, **Codex CLI**, **OpenCode**, **Hermes Agent**, or **Oh My Pi**:
 
@@ -323,14 +337,17 @@ _For architectural specifications and mathematical derivations, see [docs/RESEAR
 - [x] Bayesian Expected-Utility skill routing with Page-Hinkley drift detection & pitfall guards
 - [x] CELF Multi-Resolution (`L0`/`L1`/`L2`) Submodular Knapsack context packer
 - [x] Closed-loop episode feedback, MDL workflow induction, offline Dream consolidation & Pareto gate
-- [x] Incremental Markdown/`SKILL.md`/`AGENTS.md` + 8-language code (`CodeCalls`/`CodeExtends`), runnable test examples (`Demonstrates`), `OpenAPI`/`.ipynb`/`llms.txt`, boundaries, SQL DDL, CI/Docker artifacts & 19-tool MCP server with file side-channel spillover
-- [x] 9-check structural `lint` (incl. AGM cascading staleness, Tarjan SCC cycles, complexity, `AgentShield` security & Three-Stream Doc-vs-Code `drift`), compounding `file-back`, and `log.md`
+- [x] Incremental Markdown/`SKILL.md`/`AGENTS.md`/`OKF` v0.3 + 8-language code (`CodeCalls`/`CodeExtends`), runnable test examples (`Demonstrates`), `OpenAPI`/`.ipynb`/`llms.txt`, boundaries, SQL DDL, CI/Docker artifacts & 23-tool MCP server with side-channel spillover & reversible CCR
+- [x] `Headroom` `SmartCrusher` JSON/log/code compression (69–94% savings, 100% anomaly retention), reversible `CCR` hash store & `CacheAligner` KV-prefix stability (`<!-- CACHE_BREAKPOINT -->`)
+- [x] `DOX` hierarchical `AGENTS.md` contract compiler, root-to-target resolver, child constraint-weakening guard & post-edit DOX-pass verifier (Lint Check #10)
+- [x] Google Cloud **Open Knowledge Format (`OKF` v0.3)** bidirectional export, conformance validator, external `resource:` URIs & forward-compatible custom YAML frontmatter
+- [x] 10-check structural `lint` (incl. AGM cascading staleness, Tarjan SCC cycles, complexity, `AgentShield`, Three-Stream `drift` & `DOX`), compounding `file-back`, and `log.md`
 - [x] `SkillOpt` bounded text-space skill optimizer (`Add`/`Replace`/`Delete` + `lr` budget + persistent Rejected-Edit Tabu Buffer), Exact `McNemar` + Bootstrap 95% CI paired A/B gate, and non-destructive `stage` / `adopt` / `rollback` + session harvester
 - [x] Universal multi-harness skill compiler (`Claude`/`Codex`/`OpenCode`/`Cursor`/`llms.txt`) with auto-split Master Router Skill and C3.1 static design-pattern detection
 - [x] Project-scoped atomic instincts, confidence decay, >=2-project global promotion, lifecycle hooks (`SessionStart`, `observe`, `PreCompact`, `SessionEnd`), and declarative CI `eval` harness
 - [x] 3-pass iterative `DeepResearch`, Tarjan/Kahn topology, reverse-dependency blast-radius `impact`, deterministic Mermaid (`C4`/`sequenceDiagram`/`erDiagram`), incremental C4 `compile-wiki` (`8_DRIFT_REPORT.md`, `9_HOW_TO_GUIDES.md`, `llms.txt`), static HTML site export & local HTTP viewer (`serve`)
-- [x] Lossless v4 persistence of `SyncManifest`, instincts, rejected-edit tabu buffer, episodes, operation log, and unresolved links
-- [x] 16-track comparative benchmark suite scaling to 10,000+ nodes
+- [x] Lossless v5 persistence of `SyncManifest`, instincts, rejected-edit tabu buffer, OKF resource URIs & custom frontmatter, episodes, operation log, and unresolved links
+- [x] 18-track comparative benchmark suite scaling to 10,000+ nodes
 - [ ] Optional TLS (`https://`) feature flag for remote OpenAI/Anthropic embedding & extraction APIs
 - [ ] Live filesystem watcher daemon (`agent-wiki watch`) for real-time IDE/harness sync
 - [ ] End-to-end live-LLM harness evaluation harness on public LoCoMo & LongMemEval JSONL datasets
@@ -383,14 +400,14 @@ Project Link: [https://github.com/aswin402/agent_wiki_rs](https://github.com/asw
 Design ideas and algorithmic inspirations synthesized from across the AI agent & IR research community:
 
 * **Agent Harnesses**: [Everything Claude Code (`affaan-m/ecc`)](https://github.com/affaan-m/everything-claude-code), [Hermes Agent (Nous Research)](https://github.com/NousResearch), [OpenCode](https://opencode.ai), [Mercury Agent](https://github.com), [Oh My Pi](https://github.com), [Prime Agent (Prime Intellect)](https://primeintellect.ai), [OpenAI Codex CLI](https://github.com/openai/codex), [Anthropic Claude Code](https://claude.com)
-* **Knowledge, Skill Evolution & Memory Systems**: [Microsoft Research *SkillOpt*](https://github.com/microsoft/SkillOpt) *(arXiv:2605.23904)*, [*Skill_Seekers*](https://github.com/yusufkaraaslan/Skill_Seekers), Andrej Karpathy's *LLM Wiki*, *DeepWiki-Open* (AsyncFuncAI), *deepwiki-rs / Litho* (sopaco), *CodeWiki & CodeWikiBench* (FSoft-AI4Code), *Hindsight* (Vectorize), *HippoRAG 2* (ICML 2025), *HyperGraphRAG*, *Graphiti / Zep*, *A-MEM* (NeurIPS 2025), *ACE* (ICLR 2025), *Agent Workflow Memory (AWM)*, *SkillWeaver*, *GEPA* (ICLR 2026), *MemEvolve*, *SimpleMem*, *QMD*, and *Graphify*
+* **Knowledge, Compression, Contracts & Standards**: [Headroom (`headroomlabs-ai/headroom`)](https://github.com/headroomlabs-ai/headroom), [DOX (`agent0ai/dox`)](https://github.com/agent0ai/dox), [Google Cloud Open Knowledge Format (`OKF`)](https://github.com/GoogleCloudPlatform/open-knowledge-format), [Microsoft Research *SkillOpt*](https://github.com/microsoft/SkillOpt) *(arXiv:2605.23904)*, [*Skill_Seekers*](https://github.com/yusufkaraaslan/Skill_Seekers), Andrej Karpathy's *LLM Wiki*, *DeepWiki-Open* (AsyncFuncAI), *deepwiki-rs / Litho* (sopaco), *CodeWiki & CodeWikiBench* (FSoft-AI4Code), *Hindsight* (Vectorize), *HippoRAG 2* (ICML 2025), *HyperGraphRAG*, *Graphiti / Zep*, *A-MEM* (NeurIPS 2025), *ACE* (ICLR 2025), *Agent Workflow Memory (AWM)*, *SkillWeaver*, *GEPA* (ICLR 2026), *MemEvolve*, *SimpleMem*, *QMD*, and *Graphify*
 * **Mathematical Foundations**: Jøsang's *Subjective Logic*, Alchourrón–Gärdenfors–Makinson (*AGM Belief Revision*), Chung's *Heat Kernel PageRank*, Anderson's *ACT-R*, Leskovec's *CELF Submodular Optimization*, Khattab & Zaharia's *ColBERT MaxSim*, and Rissanen's *Minimum Description Length (MDL)*
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- MARKDOWN LINKS & IMAGES -->
-[release-shield]: https://img.shields.io/badge/version-v0.0.5-F97316?style=for-the-badge
-[release-url]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.5
+[release-shield]: https://img.shields.io/badge/version-v0.0.6-F97316?style=for-the-badge
+[release-url]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.6
 [repo-url]: https://github.com/aswin402/agent_wiki_rs
 [zero-deps-shield]: https://img.shields.io/badge/dependencies-0_crates-10B981?style=for-the-badge
 [contributors-shield]: https://img.shields.io/github/contributors/aswin402/agent_wiki_rs.svg?style=for-the-badge

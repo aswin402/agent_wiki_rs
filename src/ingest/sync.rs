@@ -438,13 +438,20 @@ pub fn sync_directory(
 
 fn sync_markdown_file(state: &mut SyncState<'_>, rel_path: &str, raw: &str, hash: u64) {
     let parsed = parse_markdown_doc(&PathBuf::from(rel_path), raw);
-    let draft = NodeDraft::new(parsed.kind, parsed.title.clone(), parsed.body, state.now)
+    let mut draft = NodeDraft::new(parsed.kind, parsed.title.clone(), parsed.body, state.now)
         .with_digest(parsed.digest)
         .with_tags(parsed.tags)
         .with_triggers(parsed.triggers)
         .with_trust(parsed.trust, 0.92)
         .with_workflow_steps(parsed.steps)
-        .with_source_loc(rel_path);
+        .with_source_loc(rel_path)
+        .with_extra_frontmatter(parsed.extra_frontmatter);
+    if let Some(uri) = parsed.resource_uri {
+        draft = draft.with_resource_uri(uri);
+    }
+    if let Some(ot) = parsed.okf_type {
+        draft = draft.with_okf_type(ot);
+    }
 
     let node_id = upsert_synced_node(
         state.store,

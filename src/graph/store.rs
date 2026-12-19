@@ -356,6 +356,9 @@ impl HypergraphStore {
             source_loc: draft.source_loc,
             complexity: draft.complexity,
             project_scope: draft.project_scope,
+            resource_uri: draft.resource_uri,
+            okf_type: draft.okf_type,
+            extra_frontmatter: draft.extra_frontmatter,
             version: 1,
         };
         self.nodes.insert(id, node);

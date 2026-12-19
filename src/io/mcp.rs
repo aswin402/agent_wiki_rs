@@ -21,13 +21,16 @@ use crate::graph::{
 };
 use crate::ingest::{SyncManifest, ingest_transcript_text, sync_directory};
 use crate::io::compile_wiki::{WikiVerbosity, compile_wiki_tree};
+use crate::io::dox::resolve_dox_chain;
 use crate::io::json::JsonValue;
+use crate::io::okf::export_okf_bundle;
 use crate::io::persistence::{parse_kind, parse_node_id, parse_trust, save_full_snapshot};
 use crate::io::skill_packager::{SkillPackageConfig, SkillPackageTarget, package_agent_skills};
 use crate::model::node::estimate_tokens;
 use crate::model::{ClaimKey, NodeDraft, Timestamp};
 use crate::retrieval::{
-    DeepResearchConfig, PackerConfig, QueryRequest, RetrievalEngine, run_deep_research,
+    CcrCache, CompressConfig, DeepResearchConfig, PackerConfig, QueryRequest, RetrievalEngine,
+    run_deep_research,
 };
 
 /// `CodeWiki v2.0`-inspired MCP file side-channel spillover: if `content` exceeds `max_inline_tokens`,
@@ -80,6 +83,7 @@ pub fn run_mcp_stdio(
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();
+    let mut ccr = CcrCache::new();
 
     for line_res in stdin.lock().lines() {
         let line = line_res?;
@@ -121,7 +125,7 @@ pub fn run_mcp_stdio(
                         "serverInfo",
                         JsonValue::object(vec![
                             ("name", JsonValue::String("agent-wiki-rs".to_string())),
-                            ("version", JsonValue::String("0.0.5".to_string())),
+                            ("version", JsonValue::String("0.0.6".to_string())),
                         ]),
                     ),
                 ]),
@@ -134,7 +138,8 @@ pub fn run_mcp_stdio(
                     .and_then(JsonValue::as_str)
                     .unwrap_or("");
                 let args = params.and_then(|p| p.field("arguments"));
-                let resp = handle_tool_call(store, engine, manifest, snapshot_path, tool, args);
+                let resp =
+                    handle_tool_call(store, engine, manifest, &mut ccr, snapshot_path, tool, args);
                 rpc_result(id, resp)
             }
             _ => rpc_error(id, -32601, "method not found"),
@@ -151,6 +156,7 @@ fn handle_tool_call(
     store: &mut HypergraphStore,
     engine: &mut RetrievalEngine,
     manifest: &mut SyncManifest,
+    ccr: &mut CcrCache,
     snapshot_path: Option<&Path>,
     tool: &str,
     args: Option<&JsonValue>,
@@ -166,9 +172,18 @@ fn handle_tool_call(
                 .and_then(|a| a.field("token_budget"))
                 .and_then(JsonValue::as_u64)
                 .unwrap_or(1200) as usize;
+            let cache_aligned = args
+                .and_then(|a| a.field("cache_aligned"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
             let tags = str_list(args.and_then(|a| a.field("tags")));
             let req = QueryRequest::current(query, now).with_tags(tags);
-            let packet = engine.pack(store, &req, PackerConfig::with_budget(budget));
+            let pcfg = if cache_aligned {
+                PackerConfig::with_budget_cache_aligned(budget)
+            } else {
+                PackerConfig::with_budget(budget)
+            };
+            let packet = engine.pack(store, &req, pcfg);
             packet.rendered
         }
         "wiki_search" => {
@@ -767,6 +782,98 @@ fn handle_tool_call(
                 Err(err) => format!("wiki_package_skills error: {err}"),
             }
         }
+        "wiki_compress" => {
+            let content = args
+                .and_then(|a| a.field("content"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let max_tokens = args
+                .and_then(|a| a.field("max_tokens"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(350) as usize;
+            let query_focus = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .map(ToString::to_string);
+            let cfg = CompressConfig {
+                target_max_tokens: max_tokens,
+                query_focus,
+                ..CompressConfig::default()
+            };
+            let out = ccr.compress(content, &cfg);
+            let ccr_dir = snapshot_path
+                .and_then(Path::parent)
+                .map_or_else(|| PathBuf::from(".agent_wiki/ccr"), |p| p.join("ccr"));
+            let _ = ccr.mirror_to_dir(&out.cache_key, &ccr_dir);
+            format!(
+                "[CCR key={} type={} raw={}t -> {}t ({:.1}% saved, {} anomalies)]\n{}",
+                out.cache_key,
+                out.content_type.as_str(),
+                out.raw_tokens,
+                out.compressed_tokens,
+                out.savings_ratio * 100.0,
+                out.anomalies_preserved,
+                out.text
+            )
+        }
+        "wiki_retrieve_cached" => {
+            let key = args
+                .and_then(|a| a.field("cache_key"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let filter = args
+                .and_then(|a| a.field("filter"))
+                .and_then(JsonValue::as_str);
+            let start = args
+                .and_then(|a| a.field("start_line"))
+                .and_then(JsonValue::as_u64);
+            let end = args
+                .and_then(|a| a.field("end_line"))
+                .and_then(JsonValue::as_u64);
+            let range = match (start, end) {
+                (Some(s), Some(e)) => Some((s as usize, e as usize)),
+                _ => None,
+            };
+            let ccr_dir = snapshot_path
+                .and_then(Path::parent)
+                .map_or_else(|| PathBuf::from(".agent_wiki/ccr"), |p| p.join("ccr"));
+            ccr.retrieve(key, filter, range, Some(&ccr_dir))
+                .unwrap_or_else(|| format!("CCR cache miss for key `{key}`"))
+        }
+        "wiki_dox_resolve" => {
+            let workspace = args
+                .and_then(|a| a.field("workspace"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or(".");
+            let target = args
+                .and_then(|a| a.field("target"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("AGENTS.md");
+            match resolve_dox_chain(workspace, target) {
+                Ok(res) => res.to_markdown(),
+                Err(err) => format!("wiki_dox_resolve error: {err}"),
+            }
+        }
+        "wiki_okf_export" => {
+            let out_dir = args
+                .and_then(|a| a.field("out_dir"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("./okf_bundle");
+            let name = args
+                .and_then(|a| a.field("bundle_name"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("AgentWiki");
+            match export_okf_bundle(store, out_dir, name, now) {
+                Ok(rep) => format!(
+                    "Exported OKF v0.3 bundle to `{out_dir}`: concepts={}, indexes={}, resource_uris={}, graph_links={}",
+                    rep.concept_files_written,
+                    rep.index_files_written,
+                    rep.resource_uris_exported,
+                    rep.graph_links_emitted
+                ),
+                Err(err) => format!("wiki_okf_export error: {err}"),
+            }
+        }
         _ => format!("unknown tool: {tool}"),
     };
 
@@ -856,6 +963,22 @@ fn tool_manifest() -> JsonValue {
         tool_def(
             "wiki_package_skills",
             "Compile drop-in multi-harness Agent Skill packages (Claude/Codex/Cursor/OpenCode/llms.txt) with auto-split Master Router Skill.",
+        ),
+        tool_def(
+            "wiki_compress",
+            "Compress verbose raw JSON, logs, code, or prose via Headroom SmartCrusher preserving 100% of errors/anomalies and returning a reversible CCR cache key.",
+        ),
+        tool_def(
+            "wiki_retrieve_cached",
+            "Reversibly recover the full original payload or filtered/line-sliced view from a CCR cache key (ccr_<hex>).",
+        ),
+        tool_def(
+            "wiki_dox_resolve",
+            "Resolve the hierarchical root-to-target DOX AGENTS.md work contract for a file path and flag any child constraint-weakening violations.",
+        ),
+        tool_def(
+            "wiki_okf_export",
+            "Export the hypergraph as a Git-native Google Cloud Open Knowledge Format (OKF v0.3) bundle with index.md hierarchy and resource URIs.",
         ),
     ];
     JsonValue::object(vec![("tools", JsonValue::Array(tools))])

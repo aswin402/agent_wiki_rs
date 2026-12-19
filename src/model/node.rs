@@ -555,6 +555,12 @@ pub struct Node {
     pub complexity: u32,
     /// Optional project scope isolation (`None` = global, `Some("proj")` = scoped to that project).
     pub project_scope: Option<String>,
+    /// Optional external asset URI (`OKF` `resource:`, e.g. `bigquery://proj/ds/tbl`, `dashboard://...`).
+    pub resource_uri: Option<String>,
+    /// Optional `OKF` semantic type discriminator (`Concept`, `Metric`, `Policy`, `Table`, `Guide`).
+    pub okf_type: Option<String>,
+    /// Lossless forward-compatible custom YAML frontmatter keys (`OKF` extensibility conformance).
+    pub extra_frontmatter: BTreeMap<String, String>,
     /// Monotonic version counter incremented on revision/refinement.
     pub version: u32,
 }
@@ -596,6 +602,12 @@ pub struct NodeDraft {
     pub complexity: u32,
     /// Optional project scope isolation (`None` = global).
     pub project_scope: Option<String>,
+    /// Optional external asset URI (`OKF` `resource:`).
+    pub resource_uri: Option<String>,
+    /// Optional `OKF` semantic `type:` discriminator.
+    pub okf_type: Option<String>,
+    /// Lossless forward-compatible custom YAML frontmatter keys.
+    pub extra_frontmatter: BTreeMap<String, String>,
 }
 
 impl NodeDraft {
@@ -625,6 +637,9 @@ impl NodeDraft {
             source_loc: None,
             complexity: 0,
             project_scope: None,
+            resource_uri: None,
+            okf_type: None,
+            extra_frontmatter: BTreeMap::new(),
         }
     }
 
@@ -727,6 +742,29 @@ impl NodeDraft {
         } else {
             Some(p)
         };
+        self
+    }
+
+    /// Attaches an external `OKF` `resource:` URI (e.g. `bigquery://proj/dataset/table`).
+    #[must_use]
+    pub fn with_resource_uri(mut self, uri: impl Into<String>) -> Self {
+        let u = uri.into().trim().to_string();
+        self.resource_uri = if u.is_empty() { None } else { Some(u) };
+        self
+    }
+
+    /// Attaches an explicit `OKF` `type:` discriminator (e.g. `Metric`, `Concept`, `Policy`, `Table`).
+    #[must_use]
+    pub fn with_okf_type(mut self, okf_type: impl Into<String>) -> Self {
+        let t = okf_type.into().trim().to_string();
+        self.okf_type = if t.is_empty() { None } else { Some(t) };
+        self
+    }
+
+    /// Attaches forward-compatible custom YAML frontmatter key/value pairs (`OKF` extensibility).
+    #[must_use]
+    pub fn with_extra_frontmatter(mut self, extra: BTreeMap<String, String>) -> Self {
+        self.extra_frontmatter = extra;
         self
     }
 }

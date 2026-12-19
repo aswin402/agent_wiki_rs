@@ -49,18 +49,21 @@ use crate::ingest::{
     ingest_transcript_turns, sync_directory,
 };
 use crate::io::{
-    AdoptReport, CompileWikiReport, HarvestReport, RollbackReport, SkillPackageConfig,
-    SkillPackageReport, StagedFile, StagedProposalManifest, StaticSiteReport, WikiVerbosity,
+    AdoptReport, CompileWikiReport, DoxCompileReport, DoxComplianceReport, DoxResolution,
+    HarvestReport, OkfExportReport, OkfImportReport, OkfValidationReport, RollbackReport,
+    SkillPackageConfig, SkillPackageReport, StagedFile, StagedProposalManifest, StaticSiteReport,
+    WikiVerbosity,
 };
 use crate::model::{
     BiTemporal, EdgeId, EdgeKind, NodeDraft, NodeId, Opinion, Participant, Timestamp,
 };
 use crate::retrieval::{
-    ContextPacket, DeepResearchConfig, DeepResearchDossier, Embedder, PackerConfig, QueryRequest,
-    RetrievalEngine, RetrievalResult, RetrievalWeights, run_deep_research,
+    CcrCache, CompressConfig, CompressedOutput, ContextPacket, DeepResearchConfig,
+    DeepResearchDossier, Embedder, PackerConfig, QueryRequest, RetrievalEngine, RetrievalResult,
+    RetrievalWeights, run_deep_research,
 };
 
-/// High-level facade combining the bi-temporal hypergraph store, sync manifest, and cognitive engine.
+/// High-level facade combining the bi-temporal hypergraph store, sync manifest, CCR cache, and cognitive engine.
 #[derive(Debug, Clone, Default)]
 pub struct AgentWiki {
     /// Underlying bi-temporal attributed hypergraph.
@@ -69,6 +72,8 @@ pub struct AgentWiki {
     pub engine: RetrievalEngine,
     /// Incremental directory sync manifest (content hashes -> `NodeIds`).
     pub sync_manifest: SyncManifest,
+    /// Content-addressed reversible `CCR` (`Headroom` `SmartCrusher`) payload cache.
+    pub ccr: CcrCache,
 }
 
 impl AgentWiki {
@@ -85,6 +90,7 @@ impl AgentWiki {
             store: HypergraphStore::new(),
             engine: RetrievalEngine::new(weights),
             sync_manifest: SyncManifest::default(),
+            ccr: CcrCache::new(),
         }
     }
 
@@ -149,6 +155,33 @@ impl AgentWiki {
     pub fn pack(&mut self, req: &QueryRequest, token_budget: usize) -> ContextPacket {
         self.engine
             .pack(&self.store, req, PackerConfig::with_budget(token_budget))
+    }
+
+    /// Retrieves and packs a KV-cache-aligned context packet (`Headroom` `CacheAligner`) separating
+    /// canonical stable prefix blocks before `<!-- CACHE_BREAKPOINT -->` from volatile turn items.
+    pub fn pack_cache_aligned(&mut self, req: &QueryRequest, token_budget: usize) -> ContextPacket {
+        self.engine.pack(
+            &self.store,
+            req,
+            PackerConfig::with_budget_cache_aligned(token_budget),
+        )
+    }
+
+    /// Compresses a verbose raw payload (JSON, log, code, or prose) via `SmartCrusher` and caches
+    /// the byte-exact original inside the reversible `CCR` store.
+    pub fn compress_payload(&mut self, raw: &str, cfg: &CompressConfig) -> CompressedOutput {
+        self.ccr.compress(raw, cfg)
+    }
+
+    /// Reversibly retrieves an uncompressed original payload (or filtered/sliced view) from `CCR`.
+    pub fn retrieve_cached(
+        &mut self,
+        cache_key: &str,
+        filter: Option<&str>,
+        line_range: Option<(usize, usize)>,
+        disk_dir: Option<&Path>,
+    ) -> Option<String> {
+        self.ccr.retrieve(cache_key, filter, line_range, disk_dir)
     }
 
     /// Applies online closed-loop episode feedback (bandits, ACT-R, Hebbian edges, pitfalls).
@@ -373,6 +406,56 @@ impl AgentWiki {
         io::package_agent_skills(&self.store, out_dir, cfg)
     }
 
+    /// Compiles a `DOX` hierarchical `AGENTS.md` contract tree (Root + `Child DOX Index` + subsystem contracts).
+    pub fn compile_dox(
+        &self,
+        out_root: impl AsRef<Path>,
+        project_name: &str,
+        hard_constraints: &[String],
+    ) -> Result<DoxCompileReport> {
+        io::compile_dox_tree(&self.store, out_root, project_name, hard_constraints)
+    }
+
+    /// Resolves the root-to-target `DOX` `AGENTS.md` inheritance chain and detects constraint-weakening violations.
+    pub fn resolve_dox(
+        workspace_root: impl AsRef<Path>,
+        target_rel_path: &str,
+    ) -> Result<DoxResolution> {
+        io::resolve_dox_chain(workspace_root, target_rel_path)
+    }
+
+    /// Verifies `DOX` `Child DOX Index` integrity, constraint floors, and post-edit DOX-pass compliance.
+    pub fn verify_dox(
+        workspace_root: impl AsRef<Path>,
+        changed_files: &[String],
+    ) -> Result<DoxComplianceReport> {
+        io::verify_dox_compliance(workspace_root, changed_files)
+    }
+
+    /// Exports the hypergraph as a Git-native **Open Knowledge Format (`OKF` v0.3)** bundle.
+    pub fn export_okf(
+        &self,
+        out_dir: impl AsRef<Path>,
+        bundle_name: &str,
+        now: Timestamp,
+    ) -> Result<OkfExportReport> {
+        io::export_okf_bundle(&self.store, out_dir, bundle_name, now)
+    }
+
+    /// Validates an `OKF` v0.3 bundle directory for conformance (`type:`, `index.md`, links, `resource:` URIs).
+    pub fn validate_okf(bundle_dir: impl AsRef<Path>) -> Result<OkfValidationReport> {
+        io::validate_okf_bundle(bundle_dir)
+    }
+
+    /// Imports an `OKF` v0.3 bundle directory into the hypergraph preserving `resource:` URIs and custom YAML keys.
+    pub fn import_okf(
+        &mut self,
+        bundle_dir: impl AsRef<Path>,
+        now: Timestamp,
+    ) -> Result<OkfImportReport> {
+        io::import_okf_bundle(&mut self.store, &mut self.sync_manifest, bundle_dir, now)
+    }
+
     /// Compiles a full C4 + Bottom-Up Hierarchical Markdown wiki tree (`1_OVERVIEW.md`..`7_OPERATIONS_AND_CI.md`,
     /// `4_MODULES/`, `INDEX.md`, `log.md`, `GRAPH.md`, `LINT_REPORT.md`, `wiki/`, `skills/`, `workflows/`).
     pub fn compile_wiki(
@@ -405,6 +488,7 @@ impl AgentWiki {
             store,
             engine: RetrievalEngine::default(),
             sync_manifest,
+            ccr: CcrCache::new(),
         })
     }
 

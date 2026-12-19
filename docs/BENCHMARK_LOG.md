@@ -1,30 +1,40 @@
-# Iterative Benchmark Log (`v1` → `v10`)
+# Iterative Benchmark Log (`v1` → `v11`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 16-track Rust benchmark suite (`cargo run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 18-track Rust benchmark suite (`cargo run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
-| Metric | FlatBM25 | HybridRRF | BinaryGraphPPR | **v1** | **v3/v4** | **v6 (`v0.0.1`)** | **v7 (`v0.0.2`)** | **v8 (`v0.0.3`)** | **v9 (`v0.0.4`)** | **v10 (`v0.0.5`)** |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **T1: Recall@5 / MRR / NDCG@10** | 44% / .17 / .28 | 47% / .18 / .27 | 81% / .32 / .52 | 94% / .46 / .62 | 100% / .89 / .93 | 100% / .944 / .961 | 100% / .944 / .961 | 100% / .944 / .961 | 100% / .944 / .961 | **100% / .944 / .961** |
-| **T1: 3-Hop Hit@5 / Clean%** | 50% / 77.8% | 60% / 77.8% | 40% / 44.4% | 80% / 100% | 100% / 100% | 100% / 100% | 100% / 100% | 100% / 100% | 100% / 100% | **100% / 100%** |
-| **T2: Cur / Stale / Hist / ConflictF1** | 50/0/50 / 0.0 | 30/0/50 / 0.0 | 50/0/50 / 0.0 | 100/100/100 / .80 | 100/100/100 / 1.0 | 100/100/100 / 1.0 | 100/100/100 / 1.0 | 100/100/100 / 1.0 | 100/100/100 / 1.000 | **100/100/100 / 1.000** |
-| **T3: AspectCov / Redund / Asp/100t** | 47% / .72 / .73 | 69% / .39 / .81 | 50% / .46 / .65 | 100% / .39 / 1.09 | 100% / 0.0 / 2.38 | 100% / 0.0 / 2.38 | 100% / 0.0 / 2.38 | 100% / 0.0 / 2.38 | 100% / 0.000 / 2.377 | **100% / 0.000 / 2.377** |
-| **T4: Skill All / PostDrift / Regret / Lag** | 27/13% / 84 / 20 | 27/13% / 84 / 20 | 27/13% / 84 / 20 | 55/18% / 52 / 19 | 87/82% / 7.5 / 1.3 | 88/85% / 5.6 / 0.7 | 88/85% / 5.6 / 0.7 | 88/85% / 5.6 / 0.7 | 88.3/85.0% / 5.62 / 0.7ep | **88.3/85.0% / 5.62 / 0.7ep** |
-| **T4B: PG / SQLite / Pitfall** | — | — | — | — | 100 / 100 / true | 100 / 100 / true | 100 / 100 / true | 100 / 100 / true | 100 / 100 / true | **100 / 100 / true** |
-| **T5: Held-Out Lift & Harmful Rej** | — | — | — | 0.546 → 0.860 | 0.930 → 1.000 (1/1) | 0.930 → 1.000 (1/1) | 0.930 → 1.000 (1/1) | 0.930 → 1.000 (1/1) | 0.930 → 1.000 (1/1) | **0.930 → 1.000 (1/1)** |
-| **T6: Search p50 (500 / 2k / 5k / 10k)** | — | — | — | 761µs/3.6/11.3ms | 248µs/.86/1.95/2.68ms | 588µs/.87/1.45/2.03ms | 560µs/.84/1.44/1.99ms | 578µs/.85/1.45/1.94ms | 632µs/.92/1.62/2.38ms | **561µs / 833µs / 1.43ms / 1.90ms** |
-| **T6: Dream ms (5k / 10k nodes)** | — | — | — | 12,470 ms / — | 33.1 / 62.4 ms | 28.5 / 55.5 ms | 26.8 / 53.6 ms | 27.6 / 54.4 ms | 30.3 / 59.9 ms | **26.6 / 52.6 ms** |
-| **T7: SessTemp / Syn@3 / Hop / Abstain** | 33/0/50/69% | 33/13/50/77% | — | — | — | 100/100/100/100% | 100/100/100/100% | 100/100/100/100% | 100/100/100/100% | **100/100/100/100%** |
-| **T8: Repo Sync QA / Inc Skip** | — | — | — | — | — | 100% / 5/5 | 100% / 5/5 | 100% / 5/5 | 100% / 5/5 (0.49ms) | **100% / 5/5 (0.38ms)** |
-| **T9: Code `file:line` / Lint / File-Back** | — | — | — | — | — | — | 100% / 5/5 / +1.000 | 100% / 5/5 / +1.000 | 100% / 5/5 / +1.000 | **100% / 5/5 / +1.000** |
-| **T10: 3-Pass DeepResearch / Pitfalls / Mermaid** | — | — | — | — | — | 66.7%/0% (1-shot) | 100% / 100% / 100% | 100% / 100% / 100% | 100% / 100% / 100% | **100% / 100% / 100%** |
-| **T11: SCC Cycle F1 / Entry-Leaf / Impact R&P** | — | — | — | — | — | — | — | 1.000 / 100% / 100&100% | 1.000 / 100% / 100&100% | **1.000 / 100% / 100% & 100%** |
-| **T12: C4 Rubric / Multimodal Mermaid / Site** | — | — | — | — | — | — | — | 100% / 100% / 0.20ms | 100% / 100% / 0.27ms | **100% / 100% / 0.30ms** |
-| **T13: Leak / Promo / Shield F1 / PreCompact** | — | — | — | — | — | — | — | — | 0.0% / 100% / 1.000 / 100% | **0.0% / 100% / 1.000 / 100%** |
-| **T14: Ops QA / Inc Wiki Skip / SideCh / Eval** | — | — | — | — | — | — | — | — | 100% / 100% / 91.7% / 100% | **100% / 100% / 91.7% / 100%** |
-| **T15: SkillOpt Pass / Tabu / StatFP / Rollback** | — | — | — | — | — | — | — | — | — | **0→100% / 2 / 0.0% / Exact** |
-| **T16: 3-Stream Drift F1 / Patterns / Router** | — | — | — | — | — | — | — | — | — | **1.000 / 5 / 100.0%** |
+| Metric | FlatBM25 | HybridRRF | BinaryGraphPPR | **v1** | **v6 (`v0.0.1`)** | **v8 (`v0.0.3`)** | **v9 (`v0.0.4`)** | **v10 (`v0.0.5`)** | **v11 (`v0.0.6`)** |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **T1: Recall@5 / MRR / NDCG@10** | 44% / .17 / .28 | 47% / .18 / .27 | 81% / .32 / .52 | 94% / .46 / .62 | 100% / .944 / .961 | 100% / .944 / .961 | 100% / .944 / .961 | 100% / .944 / .961 | **100% / .944 / .961** |
+| **T1: 3-Hop Hit@5 / Clean%** | 50% / 77.8% | 60% / 77.8% | 40% / 44.4% | 80% / 100% | 100% / 100% | 100% / 100% | 100% / 100% | 100% / 100% | **100% / 100%** |
+| **T2: Cur / Stale / Hist / ConflictF1** | 50/0/50 / 0.0 | 30/0/50 / 0.0 | 50/0/50 / 0.0 | 100/100/100 / .80 | 100/100/100 / 1.0 | 100/100/100 / 1.0 | 100/100/100 / 1.000 | 100/100/100 / 1.000 | **100/100/100 / 1.000** |
+| **T3: AspectCov / Redund / Asp/100t** | 47% / .72 / .73 | 69% / .39 / .81 | 50% / .46 / .65 | 100% / .39 / 1.09 | 100% / 0.0 / 2.38 | 100% / 0.0 / 2.38 | 100% / 0.000 / 2.377 | 100% / 0.000 / 2.377 | **100% / 0.000 / 2.377** |
+| **T4: Skill All / PostDrift / Regret / Lag** | 27/13% / 84 / 20 | 27/13% / 84 / 20 | 27/13% / 84 / 20 | 55/18% / 52 / 19 | 88/85% / 5.6 / 0.7 | 88/85% / 5.6 / 0.7 | 88.3/85.0% / 5.62 / 0.7ep | 88.3/85.0% / 5.62 / 0.7ep | **88.3/85.0% / 5.62 / 0.7ep** |
+| **T4B: PG / SQLite / Pitfall** | — | — | — | — | 100 / 100 / true | 100 / 100 / true | 100 / 100 / true | 100 / 100 / true | **100 / 100 / true** |
+| **T5: Held-Out Lift & Harmful Rej** | — | — | — | 0.546 → 0.860 | 0.930 → 1.000 (1/1) | 0.930 → 1.000 (1/1) | 0.930 → 1.000 (1/1) | 0.930 → 1.000 (1/1) | **0.930 → 1.000 (1/1)** |
+| **T6: Search p50 (500 / 2k / 5k / 10k)** | — | — | — | 761µs/3.6/11.3ms | 588µs/.87/1.45/2.03ms | 578µs/.85/1.45/1.94ms | 632µs/.92/1.62/2.38ms | 561µs/.83/1.43/1.90ms | **602µs / 875µs / 1.86ms / 2.25ms** |
+| **T6: Dream ms (5k / 10k nodes)** | — | — | — | 12,470 ms / — | 28.5 / 55.5 ms | 27.6 / 54.4 ms | 30.3 / 59.9 ms | 26.6 / 52.6 ms | **36.0 / 56.2 ms** |
+| **T7: SessTemp / Syn@3 / Hop / Abstain** | 33/0/50/69% | 33/13/50/77% | — | — | 100/100/100/100% | 100/100/100/100% | 100/100/100/100% | 100/100/100/100% | **100/100/100/100%** |
+| **T8: Repo Sync QA / Inc Skip** | — | — | — | — | 100% / 5/5 | 100% / 5/5 | 100% / 5/5 (0.49ms) | 100% / 5/5 (0.38ms) | **100% / 5/5 (0.37ms)** |
+| **T9: Code `file:line` / Lint / File-Back** | — | — | — | — | — | 100% / 5/5 / +1.000 | 100% / 5/5 / +1.000 | 100% / 5/5 / +1.000 | **100% / 5/5 / +1.000** |
+| **T10: 3-Pass DeepResearch / Pitfalls / Mermaid** | — | — | — | — | 66.7%/0% (1-shot) | 100% / 100% / 100% | 100% / 100% / 100% | 100% / 100% / 100% | **100% / 100% / 100%** |
+| **T11: SCC Cycle F1 / Entry-Leaf / Impact R&P** | — | — | — | — | — | 1.000 / 100% / 100&100% | 1.000 / 100% / 100&100% | 1.000 / 100% / 100&100% | **1.000 / 100% / 100% & 100%** |
+| **T12: C4 Rubric / Multimodal Mermaid / Site** | — | — | — | — | — | 100% / 100% / 0.20ms | 100% / 100% / 0.27ms | 100% / 100% / 0.30ms | **100% / 100% / 0.27ms** |
+| **T13: Leak / Promo / Shield F1 / PreCompact** | — | — | — | — | — | — | 0.0% / 100% / 1.000 / 100% | 0.0% / 100% / 1.000 / 100% | **0.0% / 100% / 1.000 / 100%** |
+| **T14: Ops QA / Inc Wiki Skip / SideCh / Eval** | — | — | — | — | — | — | 100% / 100% / 91.7% / 100% | 100% / 100% / 91.7% / 100% | **100% / 100% / 91.7% / 100%** |
+| **T15: SkillOpt Pass / Tabu / StatFP / Rollback** | — | — | — | — | — | — | — | 0→100% / 2 / 0.0% / Exact | **0→100% / 2 / 0.0% / Exact** |
+| **T16: 3-Stream Drift F1 / Patterns / Router** | — | — | — | — | — | — | — | 1.000 / 5 / 100.0% | **1.000 / 5 / 100.0%** |
+| **T17: SmartCrusher JSON / Log / Anom / KV-Hit** | — | — | — | — | — | — | — | — | **92.7% / 94.2% / 100% / 100%** |
+| **T18: DOX Chain / Guards / OKF v0.3 Fidelity** | — | — | — | — | — | — | — | — | **100% / 100% / 100%** |
+
+## v10 → v11 (`v0.0.6`): `Headroom` + `DOX` + Google Cloud `OKF v0.3` Upgrades (Tracks 17 & 18)
+- Added `Headroom` content-type-aware `SmartCrusher` (JSON columnar/tabular compaction + buried-error retention, timestamp-normalized log dedup + panic windows, source-code skeletons) backed by a content-addressed reversible `CCR` store (`src/retrieval/compressor.rs`), plus `CacheAligner` KV-prefix stability mode (`<!-- CACHE_BREAKPOINT -->`) in `src/retrieval/packer.rs`.
+- Added `agent0ai/dox` hierarchical `AGENTS.md` work-contract compiler (`Child DOX Index` + preserved `<!-- DOX:CUSTOM_START -->` blocks), root-to-target resolver with child constraint-weakening guard, and post-edit DOX-pass compliance verifier (`src/io/dox.rs`) wired into Lint Check #10 and `/api/dox`.
+- Added Google Cloud **Open Knowledge Format (`OKF` v0.3)** bidirectional exporter, strict conformance validator, and importer (`src/io/okf.rs`), plus `Node::resource_uri`, `Node::okf_type`, nested `generated.by` → `SourceTrust` mapping, and lossless `Node::extra_frontmatter` persisted in v5 snapshots.
+- **Diagnosed via Live Dogfooding on `agent_wiki_rs`**:
+  1. `dox verify --workspace <dir>` initially failed to skip the value argument following `--workspace`; fixing the flag loop produced clean `PASS` across 10 compiled contracts.
+  2. Live `okf-export` + `okf-validate` across all 655 live files of `agent_wiki_rs` flagged 12 repo-relative `.md` links embedded inside ingested prose (`docs/BENCHMARK_LOG.md`, etc.) that broke when moved under `concepts/`; adding `rewrite_okf_body_links` in `src/io/okf.rs` turned the entire 655-file / 2,532-link bundle **`VALID` with 0 errors and 0 warnings**!
 
 ## v9 → v10 (`v0.0.5`): `microsoft/SkillOpt` + `yusufkaraaslan/Skill_Seekers` Upgrades (Tracks 15 & 16)
 - Added pure-`std` Exact `McNemar`'s test + deterministic `SplitMix64` paired percentile Bootstrap 95% CI (`src/evolve/stats.rs`), bounded text-space skill optimizer (`AddRule`/`ReplaceRule`/`DeleteRule`/`CompactDuplicates`) with decaying `lr` budget, contrastive episode mining, and persistent Rejected-Edit Tabu Buffer (`src/evolve/skill_opt.rs`, schema v4), plus non-destructive `stage` → `adopt` / `rollback` and secret-redacted multi-harness JSONL session harvester (`src/io/staging.rs`).

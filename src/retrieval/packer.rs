@@ -35,6 +35,9 @@ pub struct PackerConfig {
     pub redundancy_guard: f64,
     /// Append non-redundant L0 graph pointers if spare tokens remain.
     pub include_l0_pointers: bool,
+    /// `Headroom` `CacheAligner` mode: partitions durable nodes (sorted canonically by `NodeId`
+    /// with zero volatile metadata) before `<!-- CACHE_BREAKPOINT -->` to maximize provider KV-cache hits!
+    pub cache_aligned: bool,
 }
 
 impl PackerConfig {
@@ -49,7 +52,17 @@ impl PackerConfig {
             w_dependency: 0.50,
             redundancy_guard: 0.48,
             include_l0_pointers: true,
+            cache_aligned: false,
         }
+    }
+
+    /// Creates a KV-cache-aligned packer config placing deterministic stable prefix blocks
+    /// before `<!-- CACHE_BREAKPOINT -->` for Anthropic / `OpenAI` / Gemini prompt caching.
+    #[must_use]
+    pub const fn with_budget_cache_aligned(token_budget: usize) -> Self {
+        let mut cfg = Self::with_budget(token_budget);
+        cfg.cache_aligned = true;
+        cfg
     }
 }
 
@@ -85,6 +98,10 @@ pub struct ContextPacket {
     pub objective_value: f64,
     /// Unresolved epistemic conflict alerts touching this packet.
     pub conflict_alerts: Vec<ConflictAlert>,
+    /// Deterministic FNV-1a hash of the stable KV-cache prefix (up to `<!-- CACHE_BREAKPOINT -->`).
+    pub stable_prefix_hash: u64,
+    /// Token count residing inside the stable KV-cache prefix.
+    pub stable_prefix_tokens: usize,
     /// Pre-formatted markdown block ready for prompt/tool injection.
     pub rendered: String,
 }
@@ -182,6 +199,8 @@ pub fn pack_context(
             token_budget: cfg.token_budget,
             objective_value: 0.0,
             conflict_alerts: retrieval.conflict_alerts.clone(),
+            stable_prefix_hash: 0,
+            stable_prefix_tokens: 0,
             rendered: String::new(),
         };
     }
@@ -220,6 +239,8 @@ pub fn pack_context(
             token_budget: cfg.token_budget,
             objective_value: 0.0,
             conflict_alerts: retrieval.conflict_alerts.clone(),
+            stable_prefix_hash: 0,
+            stable_prefix_tokens: 0,
             rendered: String::new(),
         };
     }
@@ -330,12 +351,23 @@ pub fn pack_context(
     });
 
     let total_tokens: usize = entries.iter().map(|e| e.tokens).sum();
-    let rendered = render_packet(
-        &entries,
-        &retrieval.conflict_alerts,
-        total_tokens,
-        cfg.token_budget,
-    );
+    let (rendered, stable_prefix_hash, stable_prefix_tokens) = if cfg.cache_aligned {
+        render_cache_aligned_packet(
+            &entries,
+            &retrieval.conflict_alerts,
+            total_tokens,
+            cfg.token_budget,
+        )
+    } else {
+        let text = render_packet(
+            &entries,
+            &retrieval.conflict_alerts,
+            total_tokens,
+            cfg.token_budget,
+        );
+        let h = fnv1a_64(text.as_bytes());
+        (text, h, 0)
+    };
 
     ContextPacket {
         entries,
@@ -343,6 +375,8 @@ pub fn pack_context(
         token_budget: cfg.token_budget,
         objective_value: final_obj,
         conflict_alerts: retrieval.conflict_alerts.clone(),
+        stable_prefix_hash,
+        stable_prefix_tokens,
         rendered,
     }
 }
@@ -569,4 +603,104 @@ fn render_packet(
         }
     }
     out
+}
+
+/// `Headroom` `CacheAligner` renderer: emits a byte-deterministic stable prefix (durable
+/// `WikiPage`/`Skill`/`Workflow`/`Entity`/`RawSource` entries sorted strictly by canonical
+/// `(kind, node_id)` with zero volatile token counters or scores), followed by
+/// `<!-- CACHE_BREAKPOINT -->` and volatile per-turn `Fact`/`Episode`/conflict blocks.
+fn render_cache_aligned_packet(
+    entries: &[PackedEntry],
+    conflicts: &[ConflictAlert],
+    total_tokens: usize,
+    budget: usize,
+) -> (String, u64, usize) {
+    let mut stable: Vec<&PackedEntry> = entries
+        .iter()
+        .filter(|e| !matches!(e.kind, NodeKind::Fact | NodeKind::Episode))
+        .collect();
+    stable.sort_by(|a, b| {
+        a.kind
+            .packing_order()
+            .cmp(&b.kind.packing_order())
+            .then_with(|| a.node_id.cmp(&b.node_id))
+    });
+
+    let mut volatile: Vec<&PackedEntry> = entries
+        .iter()
+        .filter(|e| matches!(e.kind, NodeKind::Fact | NodeKind::Episode))
+        .collect();
+    volatile.sort_by(|a, b| {
+        a.kind
+            .packing_order()
+            .cmp(&b.kind.packing_order())
+            .then_with(|| a.node_id.cmp(&b.node_id))
+    });
+
+    let mut prefix = String::from("# AgentWiki Stable Context Prefix\n");
+    let mut stable_tokens = 0_usize;
+    let mut last_kind: Option<NodeKind> = None;
+    for entry in &stable {
+        if last_kind != Some(entry.kind) {
+            let _ = writeln!(prefix, "\n## {}", entry.kind.as_str().to_uppercase());
+            last_kind = Some(entry.kind);
+        }
+        let _ = writeln!(
+            prefix,
+            "- ({}, {}) {}",
+            entry.node_id,
+            entry.tier.as_str(),
+            entry.text
+        );
+        for warn in &entry.pitfall_warnings {
+            let _ = writeln!(prefix, "  - WARNING: {warn}");
+        }
+        stable_tokens += entry.tokens;
+    }
+
+    let prefix_hash = fnv1a_64(prefix.as_bytes());
+    let mut out = prefix;
+    out.push_str("\n<!-- CACHE_BREAKPOINT -->\n");
+    let _ = writeln!(
+        out,
+        "# Turn-Specific Dynamic Context ({total_tokens}/{budget} tokens, stable_prefix={stable_tokens}t)\n"
+    );
+
+    if !conflicts.is_empty() {
+        out.push_str("## Epistemic Conflict Alerts\n");
+        for alert in conflicts {
+            let _ = writeln!(
+                out,
+                "- [CONFLICT {:.2}] {}",
+                alert.conflict_score, alert.summary
+            );
+        }
+    }
+
+    let mut last_vkind: Option<NodeKind> = None;
+    for entry in &volatile {
+        if last_vkind != Some(entry.kind) {
+            let _ = writeln!(out, "\n## {}", entry.kind.as_str().to_uppercase());
+            last_vkind = Some(entry.kind);
+        }
+        let _ = writeln!(
+            out,
+            "- ({}, {}, {}t) {}",
+            entry.node_id,
+            entry.tier.as_str(),
+            entry.tokens,
+            entry.text
+        );
+    }
+
+    (out, prefix_hash, stable_tokens)
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
 }

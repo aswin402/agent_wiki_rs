@@ -2,12 +2,14 @@
 //! auto-compiled codebase wikis, local HTTP viewer, deterministic JSON, and MCP server.
 
 pub mod compile_wiki;
+pub mod dox;
 pub mod hooks;
 pub mod http;
 pub mod json;
 pub mod markdown;
 pub mod mcp;
 pub mod mermaid;
+pub mod okf;
 pub mod persistence;
 pub mod skill_packager;
 pub mod staging;
@@ -15,6 +17,11 @@ pub mod static_site;
 pub mod web;
 
 pub use compile_wiki::{CompileWikiReport, WikiVerbosity, compile_wiki_tree};
+pub use dox::{
+    DoxCompileReport, DoxComplianceReport, DoxContract, DoxResolution, DoxViolation,
+    DoxViolationKind, compile_dox_tree, lint_store_dox_contracts, parse_dox_contract,
+    resolve_dox_chain, verify_dox_compliance,
+};
 pub use hooks::{
     HarnessTarget, ObservationOutcome, PreCompactReport, PreCompactRequest, SessionEndReport,
     ToolObservation, append_observation_jsonl, generate_harness_hooks_config, hook_observe,
@@ -27,6 +34,10 @@ pub use mcp::{maybe_spill_to_sidechannel, run_mcp_stdio};
 pub use mermaid::{
     render_architecture_mermaid, render_belief_timeline_mermaid, render_c4_architecture_mermaid,
     render_er_mermaid, render_sequence_mermaid, render_subgraph_mermaid, render_workflow_mermaid,
+};
+pub use okf::{
+    OkfExportReport, OkfImportReport, OkfIssue, OkfIssueSeverity, OkfValidationReport,
+    export_okf_bundle, import_okf_bundle, validate_okf_bundle,
 };
 pub use persistence::{load_full_snapshot, load_snapshot, save_full_snapshot, save_snapshot};
 pub use skill_packager::{

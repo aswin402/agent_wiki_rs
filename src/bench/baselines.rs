@@ -138,6 +138,8 @@ pub fn baseline_pack(
         token_budget,
         objective_value: 0.0,
         conflict_alerts: Vec::new(),
+        stable_prefix_hash: 0,
+        stable_prefix_tokens: 0,
         rendered: String::new(),
     }
 }

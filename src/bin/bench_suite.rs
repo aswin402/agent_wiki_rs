@@ -1,4 +1,4 @@
-//! CLI runner for the 16-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 18-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v10 (SkillOpt+Drift+Pack)",
+        "AgentWiki v11 (Headroom+DOX+OKF)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 16-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 18-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -313,5 +313,37 @@ fn main() {
         t16.design_patterns_detected,
         t16.router_routing_acc * 100.0,
         t16.packaged_files
+    );
+
+    let t17 = &summary.track17_headroom;
+    println!("\nTRACK 17: Headroom SmartCrusher Compression, Reversible CCR & KV-CacheAligner");
+    println!("{}", "-".repeat(84));
+    println!(
+        "  Token Savings: JSON {:.1}% | Logs {:.1}% | Code {:.1}% | Buried Anomaly Retention: {:.1}%",
+        t17.json_savings_ratio * 100.0,
+        t17.log_savings_ratio * 100.0,
+        t17.code_savings_ratio * 100.0,
+        t17.anomaly_retention_rate * 100.0
+    );
+    println!(
+        "  CCR Lossless Exact: {} | Multi-Turn KV-Prefix Hit: Unaligned {:.1}% -> CacheAligner {:.1}%",
+        t17.ccr_lossless_exact,
+        t17.kv_prefix_hit_unaligned * 100.0,
+        t17.kv_prefix_hit_aligned * 100.0
+    );
+
+    let t18 = &summary.track18_dox_okf;
+    println!("\nTRACK 18: DOX Hierarchical AGENTS.md Contracts & Google Cloud OKF v0.3 Interop");
+    println!("{}", "-".repeat(84));
+    println!(
+        "  DOX Chain & Custom Preserve: {:.1}% | DOX Guard (Weaken/Stale/Lint#10): {:.1}%",
+        t18.dox_chain_acc * 100.0,
+        t18.dox_guard_detection_rate * 100.0
+    );
+    println!(
+        "  OKF v0.3 Conformance Exact: {} | Round-Trip Fidelity: {:.1}% ({} external resource URIs)",
+        t18.okf_validation_exact,
+        t18.okf_roundtrip_fidelity * 100.0,
+        t18.okf_resources_roundtripped
     );
 }

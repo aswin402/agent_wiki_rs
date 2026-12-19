@@ -6,6 +6,37 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.0.6] - 2026-12-19
+
+Major context-compression, KV-prefix caching, hierarchical work-contract, and open-standard interoperability upgrade integrating the highest-leverage mechanisms from **`headroomlabs-ai/headroom`**, **`agent0ai/dox`**, and **Google Cloud's Open Knowledge Format (`OKF` v0.3)** — still 100% pure-`std` safe Rust (`unsafe_code = "forbid"`, **0 external crates**).
+
+### ✨ New Features
+
+- **`Headroom` `SmartCrusher` & Reversible `CCR` Content-Addressed Store (`src/retrieval/compressor.rs`, `agent-wiki compress|ccr-get`, MCP `wiki_compress|wiki_retrieve_cached`)**
+  - Auto-detects raw payload modality (`json`, `log`, `code`, `prose`) and compresses verbose tool outputs by **69–94%** while deterministically preserving **100.0% of buried errors, panics, warnings, and query-relevant rows/lines**.
+  - Columnar/tabular JSON array compaction, timestamp-normalized run-length log deduplication, and source-code skeleton compression with exact omitted-range markers.
+  - Caches every original payload under a deterministic hash (`ccr_<16-hex>`) with disk mirroring under `.agent_wiki/ccr/` for 100% byte-exact or filtered/line-sliced lossless recovery.
+- **`CacheAligner` KV-Prefix Stability Mode (`src/retrieval/packer.rs`, `pack --cache-aligned`, MCP `wiki_pack` `cache_aligned: true`)**
+  - Partitions durable nodes (`WikiPage`, `Skill`, `Workflow`, `Entity`, `RawSource`) sorted canonically by `(kind, node_id)` with zero volatile token counters or scores BEFORE `<!-- CACHE_BREAKPOINT -->`, moving per-turn `Fact`/`Episode`/conflict blocks to the suffix (`0.0% → 100.0%` multi-turn KV-prefix cache hit rate).
+- **`agent0ai/dox` Hierarchical `AGENTS.md` Contracts & Lint Check #10 (`src/io/dox.rs`, `src/evolve/lint.rs`, `agent-wiki dox`, MCP `wiki_dox_resolve`, Web `/api/dox`)**
+  - `dox compile` generates Root `AGENTS.md` (Hard Constraints + `## Child DOX Index`) and per-subsystem child `AGENTS.md` contracts while non-destructively preserving human rules inside `<!-- DOX:CUSTOM_START --> ... <!-- DOX:CUSTOM_END -->`.
+  - `dox resolve <path>` walks root → target directory contracts, enforces non-negotiable parent hard-constraint floors, and catches `ConstraintWeakening` attempts by child contracts.
+  - `dox verify [--git]` audits `Child DOX Index` integrity, constraint floors, and post-edit `StaleDoxPass` compliance; integrated into `lint` as **Check #10**.
+- **Google Cloud Open Knowledge Format (`OKF` v0.3) Interoperability (`src/io/okf.rs`, `src/model/node.rs`, `src/ingest/markdown_parser.rs`, `agent-wiki okf-export|okf-validate|okf-import`, MCP `wiki_okf_export`, Web `/api/okf`)**
+  - Added first-class `Node::resource_uri` (`bigquery://...`, `postgres://...`, `dashboard://...`, `api://...`), `Node::okf_type` (`Metric`, `Table`, `Policy`, `Concept`), nested `generated.by` → `SourceTrust` mapping, and forward-compatible `Node::extra_frontmatter` persisted losslessly in **schema v5 JSON snapshots** (`src/io/persistence.rs`).
+  - `okf-export` emits self-contained Git-native OKF v0.3 bundles (`index.md` hierarchy with `okf_version: "0.3"`, rewritten internal relative links, custom YAML keys preserved, `log.md`); `okf-validate` enforces full spec conformance; `okf-import` re-ingests with `100.0%` metadata & graph-link fidelity.
+  - Expanded MCP JSON-RPC 2.0 server from 19 → **23 tools** (`wiki_compress`, `wiki_retrieve_cached`, `wiki_dox_resolve`, `wiki_okf_export`).
+
+### 📊 Benchmark Highlights (`v0.0.6` — Expanded 16 → 18 Tracks)
+
+- **Zero regressions across Tracks 1–16** (`602 µs` search p50 @ 500n, `875 µs` @ 2k, `2.25 ms` @ 10k nodes; `100%` Recall@5 / 3-Hop / Temporal / ConflictF1 / AspectCov / Synonym@3 / Abstention / `file:line` / DeepResearch / SCC F1 / Blast-Radius / C4 / Shield / PreCompact / Eval / SkillOpt / Drift / Router).
+- **Track 17 (`Headroom` `SmartCrusher`, Reversible `CCR` & `KV-CacheAligner`)**: **92.7% JSON**, **94.2% Log**, **69.9% Code** token savings, **`100.0%` buried anomaly retention**, exact lossless `CCR` round-trip (`true`), multi-turn KV-prefix hit rate **`0.0% → 100.0%`**.
+- **Track 18 (`DOX` Hierarchical Contracts & Google Cloud `OKF v0.3` Interop)**: **`100.0%` DOX chain & custom-block preservation**, **`100.0%` DOX guard detection** (constraint-weakening + stale DOX pass + Lint Check #10), exact OKF v0.3 validation discrimination, **`100.0%` OKF round-trip fidelity** (`3/3` external `resource:` URIs + custom frontmatter).
+- **Live Dogfooding on `agent_wiki_rs`**: Exported `655`-file OKF v0.3 bundle (`2,532` graph links) passing `okf-validate` with **`VALID` (0 errors, 0 warnings)**, `AgentShield` `PASS (clean)` across `635` nodes, `10`-contract DOX tree `PASS`.
+- **43 unit & integration tests** passing with zero `clippy::pedantic` or `rustdoc` warnings.
+
+---
+
 ## [0.0.5] - 2026-12-19
 
 Major self-evolving skill optimization, statistical gating, doc-vs-code drift detection, and universal multi-harness skill packaging upgrade integrating the highest-leverage mechanisms from **`microsoft/SkillOpt`** *(arXiv:2605.23904 + `skillopt-sleep` + `evalkit`)* and **`yusufkaraaslan/Skill_Seekers`** *(v2/v3 + C3.1–C3.3)* — still 100% pure-`std` safe Rust (`unsafe_code = "forbid"`, **0 external crates**).

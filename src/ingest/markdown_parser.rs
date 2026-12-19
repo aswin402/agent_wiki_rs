@@ -1,10 +1,11 @@
 //! Zero-dependency Markdown, YAML frontmatter, `SKILL.md`, `AGENTS.md`, and `[[wikilink]]` parser.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::model::{ClaimKey, NodeKind, SourceTrust};
 
-/// Structured representation extracted from a single Markdown / `SKILL.md` / `AGENTS.md` file.
+/// Structured representation extracted from a single Markdown / `SKILL.md` / `AGENTS.md` / `OKF` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedDoc {
     /// Classified node kind (`Skill`, `Workflow`, `WikiPage`, `RawSource`).
@@ -29,6 +30,12 @@ pub struct ParsedDoc {
     pub links: Vec<String>,
     /// Inline structured claims (`- **Key:** value`) extracted from the document.
     pub inline_claims: Vec<(String, ClaimKey)>,
+    /// Optional `OKF` external `resource:` URI (`bigquery://...`, `postgres://...`, `dashboard://...`).
+    pub resource_uri: Option<String>,
+    /// Optional `OKF` `type:` discriminator (`Concept`, `Metric`, `Policy`, `Table`, `Guide`).
+    pub okf_type: Option<String>,
+    /// Lossless forward-compatible custom YAML frontmatter keys (`OKF` `MUST NOT` drop unknown keys).
+    pub extra_frontmatter: BTreeMap<String, String>,
 }
 
 /// Parses a Markdown document (with optional YAML frontmatter) into a [`ParsedDoc`].
@@ -44,7 +51,16 @@ pub fn parse_markdown_doc(path: &Path, raw: &str) -> ParsedDoc {
     let lower_name = file_name.to_ascii_lowercase();
     let lower_path = path.to_string_lossy().to_ascii_lowercase();
 
-    // Classify kind from frontmatter override or canonical harness file conventions.
+    let okf_type = fm
+        .get("type")
+        .map(|s| strip_quotes(s).to_string())
+        .filter(|s| !s.is_empty());
+    let resource_uri = fm
+        .get("resource")
+        .map(|s| strip_quotes(s).to_string())
+        .filter(|s| !s.is_empty());
+
+    // Classify kind from frontmatter `kind`, `OKF` `type`, or canonical harness file conventions.
     let kind = if let Some(k) = fm.get("kind") {
         match k.trim().to_ascii_lowercase().as_str() {
             "skill" => NodeKind::Skill,
@@ -52,6 +68,15 @@ pub fn parse_markdown_doc(path: &Path, raw: &str) -> ParsedDoc {
             "raw" => NodeKind::RawSource,
             "entity" => NodeKind::Entity,
             "fact" => NodeKind::Fact,
+            _ => NodeKind::WikiPage,
+        }
+    } else if let Some(ref ot) = okf_type {
+        match ot.to_ascii_lowercase().as_str() {
+            "skill" => NodeKind::Skill,
+            "workflow" | "runbook" => NodeKind::Workflow,
+            "entity" | "table" | "dataset" | "service" | "bigquery table" => NodeKind::Entity,
+            "fact" | "claim" | "metric" => NodeKind::Fact,
+            "raw" | "source" => NodeKind::RawSource,
             _ => NodeKind::WikiPage,
         }
     } else if lower_name == "skill.md"
@@ -67,6 +92,11 @@ pub fn parse_markdown_doc(path: &Path, raw: &str) -> ParsedDoc {
         NodeKind::WikiPage
     };
 
+    let generated_by = fm
+        .get("generated.by")
+        .or_else(|| fm.get("generated_by"))
+        .map(|s| strip_quotes(s).to_ascii_lowercase());
+
     let trust = if let Some(t) = fm.get("trust") {
         match t.trim().to_ascii_lowercase().as_str() {
             "verified_test" => SourceTrust::VerifiedTest,
@@ -75,6 +105,16 @@ pub fn parse_markdown_doc(path: &Path, raw: &str) -> ParsedDoc {
             "agent_inferred" => SourceTrust::AgentInferred,
             "unverified" => SourceTrust::Unverified,
             _ => SourceTrust::CuratedWiki,
+        }
+    } else if let Some(ref gb) = generated_by {
+        if gb.starts_with("verified") || gb.starts_with("test") {
+            SourceTrust::VerifiedTest
+        } else if gb.starts_with("human") {
+            SourceTrust::HumanSpec
+        } else if gb.starts_with("agent") {
+            SourceTrust::AgentObserved
+        } else {
+            SourceTrust::CuratedWiki
         }
     } else if matches!(
         lower_name.as_str(),
@@ -147,6 +187,32 @@ pub fn parse_markdown_doc(path: &Path, raw: &str) -> ParsedDoc {
     let scope = fm.get("scope").map_or("repo", |s| strip_quotes(s));
     let inline_claims = extract_inline_claims(&title, scope, body);
 
+    // Preserve ALL unrecognized custom YAML frontmatter keys losslessly (OKF forward-compatibility!).
+    let mut extra_frontmatter = BTreeMap::new();
+    for (k, v) in &fm {
+        let is_known = matches!(
+            k.as_str(),
+            "kind"
+                | "type"
+                | "trust"
+                | "title"
+                | "name"
+                | "description"
+                | "summary"
+                | "tags"
+                | "triggers"
+                | "steps"
+                | "requires"
+                | "scope"
+                | "resource"
+                | "generated"
+        );
+        let cleaned = strip_quotes(v).to_string();
+        if !is_known && !cleaned.is_empty() {
+            extra_frontmatter.insert(k.clone(), cleaned);
+        }
+    }
+
     ParsedDoc {
         kind,
         trust,
@@ -159,6 +225,9 @@ pub fn parse_markdown_doc(path: &Path, raw: &str) -> ParsedDoc {
         requires,
         links,
         inline_claims,
+        resource_uri,
+        okf_type,
+        extra_frontmatter,
     }
 }
 
@@ -177,17 +246,18 @@ fn split_frontmatter(raw: &str) -> (String, &str) {
     (String::new(), trimmed)
 }
 
-fn parse_simple_yaml(fm: &str) -> std::collections::BTreeMap<String, String> {
-    let mut map: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
-    let mut current_list_key: Option<String> = None;
+fn parse_simple_yaml(fm: &str) -> BTreeMap<String, String> {
+    let mut map: BTreeMap<String, String> = BTreeMap::new();
+    let mut current_parent: Option<String> = None;
 
     for line in fm.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
+        let is_indented = line.starts_with(' ') || line.starts_with('\t');
         if let Some(item) = trimmed.strip_prefix("- ")
-            && let Some(ref key) = current_list_key
+            && let Some(ref key) = current_parent
         {
             let entry = map.entry(key.clone()).or_default();
             if !entry.is_empty() {
@@ -199,11 +269,17 @@ fn parse_simple_yaml(fm: &str) -> std::collections::BTreeMap<String, String> {
         if let Some((k, v)) = trimmed.split_once(':') {
             let key = k.trim().to_ascii_lowercase();
             let val = v.trim();
+            if is_indented && let Some(ref parent) = current_parent {
+                if !val.is_empty() {
+                    map.insert(format!("{parent}.{key}"), val.to_string());
+                }
+                continue;
+            }
             if val.is_empty() || val == ">" || val == ">-" || val == "|" {
-                current_list_key = Some(key.clone());
+                current_parent = Some(key.clone());
                 map.entry(key).or_default();
             } else {
-                current_list_key = None;
+                current_parent = None;
                 map.insert(key, val.to_string());
             }
         }

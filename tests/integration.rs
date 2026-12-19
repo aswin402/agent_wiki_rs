@@ -422,6 +422,22 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert!(t16.design_patterns_detected >= 3);
     assert_eq!(t16.router_routing_acc, 1.0);
     assert!(t16.packaged_files >= 10);
+
+    let t17 = &summary.track17_headroom;
+    assert!(t17.json_savings_ratio >= 0.70);
+    assert!(t17.log_savings_ratio >= 0.75);
+    assert!(t17.code_savings_ratio >= 0.30);
+    assert_eq!(t17.anomaly_retention_rate, 1.0);
+    assert!(t17.ccr_lossless_exact);
+    assert_eq!(t17.kv_prefix_hit_unaligned, 0.0);
+    assert_eq!(t17.kv_prefix_hit_aligned, 1.0);
+
+    let t18 = &summary.track18_dox_okf;
+    assert_eq!(t18.dox_chain_acc, 1.0);
+    assert_eq!(t18.dox_guard_detection_rate, 1.0);
+    assert!(t18.okf_validation_exact);
+    assert_eq!(t18.okf_roundtrip_fidelity, 1.0);
+    assert_eq!(t18.okf_resources_roundtripped, 3);
 }
 
 #[test]
@@ -526,6 +542,62 @@ fn full_snapshot_preserves_sync_manifest_log_and_compiles_wiki_and_web_routes() 
     assert_eq!(web_drift.status, 200);
     let web_patterns = handle_http_request(&mut reloaded, "GET", "/api/patterns", Timestamp(155));
     assert_eq!(web_patterns.status, 200);
+    let web_dox = handle_http_request(&mut reloaded, "GET", "/api/dox", Timestamp(155));
+    assert_eq!(web_dox.status, 200);
+    let web_okf = handle_http_request(&mut reloaded, "GET", "/api/okf", Timestamp(155));
+    assert_eq!(web_okf.status, 200);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v5_snapshot_persists_okf_resources_types_and_custom_frontmatter() {
+    use std::collections::BTreeMap;
+
+    let dir = temp_dir("v5_snapshot");
+    let snap = dir.join("store_v5.json");
+
+    let mut wiki = AgentWiki::new();
+    let now = Timestamp(950);
+    let mut custom = BTreeMap::new();
+    custom.insert("data_steward".to_string(), "platform-data".to_string());
+    custom.insert("compliance_zone".to_string(), "eu-west".to_string());
+
+    let nid = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Entity,
+                "Billing Warehouse Table",
+                "Canonical billing ledger table.",
+                now,
+            )
+            .with_okf_type("Table")
+            .with_resource_uri("bigquery://corp-prod/finance/billing_ledger")
+            .with_extra_frontmatter(custom),
+        )
+        .expect("retain okf")
+        .node_id;
+
+    wiki.save(&snap).expect("save v5");
+    let reloaded = AgentWiki::load(&snap).expect("load v5");
+    let node = reloaded.store.node(nid).expect("node");
+    assert_eq!(node.okf_type.as_deref(), Some("Table"));
+    assert_eq!(
+        node.resource_uri.as_deref(),
+        Some("bigquery://corp-prod/finance/billing_ledger")
+    );
+    assert_eq!(
+        node.extra_frontmatter
+            .get("data_steward")
+            .map(String::as_str),
+        Some("platform-data")
+    );
+    assert_eq!(
+        node.extra_frontmatter
+            .get("compliance_zone")
+            .map(String::as_str),
+        Some("eu-west")
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::AgentWiki;
 use crate::error::Result;
 use crate::evolve::{DriftConfig, LintConfig};
+use crate::io::dox::lint_store_dox_contracts;
 use crate::io::json::JsonValue;
 use crate::io::mermaid::{
     render_architecture_mermaid, render_c4_architecture_mermaid, render_sequence_mermaid,
@@ -217,6 +218,51 @@ pub fn handle_http_request(
             HttpResponse::json(&JsonValue::object(vec![
                 ("count", JsonValue::Number(rows.len() as f64)),
                 ("patterns", JsonValue::Array(rows)),
+            ]))
+        }
+        "/api/dox" => {
+            let violations = lint_store_dox_contracts(&wiki.store);
+            let rows: Vec<JsonValue> = violations
+                .iter()
+                .map(|v| {
+                    JsonValue::object(vec![
+                        ("kind", JsonValue::String(v.kind.as_str().to_string())),
+                        ("location", JsonValue::String(v.location.clone())),
+                        ("detail", JsonValue::String(v.detail.clone())),
+                    ])
+                })
+                .collect();
+            HttpResponse::json(&JsonValue::object(vec![
+                ("clean", JsonValue::Bool(rows.is_empty())),
+                ("violations", JsonValue::Array(rows)),
+            ]))
+        }
+        "/api/okf" => {
+            let mut resources = Vec::new();
+            for node in wiki.store.nodes() {
+                if node.status == NodeStatus::Active && node.resource_uri.is_some() {
+                    resources.push(JsonValue::object(vec![
+                        ("id", JsonValue::String(node.id.to_string())),
+                        ("title", JsonValue::String(node.title.clone())),
+                        (
+                            "type",
+                            JsonValue::String(
+                                node.okf_type
+                                    .clone()
+                                    .unwrap_or_else(|| node.kind.as_str().to_string()),
+                            ),
+                        ),
+                        (
+                            "resource",
+                            JsonValue::String(node.resource_uri.clone().unwrap_or_default()),
+                        ),
+                    ]));
+                }
+            }
+            HttpResponse::json(&JsonValue::object(vec![
+                ("okf_version", JsonValue::String("0.3".to_string())),
+                ("bound_resources", JsonValue::Number(resources.len() as f64)),
+                ("items", JsonValue::Array(resources)),
             ]))
         }
         "/api/topology" => HttpResponse::json(&api_topology_json(wiki)),

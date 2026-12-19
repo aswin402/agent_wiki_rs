@@ -12,13 +12,14 @@ use agent_wiki_rs::evolve::{
     SkillEvalCase, SkillOptConfig, active_instincts_for_project, parse_eval_suite_json,
     parse_paired_observations_json,
 };
+use agent_wiki_rs::graph::git_changed_files;
 use agent_wiki_rs::io::{
     HarnessTarget, PreCompactRequest, SkillPackageConfig, SkillPackageTarget, StagedFile,
     ToolObservation, WikiVerbosity, generate_harness_hooks_config, hook_observe, hook_pre_compact,
     hook_session_end, hook_session_start, list_staged_proposals, run_mcp_stdio, serve_web_ui,
 };
 use agent_wiki_rs::model::{NodeDraft, NodeId, NodeKind, SourceTrust, Timestamp};
-use agent_wiki_rs::retrieval::{DeepResearchConfig, QueryRequest};
+use agent_wiki_rs::retrieval::{CompressConfig, DeepResearchConfig, QueryRequest};
 
 fn main() {
     if let Err(err) = run() {
@@ -143,16 +144,22 @@ fn run() -> agent_wiki_rs::error::Result<()> {
         }
         "pack" => {
             if args.len() < 2 {
-                eprintln!("Usage: agent-wiki pack <query> [token_budget]");
+                eprintln!("Usage: agent-wiki pack <query> [token_budget] [--cache-aligned]");
                 process::exit(2);
             }
             let mut wiki = load_or_new(&db_path)?;
+            let cache_aligned = args.iter().any(|a| a == "--cache-aligned");
             let budget = args
-                .get(2)
-                .and_then(|s| s.parse::<usize>().ok())
+                .iter()
+                .skip(2)
+                .find_map(|s| s.parse::<usize>().ok())
                 .unwrap_or(1000);
             let req = QueryRequest::current(&args[1], now_ts());
-            let pkt = wiki.pack(&req, budget);
+            let pkt = if cache_aligned {
+                wiki.pack_cache_aligned(&req, budget)
+            } else {
+                wiki.pack(&req, budget)
+            };
             println!("{}", pkt.rendered);
         }
         "dream" => {
@@ -674,6 +681,165 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 rep.llms_txt_emitted
             );
         }
+        "compress" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki compress <file> [--max-tokens N] [--query <focus>]");
+                process::exit(2);
+            }
+            let raw = fs::read_to_string(&args[1])?;
+            let max_tokens = flag_value(&args, "--max-tokens")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(350);
+            let query_focus = flag_value(&args, "--query").map(ToString::to_string);
+            let mut wiki = load_or_new(&db_path)?;
+            let out = wiki.compress_payload(
+                &raw,
+                &CompressConfig {
+                    target_max_tokens: max_tokens,
+                    query_focus,
+                    ..CompressConfig::default()
+                },
+            );
+            let ccr_dir = db_path
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new(".agent_wiki"))
+                .join("ccr");
+            wiki.ccr.mirror_to_dir(&out.cache_key, &ccr_dir)?;
+            println!(
+                "CCR key={} type={} raw={}t -> {}t ({:.1}% saved, anomalies={})\n\n{}",
+                out.cache_key,
+                out.content_type.as_str(),
+                out.raw_tokens,
+                out.compressed_tokens,
+                out.savings_ratio * 100.0,
+                out.anomalies_preserved,
+                out.text
+            );
+        }
+        "ccr-get" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki ccr-get <ccr_key> [--filter <text>]");
+                process::exit(2);
+            }
+            let filter = flag_value(&args, "--filter");
+            let ccr_dir = db_path
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new(".agent_wiki"))
+                .join("ccr");
+            let mut wiki = AgentWiki::new();
+            if let Some(text) = wiki.retrieve_cached(&args[1], filter, None, Some(&ccr_dir)) {
+                println!("{text}");
+            } else {
+                eprintln!("CCR cache miss for `{}`", args[1]);
+                process::exit(1);
+            }
+        }
+        "dox" => {
+            let sub = args.get(1).map_or("verify", String::as_str);
+            match sub {
+                "compile" => {
+                    let out_dir = args
+                        .get(2)
+                        .filter(|a| !a.starts_with("--"))
+                        .map_or(".", String::as_str);
+                    let project = flag_value(&args, "--project").unwrap_or("project");
+                    let wiki = load_or_new(&db_path)?;
+                    let rep = wiki.compile_dox(out_dir, project, &[])?;
+                    println!(
+                        "Compiled DOX contract tree to '{}': {} files ({} child contracts, {} custom blocks preserved)",
+                        out_dir,
+                        rep.files_written.len(),
+                        rep.child_contracts,
+                        rep.custom_blocks_preserved
+                    );
+                }
+                "resolve" => {
+                    if args.len() < 3 {
+                        eprintln!(
+                            "Usage: agent-wiki dox resolve <target_path> [--workspace <dir>]"
+                        );
+                        process::exit(2);
+                    }
+                    let ws = flag_value(&args, "--workspace").unwrap_or(".");
+                    let res = AgentWiki::resolve_dox(ws, &args[2])?;
+                    println!("{}", res.to_markdown());
+                    if !res.violations.is_empty() {
+                        process::exit(1);
+                    }
+                }
+                _ => {
+                    let ws = flag_value(&args, "--workspace").unwrap_or(".");
+                    let use_git = args.iter().any(|a| a == "--git");
+                    let changed = if use_git {
+                        git_changed_files(ws)
+                    } else {
+                        let mut files = Vec::new();
+                        let mut idx = 2_usize;
+                        while idx < args.len() {
+                            if args[idx] == "--workspace" {
+                                idx += 2;
+                                continue;
+                            }
+                            if !args[idx].starts_with("--") {
+                                files.push(args[idx].clone());
+                            }
+                            idx += 1;
+                        }
+                        files
+                    };
+                    let rep = AgentWiki::verify_dox(ws, &changed)?;
+                    println!("{}", rep.to_markdown());
+                    if !rep.is_clean() {
+                        process::exit(1);
+                    }
+                }
+            }
+        }
+        "okf-export" => {
+            let out_dir = args
+                .get(1)
+                .filter(|a| !a.starts_with("--"))
+                .map_or("./okf_bundle", String::as_str);
+            let name = flag_value(&args, "--name").unwrap_or("AgentWiki");
+            let wiki = load_or_new(&db_path)?;
+            let rep = wiki.export_okf(out_dir, name, now_ts())?;
+            println!(
+                "Exported OKF v0.3 bundle to '{}': concepts={}, indexes={}, resource_uris={}, graph_links={}",
+                out_dir,
+                rep.concept_files_written,
+                rep.index_files_written,
+                rep.resource_uris_exported,
+                rep.graph_links_emitted
+            );
+        }
+        "okf-validate" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki okf-validate <bundle_dir>");
+                process::exit(2);
+            }
+            let rep = AgentWiki::validate_okf(&args[1])?;
+            println!("{}", rep.to_markdown());
+            if !rep.is_valid() {
+                process::exit(1);
+            }
+        }
+        "okf-import" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki okf-import <bundle_dir>");
+                process::exit(2);
+            }
+            let mut wiki = load_or_new(&db_path)?;
+            let rep = wiki.import_okf(&args[1], now_ts())?;
+            wiki.save(&db_path)?;
+            println!(
+                "Imported OKF v0.3 bundle '{}': files={}, resource_uris={}, custom_keys={}, edges={}",
+                args[1],
+                rep.files_imported,
+                rep.resources_bound,
+                rep.custom_keys_preserved,
+                rep.edges_wired
+            );
+        }
         "mcp" => {
             let mut wiki = load_or_new(&db_path)?;
             run_mcp_stdio(
@@ -723,10 +889,16 @@ fn print_usage() {
            ingest-transcript <file>                                  Extract bi-temporal claims & causal links from transcript\n  \
            retain <kind> <title> <body>                              Retain a fact|wiki|entity|skill|workflow|raw node\n  \
            search <query> [top_k]                                    Run 5-stage cognitive-spectral search with confidence\n  \
-           pack <query> [token_budget]                               Pack L0/L1/L2 context under strict token budget\n  \
+           pack <query> [token_budget] [--cache-aligned]             Pack L0/L1/L2 context (optional Headroom KV-CacheAligner)\n  \
+           compress <file> [--max-tokens N] [--query <focus>]        SmartCrusher JSON/log/code compressor + reversible CCR cache\n  \
+           ccr-get <ccr_key> [--filter <text>]                       Reversibly recover original payload from CCR hash store\n  \
+           dox <compile|resolve|verify> [...]                        Hierarchical AGENTS.md DOX contracts & compliance gate\n  \
+           okf-export [dir] [--name <title>]                         Export Git-native Google Cloud OKF v0.3 knowledge bundle\n  \
+           okf-validate <bundle_dir>                                 Validate OKF v0.3 conformance (type, index.md, links, URIs)\n  \
+           okf-import <bundle_dir>                                   Import OKF v0.3 bundle preserving resources & custom keys\n  \
            research <query> [--file-back] [budget]                   Run 3-pass DeepResearch with file:line citations & Mermaid\n  \
            file-back <title> <query> <synthesis>                     File a grounded synthesis back into the wiki\n  \
-           lint                                                      Run 9-check structural, architecture, security & drift linter\n  \
+           lint                                                      Run 10-check structural, security, drift & DOX linter\n  \
            drift [--attach-edges]                                    Run Three-Stream Doc-vs-Code drift detector\n  \
            shield [--quarantine]                                     Run AgentShield prompt-injection & secret scanner\n  \
            instinct <observe|list|evolve> [...]                      Manage project-scoped & global atomic instincts\n  \
@@ -745,7 +917,7 @@ fn print_usage() {
            compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (drift, how-to guides, llms.txt, static HTML)\n  \
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (19 tools + side-channel)\n\n\
-         Run `cargo run --release --bin agent-wiki-bench` for the 16-track benchmark suite."
+           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (23 tools + side-channel)\n\n\
+         Run `cargo run --release --bin agent-wiki-bench` for the 18-track benchmark suite."
     );
 }

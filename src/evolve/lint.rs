@@ -17,6 +17,7 @@ use std::fmt::Write as _;
 use crate::evolve::drift::{DriftConfig, DriftFinding, detect_doc_code_drift};
 use crate::evolve::shield::{SecurityFinding, scan_store_security};
 use crate::graph::{ConflictAlert, HypergraphStore, active_conflicts, analyze_topology};
+use crate::io::dox::{DoxViolation, lint_store_dox_contracts};
 use crate::model::{EdgeKind, NodeId, NodeKind, NodeStatus, ParticipantRole, Timestamp};
 
 /// Configuration thresholds for [`run_structural_lint`].
@@ -95,12 +96,14 @@ pub struct LintReport {
     pub security_findings: Vec<SecurityFinding>,
     /// Check 9: Three-Stream Doc-vs-Code drift findings (`missing_in_docs`, `missing_in_code`, `signature_mismatch`).
     pub drift_findings: Vec<DriftFinding>,
+    /// Check 10: Hierarchical `DOX` (`AGENTS.md`) contract integrity & constraint-weakening violations.
+    pub dox_violations: Vec<DoxViolation>,
     /// Total active nodes audited.
     pub active_nodes_audited: usize,
 }
 
 impl LintReport {
-    /// Total number of structural issues found across all 9 checks.
+    /// Total number of structural issues found across all 10 checks.
     #[must_use]
     pub fn total_issues(&self) -> usize {
         self.orphans.len()
@@ -113,6 +116,7 @@ impl LintReport {
             + self.complex_modules.len()
             + self.security_findings.len()
             + self.drift_findings.len()
+            + self.dox_violations.len()
     }
 
     /// Composite structural health score in `[0.0, 1.0]` (`1.0` = spotless).
@@ -128,7 +132,8 @@ impl LintReport {
             + 1.25 * self.dependency_cycles.len() as f64
             + 0.5 * self.complex_modules.len() as f64
             + 2.0 * self.security_findings.len() as f64
-            + 0.4 * self.drift_findings.len() as f64;
+            + 0.4 * self.drift_findings.len() as f64
+            + 1.25 * self.dox_violations.len() as f64;
         (1.0 - (weighted_penalty / (denom + weighted_penalty))).clamp(0.0, 1.0)
     }
 
@@ -139,7 +144,7 @@ impl LintReport {
             "# AgentWiki Structural Lint Report\n\n\
              - **Active Nodes Audited:** {}\n\
              - **Health Score:** {:.1}%\n\
-             - **Total Findings:** {} (orphans={}, broken_links={}, gaps={}, stale={}, conflicts={}, disputed={}, dep_cycles={}, complex_modules={}, security={}, drift={})\n",
+             - **Total Findings:** {} (orphans={}, broken_links={}, gaps={}, stale={}, conflicts={}, disputed={}, dep_cycles={}, complex_modules={}, security={}, drift={}, dox={})\n",
             self.active_nodes_audited,
             self.health_score() * 100.0,
             self.total_issues(),
@@ -153,6 +158,7 @@ impl LintReport {
             self.complex_modules.len(),
             self.security_findings.len(),
             self.drift_findings.len(),
+            self.dox_violations.len(),
         );
 
         if !self.stale_nodes.is_empty() {
@@ -235,6 +241,18 @@ impl LintReport {
                     f.identifier,
                     f.location,
                     f.detail
+                );
+            }
+        }
+        if !self.dox_violations.is_empty() {
+            out.push_str("\n## DOX Contract Violations (`AGENTS.md` Hierarchy)\n");
+            for v in &self.dox_violations {
+                let _ = writeln!(
+                    out,
+                    "- **[{}]** `{}` — {}",
+                    v.kind.as_str(),
+                    v.location,
+                    v.detail
                 );
             }
         }
@@ -427,10 +445,11 @@ pub fn run_structural_lint(store: &HypergraphStore, now: Timestamp, cfg: LintCon
         .map(|n| n.id)
         .collect();
 
-    // Check 6, 7, 8 & 9: Tarjan SCC Circular Dependencies, Complexity Hotspots, AgentShield & Doc-vs-Code Drift.
+    // Check 6, 7, 8, 9 & 10: Tarjan SCC Cycles, Complexity, AgentShield, Doc-vs-Code Drift & DOX Contracts.
     let topo = analyze_topology(store, cfg.max_module_complexity);
     let shield = scan_store_security(store);
     let drift = detect_doc_code_drift(store, DriftConfig::default());
+    let dox_violations = lint_store_dox_contracts(store);
 
     LintReport {
         orphans,
@@ -443,6 +462,7 @@ pub fn run_structural_lint(store: &HypergraphStore, now: Timestamp, cfg: LintCon
         complex_modules: topo.high_complexity_modules,
         security_findings: shield.findings,
         drift_findings: drift.findings,
+        dox_violations,
         active_nodes_audited: active_nodes.len(),
     }
 }

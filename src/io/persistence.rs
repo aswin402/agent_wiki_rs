@@ -129,6 +129,20 @@ pub fn save_full_snapshot(
             if let Some(ref scope) = n.project_scope {
                 fields.push(("project_scope", JsonValue::String(scope.clone())));
             }
+            if let Some(ref uri) = n.resource_uri {
+                fields.push(("resource_uri", JsonValue::String(uri.clone())));
+            }
+            if let Some(ref ot) = n.okf_type {
+                fields.push(("okf_type", JsonValue::String(ot.clone())));
+            }
+            if !n.extra_frontmatter.is_empty() {
+                let extra_map: BTreeMap<String, JsonValue> = n
+                    .extra_frontmatter
+                    .iter()
+                    .map(|(k, v)| (k.clone(), JsonValue::String(v.clone())))
+                    .collect();
+                fields.push(("extra_frontmatter", JsonValue::Object(extra_map)));
+            }
             if let Some(ref c) = n.claim_key {
                 fields.push((
                     "claim",
@@ -347,7 +361,7 @@ pub fn save_full_snapshot(
         .collect();
 
     let root = JsonValue::object(vec![
-        ("schema_version", JsonValue::Number(4.0)),
+        ("schema_version", JsonValue::Number(5.0)),
         ("nodes", JsonValue::Array(nodes)),
         ("edges", JsonValue::Array(edges)),
         ("episodes", JsonValue::Array(episodes)),
@@ -469,6 +483,19 @@ pub fn load_full_snapshot(path: impl AsRef<Path>) -> Result<(HypergraphStore, Sy
 
             let new_id = store.insert_raw_node(draft);
             if let Some(node) = store.node_mut(new_id) {
+                if let Some(uri) = item.field("resource_uri").and_then(JsonValue::as_str) {
+                    node.resource_uri = Some(uri.to_string());
+                }
+                if let Some(ot) = item.field("okf_type").and_then(JsonValue::as_str) {
+                    node.okf_type = Some(ot.to_string());
+                }
+                if let Some(JsonValue::Object(extra)) = item.field("extra_frontmatter") {
+                    for (k, v) in extra {
+                        if let Some(s) = v.as_str() {
+                            node.extra_frontmatter.insert(k.clone(), s.to_string());
+                        }
+                    }
+                }
                 if let (Some(b), Some(d), Some(u)) = (
                     item.field("belief").and_then(JsonValue::as_f64),
                     item.field("disbelief").and_then(JsonValue::as_f64),

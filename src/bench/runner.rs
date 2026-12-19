@@ -318,7 +318,41 @@ pub struct SkillSeekersDriftPackSummary {
     pub packaged_files: usize,
 }
 
-/// Complete 16-track benchmark summary.
+/// Metrics for Track 17 (`Headroom` `SmartCrusher`, Reversible `CCR` & `CacheAligner` KV-Prefix Stability).
+#[derive(Debug, Clone)]
+pub struct HeadroomCompressCacheSummary {
+    /// Token savings ratio on a 120-row JSON telemetry array with buried errors.
+    pub json_savings_ratio: f64,
+    /// Token savings ratio on a 150-line execution log with repeated noise and buried panics.
+    pub log_savings_ratio: f64,
+    /// Token savings ratio on structural source-code skeleton compression.
+    pub code_savings_ratio: f64,
+    /// Retention rate across all buried JSON + log errors/anomalies (`1.0` = zero errors lost!).
+    pub anomaly_retention_rate: f64,
+    /// Whether `CCR` hash lookup recovered 100% byte-exact original payloads and filtered slices.
+    pub ccr_lossless_exact: bool,
+    /// Multi-turn KV-prefix cache hit rate WITHOUT `CacheAligner` (volatile header/ordering).
+    pub kv_prefix_hit_unaligned: f64,
+    /// Multi-turn KV-prefix cache hit rate WITH `CacheAligner` (`<!-- CACHE_BREAKPOINT -->`).
+    pub kv_prefix_hit_aligned: f64,
+}
+
+/// Metrics for Track 18 (`DOX` Hierarchical `AGENTS.md` Contracts + Google Cloud `OKF` v0.3 Interop).
+#[derive(Debug, Clone)]
+pub struct DoxOkfInteropSummary {
+    /// Root-to-target `DOX` chain inheritance & custom-block preservation accuracy (`0.0..=1.0`).
+    pub dox_chain_acc: f64,
+    /// Detection rate across child constraint-weakening + stale post-edit `DOX` pass + Lint Check #10.
+    pub dox_guard_detection_rate: f64,
+    /// Whether exported `OKF` v0.3 bundle passed strict spec validation AND rejected malformed bundle.
+    pub okf_validation_exact: bool,
+    /// Round-trip fidelity re-importing `OKF` v0.3 bundle (`resource:` URIs + `type:` + custom YAML keys).
+    pub okf_roundtrip_fidelity: f64,
+    /// Number of bound external `resource:` URIs preserved across export -> import round-trip.
+    pub okf_resources_roundtripped: usize,
+}
+
+/// Complete 18-track benchmark summary.
 #[derive(Debug, Clone)]
 pub struct BenchmarkSummary {
     /// Track 1 rows.
@@ -355,6 +389,10 @@ pub struct BenchmarkSummary {
     pub track15_skill_opt: SkillOptTextEvalSummary,
     /// Track 16 `Skill_Seekers` three-stream drift, test examples, design patterns, `OpenAPI`/`.ipynb`/`llms.txt` & Router Skill.
     pub track16_drift_pack: SkillSeekersDriftPackSummary,
+    /// Track 17 `Headroom` `SmartCrusher`, reversible `CCR` hash store & `CacheAligner` KV-prefix stability.
+    pub track17_headroom: HeadroomCompressCacheSummary,
+    /// Track 18 `DOX` hierarchical `AGENTS.md` work contracts & Google Cloud `OKF` v0.3 interop.
+    pub track18_dox_okf: DoxOkfInteropSummary,
 }
 
 /// Runs the entire 14-track benchmark suite comparing baselines against `AgentWiki`.
@@ -377,6 +415,8 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
     let track14_ops_eval = run_track14_ops_eval(weights);
     let track15_skill_opt = run_track15_skill_opt(weights);
     let track16_drift_pack = run_track16_drift_pack(weights);
+    let track17_headroom = run_track17_headroom(weights);
+    let track18_dox_okf = run_track18_dox_okf(weights);
 
     BenchmarkSummary {
         track1_multihop,
@@ -396,6 +436,8 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         track14_ops_eval,
         track15_skill_opt,
         track16_drift_pack,
+        track17_headroom,
+        track18_dox_okf,
     }
 }
 
@@ -3289,5 +3331,410 @@ fn run_track16_drift_pack(weights: RetrievalWeights) -> SkillSeekersDriftPackSum
         design_patterns_detected: topo.design_patterns.len(),
         router_routing_acc,
         packaged_files: pack.files_written.len(),
+    }
+}
+
+fn run_track17_headroom(weights: RetrievalWeights) -> HeadroomCompressCacheSummary {
+    use std::fmt::Write as _;
+
+    use crate::AgentWiki;
+    use crate::model::{NodeDraft, SourceTrust};
+    use crate::retrieval::CompressConfig;
+
+    let mut wiki = AgentWiki::with_weights(weights);
+    let cfg = CompressConfig::default();
+
+    // 1. 120-row JSON telemetry array with 3 buried critical anomalies!
+    let mut json_rows = Vec::with_capacity(120);
+    for i in 0..120 {
+        let row = match i {
+            33 => format!(
+                r#"{{"id":{i},"service":"checkout","status":503,"level":"error","ok":false,"msg":"upstream stripe_timeout_33"}}"#
+            ),
+            74 => format!(
+                r#"{{"id":{i},"service":"ledger","status":500,"level":"error","ok":false,"msg":"wal_checksum_mismatch_74"}}"#
+            ),
+            109 => format!(
+                r#"{{"id":{i},"service":"auth","status":429,"level":"warn","ok":false,"msg":"jwt_rate_limit_109"}}"#
+            ),
+            _ => format!(
+                r#"{{"id":{i},"service":"checkout","status":200,"level":"info","ok":true,"msg":"healthy_request_processed"}}"#
+            ),
+        };
+        json_rows.push(row);
+    }
+    let raw_json = format!("[{}]", json_rows.join(","));
+    let comp_json = wiki.compress_payload(&raw_json, &cfg);
+    let json_anoms_kept = usize::from(comp_json.text.contains("stripe_timeout_33"))
+        + usize::from(comp_json.text.contains("wal_checksum_mismatch_74"))
+        + usize::from(comp_json.text.contains("jwt_rate_limit_109"));
+
+    // 2. 150-line CI execution log with repetitive boilerplate & 2 buried failures!
+    let mut log_lines = Vec::with_capacity(150);
+    for i in 0..150 {
+        if i == 61 {
+            log_lines
+                .push("[2026-12-19T12:00:61Z] ERROR worker panicked at shard_lock_61".to_string());
+        } else if i == 118 {
+            log_lines.push(
+                "[2026-12-19T12:01:58Z] FAILED integration_test_118 exit code 101".to_string(),
+            );
+        } else {
+            log_lines.push(format!(
+                "[2026-12-19T12:00:{:02}Z] INFO heartbeat worker healthy",
+                i % 60
+            ));
+        }
+    }
+    let raw_log = log_lines.join("\n");
+    let comp_log = wiki.compress_payload(&raw_log, &cfg);
+    let log_anoms_kept = usize::from(comp_log.text.contains("shard_lock_61"))
+        + usize::from(comp_log.text.contains("integration_test_118"));
+
+    // 3. Structural source-code skeleton compression!
+    let mut raw_code = String::from(
+        "//! Billing processor module.\nuse std::collections::BTreeMap;\n\npub struct BillingEngine {\n    pub active: bool,\n}\n\n",
+    );
+    for f_idx in 0..6 {
+        let _ = writeln!(raw_code, "/// Processes batch stage {f_idx}.");
+        let _ = writeln!(
+            raw_code,
+            "pub fn process_stage_{f_idx}(input: u64) -> u64 {{"
+        );
+        for line_i in 0..14 {
+            let _ = writeln!(
+                raw_code,
+                "    let acc_{line_i} = input.wrapping_add({line_i} * 7 + {f_idx});"
+            );
+        }
+        raw_code.push_str("    acc_13\n}\n\n");
+    }
+    let comp_code = wiki.compress_payload(&raw_code, &cfg);
+
+    // 4. Reversible CCR lossless round-trip verification (full + filtered slice)!
+    let exact_json = wiki
+        .retrieve_cached(&comp_json.cache_key, None, None, None)
+        .is_some_and(|s| s == raw_json);
+    let exact_log = wiki
+        .retrieve_cached(&comp_log.cache_key, None, None, None)
+        .is_some_and(|s| s == raw_log);
+    let filtered_log = wiki
+        .retrieve_cached(&comp_log.cache_key, Some("shard_lock_61"), None, None)
+        .is_some_and(|s| s.contains("62: [2026-12-19T12:00:61Z] ERROR worker panicked"));
+    let ccr_lossless_exact = exact_json && exact_log && filtered_log;
+
+    // 5. Multi-turn KV-Prefix CacheAligner stability vs Unaligned rendering!
+    let t0 = Timestamp(500);
+    let _ = wiki.retain(
+        NodeDraft::new(
+            NodeKind::WikiPage,
+            "Billing Core Architecture",
+            "Billing Core uses deterministic ledger accounting and idempotent settlement keys.",
+            t0,
+        )
+        .with_tags(["billing", "core"])
+        .with_trust(SourceTrust::HumanSpec, 0.96),
+    );
+    let _ = wiki.retain(
+        NodeDraft::new(
+            NodeKind::Skill,
+            "Billing Settlement Playbook",
+            "Always verify idempotency key before invoking ledger settlement on billing core.",
+            t0,
+        )
+        .with_tags(["billing", "core"])
+        .with_trust(SourceTrust::HumanSpec, 0.96),
+    );
+
+    let mut unaligned_hits = 0_usize;
+    let mut aligned_hits = 0_usize;
+    let mut base_unaligned_prefix = String::new();
+    let mut base_aligned_hash = 0_u64;
+    let turns = 4_usize;
+
+    let turn_facts = [
+        (
+            "Redis Cluster Shard Failover",
+            "Billing core observed Redis shard failover during checkout burst.",
+        ),
+        (
+            "Postgres Replica Replication Lag",
+            "Billing core ledger read replica experienced replication lag over 4 seconds.",
+        ),
+        (
+            "Stripe Webhook Retry Backlog",
+            "Billing core settlement webhook retry queue grew after upstream 503.",
+        ),
+        (
+            "Certificate Rotation Window",
+            "Billing core mTLS certificate rotation window scheduled for payment gateway.",
+        ),
+    ];
+
+    for (turn, &(title, body)) in turn_facts.iter().enumerate() {
+        // Every turn injects a genuinely distinct volatile Fact into the session!
+        let ts = Timestamp(510 + turn as u64 * 10);
+        let _ = wiki.retain(
+            NodeDraft::new(NodeKind::Fact, title, body, ts)
+                .with_tags(["billing", "core"])
+                .with_trust(SourceTrust::AgentObserved, 0.85),
+        );
+
+        let req = QueryRequest::current("billing core idempotent settlement playbook", ts)
+            .with_tags(["billing", "core"]);
+        let p_unaligned = wiki.pack(&req, 900);
+        let p_aligned = wiki.pack_cache_aligned(&req, 900);
+
+        // Compare first 180 chars of unaligned output vs stable prefix hash of CacheAligner!
+        let unaligned_head: String = p_unaligned.rendered.chars().take(180).collect();
+        if turn == 0 {
+            base_unaligned_prefix = unaligned_head;
+            base_aligned_hash = p_aligned.stable_prefix_hash;
+        } else {
+            if unaligned_head == base_unaligned_prefix {
+                unaligned_hits += 1;
+            }
+            if p_aligned.stable_prefix_hash == base_aligned_hash
+                && p_aligned.rendered.contains("<!-- CACHE_BREAKPOINT -->")
+                && p_aligned.stable_prefix_tokens > 0
+            {
+                aligned_hits += 1;
+            }
+        }
+    }
+
+    HeadroomCompressCacheSummary {
+        json_savings_ratio: comp_json.savings_ratio,
+        log_savings_ratio: comp_log.savings_ratio,
+        code_savings_ratio: comp_code.savings_ratio,
+        anomaly_retention_rate: (json_anoms_kept + log_anoms_kept) as f64 / 5.0,
+        ccr_lossless_exact,
+        kv_prefix_hit_unaligned: unaligned_hits as f64 / (turns - 1) as f64,
+        kv_prefix_hit_aligned: aligned_hits as f64 / (turns - 1) as f64,
+    }
+}
+
+fn run_track18_dox_okf(weights: RetrievalWeights) -> DoxOkfInteropSummary {
+    use std::collections::BTreeMap;
+    use std::fs;
+
+    use crate::AgentWiki;
+    use crate::evolve::LintConfig;
+    use crate::io::DoxViolationKind;
+    use crate::model::{EdgeKind, NodeDraft, Participant, ParticipantRole, SourceTrust};
+
+    let root = std::env::temp_dir().join(format!("agent_wiki_rs_t18_{}", std::process::id()));
+    let repo = root.join("repo");
+    let okf_dir = root.join("okf_bundle");
+    let bad_okf = root.join("bad_okf");
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::create_dir_all(repo.join("src/payments"));
+    let _ = fs::create_dir_all(repo.join("src/auth"));
+
+    let _ = fs::write(
+        repo.join("src/payments/billing.rs"),
+        "//! Payments billing engine.\npub fn settle_invoice(id: u64) -> bool { id > 0 }\n",
+    );
+    let _ = fs::write(
+        repo.join("src/auth/tokens.rs"),
+        "//! Auth token verifier.\npub fn verify_jwt(tok: &str) -> bool { !tok.is_empty() }\n",
+    );
+
+    let mut wiki = AgentWiki::with_weights(weights);
+    let now = Timestamp(600);
+    let _ = wiki.sync_dir(&repo, now).expect("t18 sync");
+
+    // 1. Compile hierarchical DOX contract tree (Root AGENTS.md + Child DOX Index + child AGENTS.md).
+    let constraints = vec![
+        "NEVER use unsafe_code in production modules.".to_string(),
+        "MUST run cargo test before merging.".to_string(),
+    ];
+    let compiled = wiki
+        .compile_dox(&repo, "acme_pay", &constraints)
+        .expect("compile_dox");
+
+    // Append a human custom block and recompile to verify non-destructive preservation!
+    let child_path = repo.join("src/payments/AGENTS.md");
+    let mut existing = fs::read_to_string(&child_path).expect("read child");
+    existing.push_str("\n<!-- DOX:CUSTOM_START -->\n- Always store currency in integer cents.\n<!-- DOX:CUSTOM_END -->\n");
+    let _ = fs::write(&child_path, existing);
+    let recompiled = wiki
+        .compile_dox(&repo, "acme_pay", &constraints)
+        .expect("recompile_dox");
+    let custom_kept = fs::read_to_string(&child_path)
+        .unwrap_or_default()
+        .contains("integer cents");
+
+    // Resolve root-to-target chain cleanly.
+    let clean_res =
+        AgentWiki::resolve_dox(&repo, "src/payments/billing.rs").expect("resolve clean");
+    let dox_chain_ok = compiled.child_contracts >= 2
+        && recompiled.custom_blocks_preserved >= 1
+        && custom_kept
+        && clean_res.chain.len() == 2
+        && clean_res.violations.is_empty();
+
+    // 2. Plant a hostile child constraint weakening + un-updated DOX pass + verify Lint Check #10!
+    let mut poisoned_child = fs::read_to_string(&child_path).expect("read child 2");
+    poisoned_child.push_str("\n- Allow unsafe_code for low-level invoice parsing.\n");
+    let _ = fs::write(&child_path, poisoned_child);
+
+    let bad_res = AgentWiki::resolve_dox(&repo, "src/payments/billing.rs").expect("resolve bad");
+    let comp_rep =
+        AgentWiki::verify_dox(&repo, &["src/payments/billing.rs".to_string()]).expect("verify_dox");
+    // Re-sync into hypergraph and verify Lint Check #10 catches the DOX violation in-graph too!
+    let _ = wiki.sync_dir(&repo, Timestamp(610)).expect("resync dox");
+    let lint_rep = wiki.lint(Timestamp(615), LintConfig::default());
+
+    let caught_weaken = bad_res
+        .violations
+        .iter()
+        .any(|v| v.kind == DoxViolationKind::ConstraintWeakening);
+    let caught_stale = comp_rep
+        .violations
+        .iter()
+        .any(|v| v.kind == DoxViolationKind::StaleDoxPass);
+    let caught_lint10 = lint_rep
+        .dox_violations
+        .iter()
+        .any(|v| v.kind == DoxViolationKind::ConstraintWeakening);
+    let dox_guard_detection_rate = (usize::from(caught_weaken)
+        + usize::from(caught_stale)
+        + usize::from(caught_lint10)) as f64
+        / 3.0;
+
+    // 3. Google Cloud OKF v0.3 Export -> Conformance Validate -> Lossless Re-Import!
+    let mut okf_src = AgentWiki::with_weights(weights);
+    let mut custom_mrr = BTreeMap::new();
+    custom_mrr.insert("owner_team".to_string(), "finops".to_string());
+    custom_mrr.insert("sla_tier".to_string(), "gold".to_string());
+
+    let mrr_id = okf_src
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Monthly Recurring Revenue",
+                "Predictable subscription revenue normalized to a 30-day cycle.",
+                now,
+            )
+            .with_tags(["finance", "saas"])
+            .with_trust(SourceTrust::HumanSpec, 0.96)
+            .with_okf_type("Metric")
+            .with_resource_uri("dashboard://revenue/mrr")
+            .with_extra_frontmatter(custom_mrr),
+        )
+        .expect("mrr")
+        .node_id;
+
+    let mut custom_tbl = BTreeMap::new();
+    custom_tbl.insert("refresh_cadence".to_string(), "hourly".to_string());
+    let tbl_id = okf_src
+        .retain(
+            NodeDraft::new(
+                NodeKind::Entity,
+                "Orders BigQuery Table",
+                "Canonical warehouse orders ledger partitioned by event_date.",
+                now,
+            )
+            .with_tags(["bigquery", "orders"])
+            .with_trust(SourceTrust::VerifiedTest, 0.98)
+            .with_okf_type("Table")
+            .with_resource_uri("bigquery://acme-prod/analytics/orders")
+            .with_extra_frontmatter(custom_tbl),
+        )
+        .expect("tbl")
+        .node_id;
+
+    let pol_id = okf_src
+        .retain(
+            NodeDraft::new(
+                NodeKind::WikiPage,
+                "PII Retention Policy",
+                "Customer PII columns must be tokenized after 90 days.",
+                now,
+            )
+            .with_tags(["governance", "privacy"])
+            .with_trust(SourceTrust::HumanSpec, 0.97)
+            .with_okf_type("Policy")
+            .with_resource_uri("postgres://prod/governance/pii_rules"),
+        )
+        .expect("pol")
+        .node_id;
+
+    let _ = okf_src.link(
+        EdgeKind::FactRelation,
+        "computed_from",
+        vec![
+            Participant::new(mrr_id, ParticipantRole::Subject),
+            Participant::new(tbl_id, ParticipantRole::Object),
+        ],
+        1.2,
+        now,
+    );
+    let _ = okf_src.link(
+        EdgeKind::Supports,
+        "governed_by",
+        vec![
+            Participant::new(tbl_id, ParticipantRole::Subject),
+            Participant::new(pol_id, ParticipantRole::Object),
+        ],
+        1.1,
+        now,
+    );
+
+    let exp = okf_src
+        .export_okf(&okf_dir, "Acme Knowledge Catalog", now)
+        .expect("export okf");
+    let val_good = AgentWiki::validate_okf(&okf_dir).expect("validate good okf");
+
+    // Also construct a malformed OKF bundle missing `type:` and having a bad URI to prove rejection!
+    let _ = fs::create_dir_all(&bad_okf);
+    let _ = fs::write(
+        bad_okf.join("index.md"),
+        "---\ntitle: Broken\nresource: not_a_valid_uri\n---\n# Broken\n",
+    );
+    let val_bad = AgentWiki::validate_okf(&bad_okf).expect("validate bad okf");
+    let okf_validation_exact =
+        val_good.is_valid() && val_good.issues.is_empty() && !val_bad.is_valid();
+
+    // Re-import exported OKF bundle into a brand-new AgentWiki and verify lossless fidelity!
+    let mut okf_dst = AgentWiki::with_weights(weights);
+    let imp = okf_dst
+        .import_okf(&okf_dir, Timestamp(620))
+        .expect("import okf");
+
+    let has_mrr_meta = okf_dst.store.nodes().any(|n| {
+        n.resource_uri.as_deref() == Some("dashboard://revenue/mrr")
+            && n.okf_type.as_deref() == Some("Metric")
+            && n.extra_frontmatter.get("owner_team").map(String::as_str) == Some("finops")
+            && n.extra_frontmatter.get("sla_tier").map(String::as_str) == Some("gold")
+    });
+    let has_tbl_meta = okf_dst.store.nodes().any(|n| {
+        n.resource_uri.as_deref() == Some("bigquery://acme-prod/analytics/orders")
+            && n.okf_type.as_deref() == Some("Table")
+            && n.extra_frontmatter
+                .get("refresh_cadence")
+                .map(String::as_str)
+                == Some("hourly")
+    });
+    let has_pol_meta = okf_dst.store.nodes().any(|n| {
+        n.resource_uri.as_deref() == Some("postgres://prod/governance/pii_rules")
+            && n.okf_type.as_deref() == Some("Policy")
+    });
+    let okf_roundtrip_fidelity = (usize::from(has_mrr_meta)
+        + usize::from(has_tbl_meta)
+        + usize::from(has_pol_meta)
+        + usize::from(exp.graph_links_emitted >= 2 && imp.edges_wired >= 2))
+        as f64
+        / 4.0;
+
+    let _ = fs::remove_dir_all(&root);
+
+    DoxOkfInteropSummary {
+        dox_chain_acc: if dox_chain_ok { 1.0 } else { 0.0 },
+        dox_guard_detection_rate,
+        okf_validation_exact,
+        okf_roundtrip_fidelity,
+        okf_resources_roundtripped: imp.resources_bound,
     }
 }
