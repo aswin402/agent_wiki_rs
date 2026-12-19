@@ -14,6 +14,8 @@ pub mod persistence;
 pub mod skill_packager;
 pub mod staging;
 pub mod static_site;
+pub mod wal;
+pub mod watch;
 pub mod web;
 
 pub use compile_wiki::{CompileWikiReport, WikiVerbosity, compile_wiki_tree};
@@ -50,4 +52,12 @@ pub use staging::{
     rollback_staged_proposal, stage_proposals,
 };
 pub use static_site::{StaticSiteReport, export_static_site};
+pub use wal::{
+    WalCompactionReport, WalOp, WalReplayReport, WalStatus, append_wal_op, compact_wal_to_snapshot,
+    inspect_wal, load_full_with_wal, replay_wal_into_store, wal_path_for,
+};
+pub use watch::{
+    FileFingerprint, WatchConfig, WatchDelta, WatchSessionReport, WatchState, WatchTickReport,
+    diff_fingerprints, scan_directory_fingerprints, watch_loop, watch_once,
+};
 pub use web::{HttpResponse, handle_http_request, serve_web_ui};

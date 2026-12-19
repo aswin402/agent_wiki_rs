@@ -20,6 +20,7 @@ use crate::io::mermaid::{
     render_architecture_mermaid, render_c4_architecture_mermaid, render_sequence_mermaid,
     render_subgraph_mermaid, render_workflow_mermaid,
 };
+use crate::io::wal::inspect_wal;
 use crate::model::{NodeId, NodeKind, NodeStatus, ResolutionTier, Timestamp};
 use crate::retrieval::{DeepResearchConfig, QueryRequest};
 
@@ -266,6 +267,36 @@ pub fn handle_http_request(
             ]))
         }
         "/api/topology" => HttpResponse::json(&api_topology_json(wiki)),
+        "/api/wal" => {
+            let db_path = std::env::var("AGENT_WIKI_DB")
+                .unwrap_or_else(|_| ".agent_wiki/store.json".to_string());
+            let status = inspect_wal(&db_path).unwrap_or_default();
+            HttpResponse::json(&JsonValue::object(vec![
+                (
+                    "snapshot_path",
+                    JsonValue::String(status.snapshot_path.display().to_string()),
+                ),
+                (
+                    "wal_path",
+                    JsonValue::String(status.wal_path.display().to_string()),
+                ),
+                ("snapshot_exists", JsonValue::Bool(status.snapshot_exists)),
+                (
+                    "snapshot_bytes",
+                    JsonValue::Number(status.snapshot_bytes as f64),
+                ),
+                ("wal_exists", JsonValue::Bool(status.wal_exists)),
+                ("wal_bytes", JsonValue::Number(status.wal_bytes as f64)),
+                (
+                    "pending_records",
+                    JsonValue::Number(status.pending_records as f64),
+                ),
+                (
+                    "corrupted_lines",
+                    JsonValue::Number(status.corrupted_lines as f64),
+                ),
+            ]))
+        }
         "/api/impact" => {
             let target = query_param(query_str, "target").unwrap_or_default();
             let targets: Vec<String> = target

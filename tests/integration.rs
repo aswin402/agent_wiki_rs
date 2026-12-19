@@ -438,6 +438,27 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert!(t18.okf_validation_exact);
     assert_eq!(t18.okf_roundtrip_fidelity, 1.0);
     assert_eq!(t18.okf_resources_roundtripped, 3);
+
+    let t19 = &summary.track19_wal_watch;
+    assert!(
+        t19.wal_speedup_ratio >= 10.0,
+        "expected >=10x WAL speedup vs full snapshot, got {:.1}x",
+        t19.wal_speedup_ratio
+    );
+    assert!(t19.wal_crash_recovery_exact);
+    assert_eq!(t19.corrupted_tail_skipped, 1);
+    assert_eq!(t19.watch_change_detection_acc, 1.0);
+    assert!(t19.watch_guards_fired);
+
+    let t20 = &summary.track20_live_ab_ext;
+    assert!(t20.live_ab_pass_b > t20.live_ab_pass_a);
+    assert_eq!(t20.live_ab_pass_b, 1.0);
+    assert!(t20.live_ab_mcnemar_p < 0.05);
+    assert!(t20.live_ab_tokens_saved_pct >= 0.70);
+    assert!(t20.live_ab_gate_passed);
+    assert_eq!(t20.locomo_qa_acc, 1.0);
+    assert_eq!(t20.longmemeval_qa_acc, 1.0);
+    assert_eq!(t20.swebench_localization_acc, 1.0);
 }
 
 #[test]
@@ -546,6 +567,9 @@ fn full_snapshot_preserves_sync_manifest_log_and_compiles_wiki_and_web_routes() 
     assert_eq!(web_dox.status, 200);
     let web_okf = handle_http_request(&mut reloaded, "GET", "/api/okf", Timestamp(155));
     assert_eq!(web_okf.status, 200);
+    let web_wal = handle_http_request(&mut reloaded, "GET", "/api/wal", Timestamp(155));
+    assert_eq!(web_wal.status, 200);
+    assert!(web_wal.body.contains("pending_records"));
 
     let _ = fs::remove_dir_all(&dir);
 }

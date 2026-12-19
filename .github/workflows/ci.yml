@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  quality:
+    name: Format, Clippy, Docs, Tests & 20-Track Benchmarks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Verify formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy pedantic gate
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Build rustdoc without warnings
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --no-deps
+
+      - name: Run unit and integration test suite
+        run: cargo test --all-targets
+
+      - name: Run 20-track comparative release benchmark suite
+        run: cargo run --release --bin agent-wiki-bench
+
+      - name: Self-dogfood security shield and structural sync
+        run: |
+          cargo run --release --bin agent-wiki -- sync .
+          cargo run --release --bin agent-wiki -- shield
+          cargo run --release --bin agent-wiki -- watch . --once

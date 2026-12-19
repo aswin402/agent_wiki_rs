@@ -1,4 +1,4 @@
-//! CLI runner for the 18-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 20-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v11 (Headroom+DOX+OKF)",
+        "AgentWiki v12 (WAL+Watch+LiveAB)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 18-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 20-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -345,5 +345,41 @@ fn main() {
         t18.okf_validation_exact,
         t18.okf_roundtrip_fidelity * 100.0,
         t18.okf_resources_roundtripped
+    );
+
+    let t19 = &summary.track19_wal_watch;
+    println!("\nTRACK 19: Append-Only WAL Persistence, Crash Recovery & Real-Time Polling Watch");
+    println!("{}", "-".repeat(84));
+    println!(
+        "  2.5K-Node Write: Snapshot {} µs vs WAL {} µs ({:.1}x faster) | Crash Recovery Exact: {} (corrupt tail skipped: {})",
+        t19.snapshot_rewrite_us,
+        t19.wal_append_us,
+        t19.wal_speedup_ratio,
+        t19.wal_crash_recovery_exact,
+        t19.corrupted_tail_skipped
+    );
+    println!(
+        "  Real-Time Watch: Change Acc {:.1}% | Shield+DOX Guards Fired: {} | No-Op Tick: {:.2} ms",
+        t19.watch_change_detection_acc * 100.0,
+        t19.watch_guards_fired,
+        t19.watch_noop_tick_ms
+    );
+
+    let t20 = &summary.track20_live_ab_ext;
+    println!("\nTRACK 20: Live Subprocess CLI A/B Harness & LoCoMo / LongMemEval / SWE-bench");
+    println!("{}", "-".repeat(84));
+    println!(
+        "  Live CLI A/B: Arm A {:.1}% -> Arm B {:.1}% (McNemar p={:.5}, Tokens Saved {:.1}%, Sig Gate={})",
+        t20.live_ab_pass_a * 100.0,
+        t20.live_ab_pass_b * 100.0,
+        t20.live_ab_mcnemar_p,
+        t20.live_ab_tokens_saved_pct * 100.0,
+        t20.live_ab_gate_passed
+    );
+    println!(
+        "  External Adapters: LoCoMo {:.1}% | LongMemEval {:.1}% | SWE-bench Localization {:.1}%",
+        t20.locomo_qa_acc * 100.0,
+        t20.longmemeval_qa_acc * 100.0,
+        t20.swebench_localization_acc * 100.0
     );
 }

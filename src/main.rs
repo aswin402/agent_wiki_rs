@@ -9,14 +9,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use agent_wiki_rs::AgentWiki;
 use agent_wiki_rs::evolve::{
     AbEvalConfig, DreamConfig, DriftConfig, FileBackRequest, InstinctConfig, LintConfig,
-    SkillEvalCase, SkillOptConfig, active_instincts_for_project, parse_eval_suite_json,
-    parse_paired_observations_json,
+    LiveAbConfig, SkillEvalCase, SkillOptConfig, active_instincts_for_project,
+    parse_eval_suite_json, parse_live_ab_manifest_json, parse_paired_observations_json,
+    parse_swebench_tasks_json,
 };
 use agent_wiki_rs::graph::git_changed_files;
 use agent_wiki_rs::io::{
     HarnessTarget, PreCompactRequest, SkillPackageConfig, SkillPackageTarget, StagedFile,
-    ToolObservation, WikiVerbosity, generate_harness_hooks_config, hook_observe, hook_pre_compact,
-    hook_session_end, hook_session_start, list_staged_proposals, run_mcp_stdio, serve_web_ui,
+    ToolObservation, WalOp, WatchConfig, WatchState, WikiVerbosity, generate_harness_hooks_config,
+    hook_observe, hook_pre_compact, hook_session_end, hook_session_start, list_staged_proposals,
+    run_mcp_stdio, serve_web_ui, wal_path_for, watch_loop,
 };
 use agent_wiki_rs::model::{NodeDraft, NodeId, NodeKind, SourceTrust, Timestamp};
 use agent_wiki_rs::retrieval::{CompressConfig, DeepResearchConfig, QueryRequest};
@@ -92,9 +94,10 @@ fn run() -> agent_wiki_rs::error::Result<()> {
         }
         "retain" => {
             if args.len() < 4 {
-                eprintln!("Usage: agent-wiki retain <kind> <title> <body>");
+                eprintln!("Usage: agent-wiki retain <kind> <title> <body> [--wal]");
                 process::exit(2);
             }
+            let use_wal = args.iter().any(|a| a == "--wal");
             let mut wiki = load_or_new(&db_path)?;
             let kind = match args[1].as_str() {
                 "raw" => NodeKind::RawSource,
@@ -107,9 +110,18 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             let now = now_ts();
             let draft = NodeDraft::new(kind, &args[2], &args[3], now)
                 .with_trust(SourceTrust::HumanSpec, 0.90);
+            let wal_draft = draft.clone();
             let res = wiki.retain(draft)?;
-            wiki.save(&db_path)?;
-            println!("Retained {} ({:?})", res.node_id, res.action);
+            if use_wal {
+                let bytes = AgentWiki::append_wal(&db_path, &WalOp::RetainNode(wal_draft))?;
+                println!(
+                    "Retained {} ({:?}) [WAL +{} bytes]",
+                    res.node_id, res.action, bytes
+                );
+            } else {
+                let _ = wiki.compact_wal(&db_path)?;
+                println!("Retained {} ({:?})", res.node_id, res.action);
+            }
         }
         "search" => {
             if args.len() < 2 {
@@ -840,6 +852,186 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 rep.edges_wired
             );
         }
+        "wal-status" => {
+            let st = AgentWiki::inspect_wal(&db_path)?;
+            println!(
+                "Snapshot: {} (exists={}, {} bytes)\nWAL:      {} (exists={}, {} bytes, pending_records={}, corrupted_lines={})",
+                st.snapshot_path.display(),
+                st.snapshot_exists,
+                st.snapshot_bytes,
+                st.wal_path.display(),
+                st.wal_exists,
+                st.wal_bytes,
+                st.pending_records,
+                st.corrupted_lines
+            );
+        }
+        "compact-wal" => {
+            let wiki = load_or_new(&db_path)?;
+            let rep = wiki.compact_wal(&db_path)?;
+            println!(
+                "Compacted WAL into {}: records={}, wal_bytes_freed={}, snapshot_bytes={}, nodes={}, edges={}",
+                db_path.display(),
+                rep.records_compacted,
+                rep.wal_bytes_freed,
+                rep.snapshot_bytes,
+                rep.nodes_total,
+                rep.edges_total
+            );
+        }
+        "watch" => {
+            let dir = args
+                .get(1)
+                .filter(|a| !a.starts_with("--"))
+                .map_or(".", String::as_str);
+            let once = args.iter().any(|a| a == "--once");
+            let max_ticks = if once {
+                Some(1)
+            } else {
+                flag_value(&args, "--ticks").and_then(|s| s.parse::<u64>().ok())
+            };
+            let interval_ms = flag_value(&args, "--interval-ms")
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(1_500);
+            let run_shield = !args.iter().any(|a| a == "--no-shield");
+            let run_drift = !args.iter().any(|a| a == "--no-drift");
+            let run_dox_verify = args.iter().any(|a| a == "--dox-verify");
+
+            let mut wiki = load_or_new(&db_path)?;
+            let mut state = WatchState::from_manifest(&wiki.sync_manifest);
+            let cfg = WatchConfig {
+                interval_ms,
+                max_ticks,
+                run_shield,
+                run_drift,
+                run_dox_verify,
+                persist_snapshot_path: Some(db_path.clone()),
+            };
+            let _ = watch_loop(&mut wiki, dir, &mut state, &cfg, |tick| {
+                println!("{}", tick.to_summary_line());
+                for alert in &tick.shield_alerts {
+                    println!(
+                        "  [AgentShield {:?}] {} — {}",
+                        alert.severity, alert.location, alert.detail
+                    );
+                }
+            })?;
+        }
+        "live-ab" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki live-ab <manifest.json> --cmd-a <cmd> --cmd-b <cmd> [--require-sig] [--json]"
+                );
+                process::exit(2);
+            }
+            let Some(cmd_a) = flag_value(&args, "--cmd-a") else {
+                eprintln!("live-ab requires --cmd-a <shell_command>");
+                process::exit(2);
+            };
+            let Some(cmd_b) = flag_value(&args, "--cmd-b") else {
+                eprintln!("live-ab requires --cmd-b <shell_command>");
+                process::exit(2);
+            };
+            let require_sig = args.iter().any(|a| a == "--require-sig");
+            let as_json = args.iter().any(|a| a == "--json");
+            let raw = fs::read_to_string(&args[1])?;
+            let tasks = parse_live_ab_manifest_json(&raw)?;
+            let cfg = LiveAbConfig {
+                cmd_a: cmd_a.to_string(),
+                cmd_b: cmd_b.to_string(),
+                working_dir: flag_value(&args, "--cwd").map(PathBuf::from),
+                ab_config: AbEvalConfig {
+                    require_significance: require_sig,
+                    ..AbEvalConfig::default()
+                },
+            };
+            let rep = AgentWiki::run_live_ab(&tasks, &cfg)?;
+            if as_json {
+                println!("{}", rep.to_json().to_json_string());
+            } else {
+                println!("{}", rep.to_markdown());
+            }
+            if !rep.stats.gate_passed {
+                process::exit(1);
+            }
+        }
+        "ingest-dataset" => {
+            if args.len() < 3 {
+                eprintln!(
+                    "Usage: agent-wiki ingest-dataset <locomo|longmemeval|swebench> <file> [--eval]"
+                );
+                process::exit(2);
+            }
+            let format = args[1].as_str();
+            let raw = fs::read_to_string(&args[2])?;
+            let run_eval = args.iter().any(|a| a == "--eval");
+            let mut wiki = load_or_new(&db_path)?;
+            let now = now_ts();
+            match format {
+                "locomo" => {
+                    let rep = wiki.ingest_locomo(&raw, now)?;
+                    let _ = wiki.compact_wal(&db_path)?;
+                    println!(
+                        "Ingested LoCoMo '{}': sessions={}, turns={}, claims={}, updates={}, qa_cases={}",
+                        args[2],
+                        rep.sessions_ingested,
+                        rep.turns_ingested,
+                        rep.claims_extracted,
+                        rep.beliefs_updated,
+                        rep.eval_cases.len()
+                    );
+                    if run_eval {
+                        let qa = wiki.eval_external_qa(&rep.eval_cases, 5);
+                        println!(
+                            "LoCoMo QA Eval: {}/{} answerable, {}/{} abstention, overall={:.1}%",
+                            qa.answerable_correct,
+                            qa.answerable_total,
+                            qa.abstention_correct,
+                            qa.abstention_total,
+                            qa.overall_accuracy * 100.0
+                        );
+                    }
+                }
+                "longmemeval" => {
+                    let rep = wiki.ingest_longmemeval(&raw, now)?;
+                    let _ = wiki.compact_wal(&db_path)?;
+                    println!(
+                        "Ingested LongMemEval '{}': sessions={}, turns={}, claims={}, updates={}, qa_cases={}",
+                        args[2],
+                        rep.sessions_ingested,
+                        rep.turns_ingested,
+                        rep.claims_extracted,
+                        rep.beliefs_updated,
+                        rep.eval_cases.len()
+                    );
+                    if run_eval {
+                        let qa = wiki.eval_external_qa(&rep.eval_cases, 5);
+                        println!(
+                            "LongMemEval QA Eval: {}/{} answerable, {}/{} abstention, overall={:.1}%",
+                            qa.answerable_correct,
+                            qa.answerable_total,
+                            qa.abstention_correct,
+                            qa.abstention_total,
+                            qa.overall_accuracy * 100.0
+                        );
+                    }
+                }
+                "swebench" => {
+                    let insts = parse_swebench_tasks_json(&raw)?;
+                    let total_gold: usize = insts.iter().map(|i| i.gold_files.len()).sum();
+                    println!(
+                        "Parsed SWE-bench '{}': instances={}, total_gold_files={}",
+                        args[2],
+                        insts.len(),
+                        total_gold
+                    );
+                }
+                other => {
+                    eprintln!("Unknown dataset format '{other}' (use locomo|longmemeval|swebench)");
+                    process::exit(2);
+                }
+            }
+        }
         "mcp" => {
             let mut wiki = load_or_new(&db_path)?;
             run_mcp_stdio(
@@ -859,7 +1051,7 @@ fn run() -> agent_wiki_rs::error::Result<()> {
 }
 
 fn load_or_new(path: &PathBuf) -> agent_wiki_rs::error::Result<AgentWiki> {
-    if path.exists() {
+    if path.exists() || wal_path_for(path).exists() {
         AgentWiki::load(path)
     } else {
         Ok(AgentWiki::new())
@@ -887,7 +1079,12 @@ fn print_usage() {
            init                                                      Create an empty store\n  \
            sync [dir]                                                Incrementally ingest Markdown + 8-lang code + SQL + CI/Docker + OpenAPI + .ipynb + llms.txt + tests\n  \
            ingest-transcript <file>                                  Extract bi-temporal claims & causal links from transcript\n  \
-           retain <kind> <title> <body>                              Retain a fact|wiki|entity|skill|workflow|raw node\n  \
+           retain <kind> <title> <body> [--wal]                      Retain a fact|wiki|entity|skill|workflow|raw node (optional O(1) WAL append)\n  \
+           wal-status                                                Inspect snapshot + companion append-only WAL status & pending records\n  \
+           compact-wal                                               Atomically fold pending WAL records into a fresh v5 JSON snapshot\n  \
+           watch [dir] [--once] [--ticks N] [--interval-ms N]        Real-time polling filesystem watcher (incremental sync + Shield + Drift + DOX)\n  \
+           live-ab <tasks.json> --cmd-a <cmd> --cmd-b <cmd> [--json] Live paired CLI A/B harness with Exact McNemar + Bootstrap CI + token savings\n  \
+           ingest-dataset <locomo|longmemeval|swebench> <file>       Ingest external LoCoMo/LongMemEval/SWE-bench datasets (--eval for QA score)\n  \
            search <query> [top_k]                                    Run 5-stage cognitive-spectral search with confidence\n  \
            pack <query> [token_budget] [--cache-aligned]             Pack L0/L1/L2 context (optional Headroom KV-CacheAligner)\n  \
            compress <file> [--max-tokens N] [--query <focus>]        SmartCrusher JSON/log/code compressor + reversible CCR cache\n  \
@@ -917,7 +1114,7 @@ fn print_usage() {
            compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (drift, how-to guides, llms.txt, static HTML)\n  \
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (23 tools + side-channel)\n\n\
-         Run `cargo run --release --bin agent-wiki-bench` for the 18-track benchmark suite."
+           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (25 tools + WAL + side-channel)\n\n\
+         Run `cargo run --release --bin agent-wiki-bench` for the 20-track benchmark suite."
     );
 }

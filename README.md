@@ -27,7 +27,7 @@
     <br />
     <a href="docs/BENCHMARK_LOG.md">View Benchmarks</a>
     &middot;
-    <a href="CHANGELOG.md">Changelog (v0.0.6)</a>
+    <a href="CHANGELOG.md">Changelog (v0.0.7)</a>
     &middot;
     <a href="https://github.com/aswin402/agent_wiki_rs/issues/new">Report Bug</a>
     &middot;
@@ -132,6 +132,8 @@ flowchart TD
 | **SkillOpt Text-Space Evolution** | **Bounded Patch Algebra + Tabu Buffer + Exact `McNemar`/Bootstrap CI** | Iteratively patches `Skill` Markdown rules under a decaying `lr` budget with contrastive episode mining, persistent rejected-edit tabu memory, and non-destructive `stage -> adopt / rollback` |
 | **Universal Skill Packaging** | **C3.1–C3.3 Patterns + Test How-To + Master Router Skill + `llms.txt`** | Extracts design patterns, runnable test tutorials (`Demonstrates`), `OpenAPI`/`.ipynb`/`llms.txt`, and compiles drop-in Claude/Codex/OpenCode/Cursor/`llms.txt` skill packages |
 | **Continuous Learning & Hooks** | **Project-Scoped Instincts + Lifecycle Hooks + `PreCompact`** | Isolates project habits (`0%` leak), auto-promotes universal habits at ≥2 projects, clusters mature instincts into skills, and preserves state across context compaction |
+| **WAL & Real-Time Watch** | **Checksummed Append-Only WAL + Stat-Cached `watch` Engine** | Persists high-frequency mutations in $O(1)$ microseconds (`228.9×` faster than full snapshot rewrite) with crash-tail recovery, atomic compaction, and sub-millisecond live workspace sync + `AgentShield`/`Drift`/`DOX` alerts |
+| **Live A/B & External Evals** | **Subprocess CLI `live-ab` + `LoCoMo` / `LongMemEval` / `SWE-bench`** | Evaluates real agent harnesses head-to-head with Exact `McNemar`, Bootstrap 95% CI & token-savings tracking, and ingests standard external benchmark datasets natively |
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -149,9 +151,9 @@ flowchart TD
 <!-- BENCHMARKS -->
 ## Benchmarks
 
-Measured deterministically across **18 adversarial evaluation tracks** (`cargo run --release --bin agent-wiki-bench`) against standard harness baselines (`FlatBM25`, `HybridRRF`, `BinaryGraphPPR`). See the full `v1 → v11` iteration log in [docs/BENCHMARK_LOG.md](docs/BENCHMARK_LOG.md).
+Measured deterministically across **20 adversarial evaluation tracks** (`cargo run --release --bin agent-wiki-bench`) against standard harness baselines (`FlatBM25`, `HybridRRF`, `BinaryGraphPPR`). See the full `v1 → v12` iteration log in [docs/BENCHMARK_LOG.md](docs/BENCHMARK_LOG.md).
 
-| Track & Metric | FlatBM25 (FTS5-like) | HybridRRF (QMD-like) | BinaryGraphPPR (GraphRAG-like) | **`agent_wiki_rs` v0.0.6** |
+| Track & Metric | FlatBM25 (FTS5-like) | HybridRRF (QMD-like) | BinaryGraphPPR (GraphRAG-like) | **`agent_wiki_rs` v0.0.7** |
 |---|---:|---:|---:|---:|
 | **T1 — Multi-Hop Recall@5 / MRR / NDCG@10** | 44.4% / 0.173 / 0.275 | 47.2% / 0.179 / 0.272 | 80.6% / 0.319 / 0.516 | **100.0% / 0.944 / 0.961** |
 | **T1 — 3-Hop Hit@5 / Hub-Clean%** | 50.0% / 77.8% | 60.0% / 77.8% | 40.0% / 44.4% | **100.0% / 100.0%** |
@@ -163,8 +165,8 @@ Measured deterministically across **18 adversarial evaluation tracks** (`cargo r
 | **T4 — Cumulative Regret (↓) / Adapt Lag (↓)** | 84.40 / 20.0ep | 84.40 / 20.0ep | 84.40 / 20.0ep | **5.62 / 0.7ep** |
 | **T4B — Context Split (PG / SQLite) + Pitfall** | — | — | — | **100% / 100% / Blocked** |
 | **T5 — Held-Out Lift / Harmful Candidate Gate** | — | — | — | **0.930 → 1.000 / Rejected 1/1** |
-| **T6 — Search p50 (500 / 2k / 5k / 10k nodes)** | — | — | — | **602µs / 875µs / 1.86ms / 2.25ms** |
-| **T6 — Dream Consolidation (5k / 10k nodes)** | — | — | — | **36.0 ms / 56.2 ms** |
+| **T6 — Search p50 (500 / 2k / 5k / 10k nodes)** | — | — | — | **593µs / 878µs / 1.47ms / 2.05ms** |
+| **T6 — Dream Consolidation (5k / 10k nodes)** | — | — | — | **28.8 ms / 55.8 ms** |
 | **T7 — Auto-Transcript Temporal / Synonym@3** | 33.3% / 0.0% | 33.3% / 12.5% | — | **100.0% / 100.0%** |
 | **T7 — Cross-Session Hop / Abstention Safety** | 50.0% / 68.8% | 50.0% / 77.1% | — | **100.0% / 100.0%** |
 | **T8 — Repo Incremental Sync QA / Skip** | — | — | — | **100.0% / 5/5 (0.37ms)** |
@@ -178,6 +180,8 @@ Measured deterministically across **18 adversarial evaluation tracks** (`cargo r
 | **T16 — 3-Stream Drift F1 / Patterns / Router Acc / Packaged** | — | — | — | **1.000 / 5 / 100.0% / 28 files** |
 | **T17 — SmartCrusher JSON / Log / Code / Anomalies / KV-Cache Hit** | 0% / 0% / 0% / — / 0% | — | — | **92.7% / 94.2% / 69.9% / 100% / 100%** |
 | **T18 — DOX Chain / DOX Guards / OKF v0.3 Valid & Round-Trip** | — | — | — | **100% / 100% / Exact & 100%** |
+| **T19 — WAL Write Speedup (2.5k) / Crash Recovery / Watch Acc** | — | — | — | **228.9× (`65µs`) / Exact / 100% (`0.08ms`)** |
+| **T20 — Live CLI A/B (`McNemar` p) / LoCoMo / LongMemEval / SWE-bench** | — | — | — | **12.5→100% (`p=.0156`, -80.6% tok) / 100 / 100 / 100%** |
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -211,7 +215,7 @@ Measured deterministically across **18 adversarial evaluation tracks** (`cargo r
    ```sh
    cargo test
    ```
-4. Reproduce the full 18-track benchmark suite
+4. Reproduce the full 20-track benchmark suite
    ```sh
    cargo run --release --bin agent-wiki-bench
    ```
@@ -259,7 +263,16 @@ Measured deterministically across **18 adversarial evaluation tracks** (`cargo r
 ./target/release/agent-wiki sleep --harvest .agent_wiki --project my_app
 ./target/release/agent-wiki package-skills ./agent_skills_pack --project my_app --target all
 
-# 8. Instincts, hooks, impact, DeepResearch, C4 wiki, HTTP viewer (/api/dox, /api/okf, /api/drift) & CI eval
+# 8. O(1) WAL persistence, real-time watcher, live CLI A/B & external dataset benchmarks
+./target/release/agent-wiki retain fact "Cache Rule" "Always verify checksums" --wal
+./target/release/agent-wiki wal-status
+./target/release/agent-wiki compact-wal
+./target/release/agent-wiki watch . --interval-ms 1500 --dox-verify
+./target/release/agent-wiki live-ab tasks.json --cmd-a "baseline_agent" --cmd-b "wiki_agent" --require-sig
+./target/release/agent-wiki ingest-dataset locomo locomo_sample.json --eval
+./target/release/agent-wiki ingest-dataset longmemeval longmemeval.jsonl --eval
+
+# 9. Instincts, hooks, impact, DeepResearch, C4 wiki, HTTP viewer (/api/wal, /api/dox, /api/okf, /api/drift) & CI eval
 ./target/release/agent-wiki instinct observe my_app rust "editing Cargo.toml" "run cargo clippy --all-targets"
 ./target/release/agent-wiki install-hooks claude my_app
 ./target/release/agent-wiki impact --git .
@@ -272,7 +285,7 @@ Measured deterministically across **18 adversarial evaluation tracks** (`cargo r
 
 ### MCP Server Integration
 
-`agent-wiki mcp` runs a built-in JSON-RPC 2.0 **Model Context Protocol (MCP)** stdio server exposing **23 tools** (`wiki_pack`, `wiki_search`, `wiki_retain`, `wiki_feedback`, `wiki_reflect`, `wiki_inspect`, `wiki_sync`, `wiki_ingest_transcript`, `wiki_lint`, `wiki_file_back`, `wiki_research`, `wiki_compile_wiki`, `wiki_topology`, `wiki_impact`, `wiki_shield`, `wiki_instinct`, `wiki_drift`, `wiki_skill_opt`, `wiki_package_skills`, `wiki_compress`, `wiki_retrieve_cached`, `wiki_dox_resolve`, `wiki_okf_export`) with automatic file side-channel spillover and reversible CCR cache.
+`agent-wiki mcp` runs a built-in JSON-RPC 2.0 **Model Context Protocol (MCP)** stdio server exposing **25 tools** (`wiki_pack`, `wiki_search`, `wiki_retain`, `wiki_feedback`, `wiki_reflect`, `wiki_inspect`, `wiki_sync`, `wiki_ingest_transcript`, `wiki_lint`, `wiki_file_back`, `wiki_research`, `wiki_compile_wiki`, `wiki_topology`, `wiki_impact`, `wiki_shield`, `wiki_instinct`, `wiki_drift`, `wiki_skill_opt`, `wiki_package_skills`, `wiki_compress`, `wiki_retrieve_cached`, `wiki_dox_resolve`, `wiki_okf_export`, `wiki_wal_compact`, `wiki_watch_tick`) with $O(1)$ WAL durability, automatic file side-channel spillover, and reversible CCR cache.
 
 Drop it into **Claude Code**, **Codex CLI**, **OpenCode**, **Hermes Agent**, or **Oh My Pi**:
 
@@ -346,11 +359,13 @@ _For architectural specifications and mathematical derivations, see [docs/RESEAR
 - [x] Universal multi-harness skill compiler (`Claude`/`Codex`/`OpenCode`/`Cursor`/`llms.txt`) with auto-split Master Router Skill and C3.1 static design-pattern detection
 - [x] Project-scoped atomic instincts, confidence decay, >=2-project global promotion, lifecycle hooks (`SessionStart`, `observe`, `PreCompact`, `SessionEnd`), and declarative CI `eval` harness
 - [x] 3-pass iterative `DeepResearch`, Tarjan/Kahn topology, reverse-dependency blast-radius `impact`, deterministic Mermaid (`C4`/`sequenceDiagram`/`erDiagram`), incremental C4 `compile-wiki` (`8_DRIFT_REPORT.md`, `9_HOW_TO_GUIDES.md`, `llms.txt`), static HTML site export & local HTTP viewer (`serve`)
-- [x] Lossless v5 persistence of `SyncManifest`, instincts, rejected-edit tabu buffer, OKF resource URIs & custom frontmatter, episodes, operation log, and unresolved links
-- [x] 18-track comparative benchmark suite scaling to 10,000+ nodes
+- [x] Lossless v5 persistence + checksummed append-only WAL (`228.9×` faster incremental writes), crash-tail recovery & atomic snapshot compaction
+- [x] Real-time polling filesystem watcher (`agent-wiki watch`) with incremental sync, `AgentShield`, `DriftDetector`, and `DOX` verification
+- [x] Live subprocess CLI A/B evaluation runner (`agent-wiki live-ab`) & pure-`std` `LoCoMo` / `LongMemEval` / `SWE-bench` dataset adapters
+- [x] Automated CI quality gates & cross-platform prebuilt binary GitHub Releases (`.github/workflows/ci.yml`, `.github/workflows/release.yml`)
+- [x] 20-track comparative benchmark suite scaling to 10,000+ nodes & 25-tool MCP server
 - [ ] Optional TLS (`https://`) feature flag for remote OpenAI/Anthropic embedding & extraction APIs
-- [ ] Live filesystem watcher daemon (`agent-wiki watch`) for real-time IDE/harness sync
-- [ ] End-to-end live-LLM harness evaluation harness on public LoCoMo & LongMemEval JSONL datasets
+- [ ] Published crates.io release & Homebrew tap formula for one-line global installs
 
 See the [open issues](https://github.com/aswin402/agent_wiki_rs/issues) for a full list of proposed features and known issues.
 
@@ -406,8 +421,8 @@ Design ideas and algorithmic inspirations synthesized from across the AI agent &
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- MARKDOWN LINKS & IMAGES -->
-[release-shield]: https://img.shields.io/badge/version-v0.0.6-F97316?style=for-the-badge
-[release-url]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.6
+[release-shield]: https://img.shields.io/badge/version-v0.0.7-F97316?style=for-the-badge
+[release-url]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.7
 [repo-url]: https://github.com/aswin402/agent_wiki_rs
 [zero-deps-shield]: https://img.shields.io/badge/dependencies-0_crates-10B981?style=for-the-badge
 [contributors-shield]: https://img.shields.io/github/contributors/aswin402/agent_wiki_rs.svg?style=for-the-badge

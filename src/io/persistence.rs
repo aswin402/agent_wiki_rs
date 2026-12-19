@@ -372,12 +372,23 @@ pub fn save_full_snapshot(
         ("sync_manifest", manifest_obj),
     ]);
 
-    if let Some(parent) = path.as_ref().parent()
+    let target = path.as_ref();
+    if let Some(parent) = target.parent()
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, root.to_json_string())?;
+    let tmp_name = format!(
+        "{}.tmp.{}",
+        target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("snapshot.json"),
+        std::process::id()
+    );
+    let tmp_path = target.with_file_name(tmp_name);
+    fs::write(&tmp_path, root.to_json_string())?;
+    fs::rename(&tmp_path, target)?;
     Ok(())
 }
 
@@ -822,7 +833,7 @@ fn map_id_array(val: Option<&JsonValue>, id_map: &BTreeMap<u64, NodeId>) -> Vec<
         .unwrap_or_default()
 }
 
-fn extract_str_array(val: Option<&JsonValue>) -> Vec<String> {
+pub(crate) fn extract_str_array(val: Option<&JsonValue>) -> Vec<String> {
     val.and_then(JsonValue::as_array)
         .map(|arr| {
             arr.iter()
@@ -855,7 +866,7 @@ pub(crate) fn parse_trust(s: &str) -> SourceTrust {
     }
 }
 
-fn parse_status(s: &str) -> NodeStatus {
+pub(crate) fn parse_status(s: &str) -> NodeStatus {
     match s {
         "candidate" => NodeStatus::Candidate,
         "superseded" => NodeStatus::Superseded,
@@ -865,7 +876,7 @@ fn parse_status(s: &str) -> NodeStatus {
     }
 }
 
-fn parse_edge_kind(s: &str) -> EdgeKind {
+pub(crate) fn parse_edge_kind(s: &str) -> EdgeKind {
     match s {
         "evidence" => EdgeKind::Evidence,
         "fact_relation" => EdgeKind::FactRelation,
@@ -889,7 +900,7 @@ fn parse_edge_kind(s: &str) -> EdgeKind {
     }
 }
 
-fn parse_role(s: &str) -> ParticipantRole {
+pub(crate) fn parse_role(s: &str) -> ParticipantRole {
     match s {
         "subject" => ParticipantRole::Subject,
         "object" => ParticipantRole::Object,

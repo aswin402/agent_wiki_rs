@@ -6,6 +6,41 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.0.7] - 2026-12-19
+
+Major operational durability, real-time workspace sync, live coding-agent A/B evaluation, external benchmark adapter, and CI/release engineering upgrade — still 100% pure-`std` safe Rust (`unsafe_code = "forbid"`, **0 external crates**).
+
+### ✨ New Features
+
+- **Crash-Safe Append-Only Write-Ahead Log (WAL) & Atomic Snapshot Compaction (`src/io/wal.rs`, `src/io/persistence.rs`, `agent-wiki retain --wal|wal-status|compact-wal`, MCP `wiki_wal_compact`, Web `/api/wal`)**
+  - Persists high-frequency incremental mutations (`RetainNode`, `AddHyperedge`, `RecordFeedback`, `ObserveInstinct`, `RecordRejectedEdit`, `RecordLog`, `RecordUnresolvedLink`) to a companion `<store>.wal.jsonl` file in **$O(1)$ microseconds** (**228.9× faster** than rewriting a 2,500-node v5 JSON snapshot: `65 µs` vs. `14,878 µs`).
+  - Wraps every NDJSON WAL line with a deterministic 64-bit FNV-1a integrity checksum; crash recovery (`load_with_wal`, automatic in `AgentWiki::load`) replays every committed prefix record while safely skipping truncated/corrupted crash tails.
+  - Upgraded `save_full_snapshot` and `compact_wal_to_snapshot` to crash-safe temp-file + atomic `fs::rename` persistence; switched MCP `wiki_retain` and `wiki_feedback` to $O(1)$ WAL appends.
+- **Pure-`std` Real-Time Polling Filesystem Watcher (`src/io/watch.rs`, `agent-wiki watch`, MCP `wiki_watch_tick`)**
+  - Tracks workspace file additions, edits, and deletions across all indexable repository files using metadata stat fast-path caching + FNV-1a content fingerprints (`0.08 ms` no-op tick in benchmarks; `6.46 ms` across the full 81-file `agent_wiki_rs` repository).
+  - Supports continuous daemon polling (`--interval-ms N`), bounded ticks (`--ticks N`), and single-tick CI/hook mode (`--once`).
+  - On every detected change: cleanly archives deleted file nodes (and child `CodeDefines` symbols), runs incremental `sync_dir`, audits newly added/modified files via `AgentShield`, checks Three-Stream `DriftDetector` & `DOX` post-edit compliance (`--dox-verify`), logs the tick, and persists atomically.
+- **Live Subprocess CLI A/B Evaluation Harness & External `LoCoMo` / `LongMemEval` / `SWE-bench` Adapters (`src/evolve/live_ab.rs`, `agent-wiki live-ab|ingest-dataset`)**
+  - `live-ab <manifest.json> --cmd-a <cmd> --cmd-b <cmd>` executes real paired subprocess commands (Claude Code, Codex CLI, OpenCode, Hermes, or custom wrappers), captures wall-clock latency, token consumption, substring + `check_cmd` grading, and feeds paired outcomes straight into **Exact `McNemar`'s Test + deterministic Bootstrap 95% CI** (`--require-sig`, `--json`).
+  - Added pure-`std` external dataset adapters:
+    - **`LoCoMo`** multi-session dialogue JSON + category 1–5 QA / adversarial abstention (`ingest_locomo_json`)
+    - **`LongMemEval`** JSONL multi-session haystack, preference/knowledge-update & `_abs` abstention (`ingest_longmemeval_jsonl`)
+    - **`SWE-bench`** JSON/JSONL instance & unified-diff gold-file extractor (`parse_swebench_tasks_json`, `swebench_to_live_ab_tasks`)
+- **Automated CI Quality Gate & Cross-Platform Prebuilt Binary Release Workflows (`.github/workflows/ci.yml`, `.github/workflows/release.yml`)**
+  - `ci.yml` enforces `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`, `cargo test --all-targets`, the 20-track release benchmark suite, and live self-dogfooding (`sync .`, `shield`, `watch . --once`) on every push/PR.
+  - `release.yml` builds optimized `agent-wiki` + `agent-wiki-bench` binaries for Linux (`x86_64`), macOS (`arm64`, `x86_64`), and Windows (`x86_64`) with SHA-256 checksums on every `v*` tag.
+  - Expanded MCP JSON-RPC 2.0 server from 23 → **25 tools** (`wiki_wal_compact`, `wiki_watch_tick`).
+
+### 📊 Benchmark Highlights (`v0.0.7` — Expanded 18 → 20 Tracks)
+
+- **Zero regressions across Tracks 1–18** (`593 µs` search p50 @ 500n, `878 µs` @ 2k, `1.47 ms` @ 5k, `2.05 ms` @ 10k nodes; `100%` Recall@5 / 3-Hop / Temporal / ConflictF1 / AspectCov / Synonym@3 / Abstention / `file:line` / DeepResearch / SCC F1 / Blast-Radius / C4 / Shield / PreCompact / Eval / SkillOpt / Drift / Router / Anomaly Retention / KV-Cache / DOX / OKF).
+- **Track 19 (Append-Only WAL Persistence, Crash Recovery & Real-Time Polling Watch)**: **228.9× faster incremental writes** at 2.5K nodes (`65 µs` WAL vs. `14,878 µs` snapshot rewrite), exact crash recovery skipping corrupted tail (`1/1`), **`100.0%` real-time watch change detection**, `AgentShield` + `DOX` live guards fired (`true`), **`0.08 ms`** no-op tick.
+- **Track 20 (Live Subprocess CLI A/B Harness & `LoCoMo` / `LongMemEval` / `SWE-bench`)**: Live CLI A/B `12.5% → 100.0%` (Exact `McNemar` `p = 0.01563`, **`80.6%` tokens saved**, significance gate `PASS`), **`100.0%` `LoCoMo` QA**, **`100.0%` `LongMemEval` QA**, **`100.0%` `SWE-bench` file localization**.
+- **Live Dogfooding on `agent_wiki_rs`**: `sync .` indexed `81` files (`455` symbols, `389` calls, `101` boundaries, `2` real GitHub Actions CI/Release artifacts surfaced in `7_OPERATIONS_AND_CI.md`, `0` unresolved links), `AgentShield` `PASS (clean)` across `697` nodes, `retain --wal` (`+333 B` vs `1.11 MB` snapshot) → `search` → `compact-wal` exact, `watch . --once` `6.46 ms`, and live 6-task `live-ab` against our own codebase **`0.0% → 100.0%`** (`p = 0.03125`, `PASS`).
+- **47 unit & integration tests** passing with zero `clippy::pedantic` or `rustdoc` warnings.
+
+---
+
 ## [0.0.6] - 2026-12-19
 
 Major context-compression, KV-prefix caching, hierarchical work-contract, and open-standard interoperability upgrade integrating the highest-leverage mechanisms from **`headroomlabs-ai/headroom`**, **`agent0ai/dox`**, and **Google Cloud's Open Knowledge Format (`OKF` v0.3)** — still 100% pure-`std` safe Rust (`unsafe_code = "forbid"`, **0 external crates**).

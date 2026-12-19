@@ -26,6 +26,8 @@ use crate::io::json::JsonValue;
 use crate::io::okf::export_okf_bundle;
 use crate::io::persistence::{parse_kind, parse_node_id, parse_trust, save_full_snapshot};
 use crate::io::skill_packager::{SkillPackageConfig, SkillPackageTarget, package_agent_skills};
+use crate::io::wal::{WalOp, append_wal_op, compact_wal_to_snapshot, inspect_wal};
+use crate::io::watch::{WatchConfig, WatchState, watch_once};
 use crate::model::node::estimate_tokens;
 use crate::model::{ClaimKey, NodeDraft, Timestamp};
 use crate::retrieval::{
@@ -125,7 +127,7 @@ pub fn run_mcp_stdio(
                         "serverInfo",
                         JsonValue::object(vec![
                             ("name", JsonValue::String("agent-wiki-rs".to_string())),
-                            ("version", JsonValue::String("0.0.6".to_string())),
+                            ("version", JsonValue::String("0.0.7".to_string())),
                         ]),
                     ),
                 ]),
@@ -231,7 +233,7 @@ fn handle_tool_call(
             match sync_directory(store, manifest, dir, now) {
                 Ok(rep) => {
                     if let Some(p) = snapshot_path {
-                        let _ = save_full_snapshot(store, manifest, p);
+                        let _ = compact_wal_to_snapshot(store, manifest, p);
                     }
                     format!(
                         "synced dir='{}': scanned={}, synced={} (code={}, symbols={}), skipped={}, claims={}, edges={}, unresolved={}",
@@ -310,10 +312,11 @@ fn handle_tool_call(
                 draft = draft.with_claim(ClaimKey::new(sub, pred, scope, val));
             }
 
+            let wal_draft = draft.clone();
             match retain_node(store, draft) {
                 Ok(outcome) => {
                     if let Some(p) = snapshot_path {
-                        let _ = save_full_snapshot(store, manifest, p);
+                        let _ = append_wal_op(p, &WalOp::RetainNode(wal_draft));
                     }
                     format!(
                         "retained {} (action={:?}, superseded={:?}, conflict={})",
@@ -359,10 +362,11 @@ fn handle_tool_call(
                     .map(ToString::to_string),
                 failure_context_nodes: id_list(args.and_then(|a| a.field("failure_context_nodes"))),
             };
+            let wal_fb = fb.clone();
             match record_episode_feedback(store, fb) {
                 Ok(sum) => {
                     if let Some(p) = snapshot_path {
-                        let _ = save_full_snapshot(store, manifest, p);
+                        let _ = append_wal_op(p, &WalOp::RecordFeedback(wal_fb));
                     }
                     format!(
                         "recorded {} (procedures={}, reinforced={}, edges={})",
@@ -378,7 +382,7 @@ fn handle_tool_call(
         "wiki_reflect" => {
             let report = run_dream_cycle(store, now, DreamConfig::default());
             if let Some(p) = snapshot_path {
-                let _ = save_full_snapshot(store, manifest, p);
+                let _ = compact_wal_to_snapshot(store, manifest, p);
             }
             format!(
                 "dream complete: merged={} ({}t freed), archived_skills={}, communities={}, wiki_hubs={}, induced_workflows={}, conflicts={}",
@@ -874,6 +878,84 @@ fn handle_tool_call(
                 Err(err) => format!("wiki_okf_export error: {err}"),
             }
         }
+        "wiki_wal_compact" => {
+            let action = args
+                .and_then(|a| a.field("action"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("compact");
+            if let Some(p) = snapshot_path {
+                if action == "status" {
+                    match inspect_wal(p) {
+                        Ok(st) => format!(
+                            "WAL status: snapshot={} ({}B), wal={} ({}B), pending_records={}, corrupted_lines={}",
+                            st.snapshot_exists,
+                            st.snapshot_bytes,
+                            st.wal_exists,
+                            st.wal_bytes,
+                            st.pending_records,
+                            st.corrupted_lines
+                        ),
+                        Err(err) => format!("wiki_wal_compact error: {err}"),
+                    }
+                } else {
+                    match compact_wal_to_snapshot(store, manifest, p) {
+                        Ok(rep) => format!(
+                            "Compacted WAL: records={}, wal_bytes_freed={}, snapshot_bytes={}, nodes={}, edges={}",
+                            rep.records_compacted,
+                            rep.wal_bytes_freed,
+                            rep.snapshot_bytes,
+                            rep.nodes_total,
+                            rep.edges_total
+                        ),
+                        Err(err) => format!("wiki_wal_compact error: {err}"),
+                    }
+                }
+            } else {
+                "wiki_wal_compact requires an active snapshot_path".to_string()
+            }
+        }
+        "wiki_watch_tick" => {
+            let dir = args
+                .and_then(|a| a.field("dir"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or(".");
+            let run_shield = args
+                .and_then(|a| a.field("run_shield"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(true);
+            let run_drift = args
+                .and_then(|a| a.field("run_drift"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(true);
+            let run_dox_verify = args
+                .and_then(|a| a.field("run_dox_verify"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let mut state = WatchState::from_manifest(manifest);
+            let cfg = WatchConfig {
+                max_ticks: Some(1),
+                run_shield,
+                run_drift,
+                run_dox_verify,
+                persist_snapshot_path: snapshot_path.map(Path::to_path_buf),
+                ..WatchConfig::default()
+            };
+            let mut tmp_wiki = crate::AgentWiki {
+                store: std::mem::take(store),
+                engine: std::mem::take(engine),
+                sync_manifest: std::mem::take(manifest),
+                ccr: std::mem::take(ccr),
+            };
+            let res = watch_once(&mut tmp_wiki, dir, &mut state, &cfg, now);
+            *store = tmp_wiki.store;
+            *engine = tmp_wiki.engine;
+            *manifest = tmp_wiki.sync_manifest;
+            *ccr = tmp_wiki.ccr;
+            match res {
+                Ok(rep) => rep.to_summary_line(),
+                Err(err) => format!("wiki_watch_tick error: {err}"),
+            }
+        }
         _ => format!("unknown tool: {tool}"),
     };
 
@@ -979,6 +1061,14 @@ fn tool_manifest() -> JsonValue {
         tool_def(
             "wiki_okf_export",
             "Export the hypergraph as a Git-native Google Cloud Open Knowledge Format (OKF v0.3) bundle with index.md hierarchy and resource URIs.",
+        ),
+        tool_def(
+            "wiki_wal_compact",
+            "Inspect companion append-only WAL status or atomically compact pending WAL records into a clean v5 JSON snapshot.",
+        ),
+        tool_def(
+            "wiki_watch_tick",
+            "Run a deterministic real-time workspace watch tick to detect added/edited/removed files, sync incrementally, and run AgentShield, Drift, and DOX checks.",
         ),
     ];
     JsonValue::object(vec![("tools", JsonValue::Array(tools))])

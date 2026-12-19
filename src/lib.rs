@@ -30,14 +30,16 @@ use std::path::Path;
 use crate::error::Result;
 use crate::evolve::{
     AbEvalConfig, AbEvalReport, DreamConfig, DreamReport, DriftConfig, DriftReport,
-    EpisodeFeedback, EvalCase, EvalSuiteReport, FeedbackSummary, FileBackOutcome, FileBackRequest,
-    GateDecision, InstinctConfig, InstinctDecayReport, InstinctEvolveReport,
-    InstinctObservationOutcome, LintConfig, LintReport, MetaTuneReport, PairedObservation,
-    ReplayCase, ShieldReport, SkillEvalCase, SkillOptConfig, SkillOptReport, SkillPatch,
-    attach_drift_edges, decay_and_prune_instincts, detect_doc_code_drift,
-    enforce_shield_quarantine, evaluate_paired_ab, evolve_instincts_to_skills, file_back_synthesis,
+    EpisodeFeedback, EvalCase, EvalSuiteReport, ExternalDatasetReport, ExternalQaCase,
+    ExternalQaEvalReport, FeedbackSummary, FileBackOutcome, FileBackRequest, GateDecision,
+    InstinctConfig, InstinctDecayReport, InstinctEvolveReport, InstinctObservationOutcome,
+    LintConfig, LintReport, LiveAbConfig, LiveAbReport, LiveAbTask, MetaTuneReport,
+    PairedObservation, ReplayCase, ShieldReport, SkillEvalCase, SkillOptConfig, SkillOptReport,
+    SkillPatch, attach_drift_edges, decay_and_prune_instincts, detect_doc_code_drift,
+    enforce_shield_quarantine, evaluate_external_qa, evaluate_paired_ab,
+    evolve_instincts_to_skills, file_back_synthesis, ingest_locomo_json, ingest_longmemeval_jsonl,
     meta_tune_weights, observe_instinct, optimize_skill_text, record_episode_feedback,
-    run_dream_cycle, run_eval_suite, run_structural_lint, scan_store_security,
+    run_dream_cycle, run_eval_suite, run_live_ab_suite, run_structural_lint, scan_store_security,
     validate_and_promote_candidates,
 };
 use crate::graph::{
@@ -52,7 +54,8 @@ use crate::io::{
     AdoptReport, CompileWikiReport, DoxCompileReport, DoxComplianceReport, DoxResolution,
     HarvestReport, OkfExportReport, OkfImportReport, OkfValidationReport, RollbackReport,
     SkillPackageConfig, SkillPackageReport, StagedFile, StagedProposalManifest, StaticSiteReport,
-    WikiVerbosity,
+    WalCompactionReport, WalOp, WalReplayReport, WalStatus, WatchConfig, WatchState,
+    WatchTickReport, WikiVerbosity,
 };
 use crate::model::{
     BiTemporal, EdgeId, EdgeKind, NodeDraft, NodeId, Opinion, Participant, Timestamp,
@@ -481,15 +484,83 @@ impl AgentWiki {
         io::save_full_snapshot(&self.store, &self.sync_manifest, path)
     }
 
-    /// Loads an [`AgentWiki`] (including sync manifest, episodes, log, and unresolved links).
+    /// Appends a single incremental mutation to the companion WAL file in $O(1)$ time.
+    pub fn append_wal(snapshot_path: impl AsRef<Path>, op: &WalOp) -> Result<usize> {
+        io::append_wal_op(snapshot_path, op)
+    }
+
+    /// Inspects snapshot and companion WAL sizes and pending record counts.
+    pub fn inspect_wal(snapshot_path: impl AsRef<Path>) -> Result<WalStatus> {
+        io::inspect_wal(snapshot_path)
+    }
+
+    /// Atomically compacts the current in-memory state into a fresh v5 snapshot and removes the WAL.
+    pub fn compact_wal(&self, snapshot_path: impl AsRef<Path>) -> Result<WalCompactionReport> {
+        io::compact_wal_to_snapshot(&self.store, &self.sync_manifest, snapshot_path)
+    }
+
+    /// Loads an [`AgentWiki`] from snapshot + companion WAL and returns both the wiki and replay telemetry.
+    pub fn load_with_wal(path: impl AsRef<Path>) -> Result<(Self, WalReplayReport)> {
+        let (store, sync_manifest, replay) = io::load_full_with_wal(path)?;
+        Ok((
+            Self {
+                store,
+                engine: RetrievalEngine::default(),
+                sync_manifest,
+                ccr: CcrCache::new(),
+            },
+            replay,
+        ))
+    }
+
+    /// Loads an [`AgentWiki`] (including sync manifest, episodes, log, unresolved links, and any WAL tail).
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
-        let (store, sync_manifest) = io::load_full_snapshot(path)?;
-        Ok(Self {
-            store,
-            engine: RetrievalEngine::default(),
-            sync_manifest,
-            ccr: CcrCache::new(),
-        })
+        let (wiki, _) = Self::load_with_wal(path)?;
+        Ok(wiki)
+    }
+
+    /// Runs a single deterministic real-time watcher tick over `root`.
+    pub fn watch_once(
+        &mut self,
+        root: impl AsRef<Path>,
+        state: &mut WatchState,
+        cfg: &WatchConfig,
+        now: Timestamp,
+    ) -> Result<WatchTickReport> {
+        io::watch_once(self, root, state, cfg, now)
+    }
+
+    /// Runs paired live subprocess CLI A/B evaluation with Exact `McNemar` + Bootstrap 95% CI.
+    pub fn run_live_ab(tasks: &[LiveAbTask], cfg: &LiveAbConfig) -> Result<LiveAbReport> {
+        run_live_ab_suite(tasks, cfg)
+    }
+
+    /// Ingests standard `LoCoMo` multi-session conversation JSON + QA cases into bi-temporal memory.
+    pub fn ingest_locomo(
+        &mut self,
+        raw_json: &str,
+        base_ts: Timestamp,
+    ) -> Result<ExternalDatasetReport> {
+        ingest_locomo_json(self, raw_json, base_ts)
+    }
+
+    /// Ingests standard `LongMemEval` JSONL/JSON records into bi-temporal memory.
+    pub fn ingest_longmemeval(
+        &mut self,
+        raw_jsonl: &str,
+        base_ts: Timestamp,
+    ) -> Result<ExternalDatasetReport> {
+        ingest_longmemeval_jsonl(self, raw_jsonl, base_ts)
+    }
+
+    /// Evaluates external `LoCoMo` / `LongMemEval` [`ExternalQaCase`]s with abstention safety.
+    #[must_use]
+    pub fn eval_external_qa(
+        &mut self,
+        cases: &[ExternalQaCase],
+        top_k: usize,
+    ) -> ExternalQaEvalReport {
+        evaluate_external_qa(self, cases, top_k)
     }
 
     /// Exports a Karpathy-style Markdown wiki + `SKILL.md` tree to `dir`.

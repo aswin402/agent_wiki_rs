@@ -1,0 +1,1052 @@
+//! Crash-safe append-only Write-Ahead Log (WAL) and atomic snapshot compaction.
+//!
+//! Enables $O(1)$ microsecond incremental durability on high-frequency mutations
+//! (`retain`, `link`, `feedback`, `observe_instinct`, `record_rejected_edit`, `record_log`)
+//! instead of re-serializing the entire hypergraph JSON snapshot on every turn.
+//!
+//! Each WAL entry is stored as a single NDJSON line wrapped with a deterministic
+//! 64-bit FNV-1a integrity checksum (`checksum` over the canonical payload JSON).
+//! During recovery ([`replay_wal_into_store`]), any truncated or corrupted trailing
+//! line left by an abrupt process crash is safely skipped without losing previously
+//! committed operations.
+
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+
+use crate::error::{Result, WikiError};
+use crate::evolve::{
+    EpisodeFeedback, InstinctConfig, RejectedEdit, observe_instinct, record_episode_feedback,
+};
+use crate::graph::{EpisodeOutcome, HypergraphStore, retain_node};
+use crate::ingest::SyncManifest;
+use crate::io::json::JsonValue;
+use crate::io::persistence::{
+    extract_str_array, load_full_snapshot, parse_edge_kind, parse_kind, parse_node_id, parse_role,
+    parse_status, parse_trust, save_full_snapshot,
+};
+use crate::model::{
+    BiTemporal, ClaimKey, EdgeKind, NodeDraft, NodeId, Opinion, Participant, Timestamp,
+};
+
+const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0100_0000_01b3;
+
+/// Typed incremental mutation persisted to the append-only WAL.
+#[derive(Debug, Clone)]
+pub enum WalOp {
+    /// Retains a node through formal AGM belief revision & Subjective Logic fusion.
+    RetainNode(NodeDraft),
+    /// Adds a typed n-ary bi-temporal hyperedge.
+    AddHyperedge {
+        /// Typed hyperedge kind.
+        kind: EdgeKind,
+        /// Human-readable relation label.
+        label: String,
+        /// Role-tagged node participants (`len >= 2`).
+        participants: Vec<Participant>,
+        /// Static structural edge weight.
+        base_weight: f64,
+        /// Real-world validity start timestamp.
+        valid_from: Timestamp,
+        /// Transaction recording timestamp.
+        tx_from: Timestamp,
+    },
+    /// Applies closed-loop episode feedback (bandits, ACT-R, Hebbian weights, pitfalls).
+    RecordFeedback(EpisodeFeedback),
+    /// Records or reinforces a project-scoped atomic instinct.
+    ObserveInstinct {
+        /// Project scope identifier (or `"global"`).
+        project_id: String,
+        /// Instinct domain (e.g. `"rust"`, `"tdd"`).
+        domain: String,
+        /// Trigger pattern.
+        trigger: String,
+        /// Recommended action.
+        action: String,
+        /// Observation timestamp.
+        timestamp: Timestamp,
+    },
+    /// Records a gate-rejected skill edit into the persistent tabu buffer.
+    RecordRejectedEdit(RejectedEdit),
+    /// Appends a chronological operation entry (`log.md` backing store).
+    RecordLog {
+        /// Operation timestamp.
+        timestamp: Timestamp,
+        /// Operation verb.
+        op: String,
+        /// Short title.
+        title: String,
+        /// Concise detail summary.
+        summary: String,
+    },
+    /// Records an unresolved link reference discovered during ingestion.
+    RecordUnresolvedLink {
+        /// Source node containing the unresolved reference.
+        source: NodeId,
+        /// Missing target title or path.
+        target: String,
+    },
+}
+
+/// Read-only inspection summary of snapshot + WAL files on disk.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WalStatus {
+    /// Path to the base v5 JSON snapshot.
+    pub snapshot_path: PathBuf,
+    /// Path to the companion append-only WAL NDJSON file.
+    pub wal_path: PathBuf,
+    /// Whether the snapshot file exists on disk.
+    pub snapshot_exists: bool,
+    /// Size of the base snapshot file in bytes (`0` if absent).
+    pub snapshot_bytes: u64,
+    /// Whether the WAL file currently exists on disk.
+    pub wal_exists: bool,
+    /// Size of the WAL file in bytes (`0` if absent).
+    pub wal_bytes: u64,
+    /// Number of valid checksum-verified WAL records pending compaction.
+    pub pending_records: usize,
+    /// Number of corrupted/truncated lines detected in the WAL.
+    pub corrupted_lines: usize,
+}
+
+/// Summary returned by [`replay_wal_into_store`] and [`load_full_with_wal`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WalReplayReport {
+    /// Valid WAL operations successfully replayed onto the hypergraph.
+    pub records_replayed: usize,
+    /// Truncated or checksum-invalid lines skipped safely during crash recovery.
+    pub records_skipped_corrupt: usize,
+    /// Total WAL file size read in bytes.
+    pub wal_bytes: u64,
+}
+
+/// Summary returned by [`compact_wal_to_snapshot`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WalCompactionReport {
+    /// Pending WAL records folded into the compacted base snapshot.
+    pub records_compacted: usize,
+    /// WAL bytes reclaimed upon truncation/removal.
+    pub wal_bytes_freed: u64,
+    /// Resulting compacted snapshot file size in bytes.
+    pub snapshot_bytes: u64,
+    /// Total nodes present in the compacted snapshot.
+    pub nodes_total: usize,
+    /// Total hyperedges present in the compacted snapshot.
+    pub edges_total: usize,
+}
+
+/// Returns the deterministic companion WAL path for `snapshot_path`
+/// (e.g. `.agent_wiki/store.json` -> `.agent_wiki/store.wal.jsonl`).
+#[must_use]
+pub fn wal_path_for(snapshot_path: &Path) -> PathBuf {
+    let stem = snapshot_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("store");
+    snapshot_path.with_file_name(format!("{stem}.wal.jsonl"))
+}
+
+/// Appends a single checksummed [`WalOp`] record to the WAL companion file in $O(1)$ time.
+///
+/// Returns the exact number of bytes written (including trailing newline).
+pub fn append_wal_op(snapshot_path: impl AsRef<Path>, op: &WalOp) -> Result<usize> {
+    let wal_path = wal_path_for(snapshot_path.as_ref());
+    if let Some(parent) = wal_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let line = encode_wal_record(op);
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&wal_path)?;
+    file.write_all(line.as_bytes())?;
+    file.write_all(b"\n")?;
+    file.flush()?;
+    Ok(line.len() + 1)
+}
+
+/// Inspects on-disk snapshot and companion WAL statistics without mutating state.
+pub fn inspect_wal(snapshot_path: impl AsRef<Path>) -> Result<WalStatus> {
+    let snap = snapshot_path.as_ref().to_path_buf();
+    let wal = wal_path_for(&snap);
+
+    let (snapshot_exists, snapshot_bytes) = match fs::metadata(&snap) {
+        Ok(m) => (true, m.len()),
+        Err(_) => (false, 0),
+    };
+    let (wal_exists, wal_bytes) = match fs::metadata(&wal) {
+        Ok(m) => (true, m.len()),
+        Err(_) => (false, 0),
+    };
+
+    let mut pending_records = 0_usize;
+    let mut corrupted_lines = 0_usize;
+
+    if wal_exists {
+        let file = fs::File::open(&wal)?;
+        for line_res in BufReader::new(file).lines() {
+            let line = line_res?;
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if decode_wal_record(trimmed).is_ok() {
+                pending_records += 1;
+            } else {
+                corrupted_lines += 1;
+            }
+        }
+    }
+
+    Ok(WalStatus {
+        snapshot_path: snap,
+        wal_path: wal,
+        snapshot_exists,
+        snapshot_bytes,
+        wal_exists,
+        wal_bytes,
+        pending_records,
+        corrupted_lines,
+    })
+}
+
+/// Replays all checksum-valid records from `wal_path` onto `store` in exact append order.
+///
+/// Any truncated or checksum-mismatched lines (e.g. partial writes from an unexpected crash)
+/// are counted in `records_skipped_corrupt` and safely bypassed.
+pub fn replay_wal_into_store(
+    store: &mut HypergraphStore,
+    wal_path: impl AsRef<Path>,
+) -> Result<WalReplayReport> {
+    let wal = wal_path.as_ref();
+    if !wal.exists() {
+        return Ok(WalReplayReport::default());
+    }
+    let wal_bytes = fs::metadata(wal).map_or(0, |m| m.len());
+    let file = fs::File::open(wal)?;
+    let mut report = WalReplayReport {
+        records_replayed: 0,
+        records_skipped_corrupt: 0,
+        wal_bytes,
+    };
+
+    for line_res in BufReader::new(file).lines() {
+        let line = line_res?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match decode_wal_record(trimmed) {
+            Ok(op) => {
+                apply_wal_op(store, op)?;
+                report.records_replayed += 1;
+            }
+            Err(_) => {
+                report.records_skipped_corrupt += 1;
+            }
+        }
+    }
+
+    Ok(report)
+}
+
+/// Loads the base snapshot (if present) and automatically replays any companion WAL records.
+pub fn load_full_with_wal(
+    snapshot_path: impl AsRef<Path>,
+) -> Result<(HypergraphStore, SyncManifest, WalReplayReport)> {
+    let snap = snapshot_path.as_ref();
+    let (mut store, manifest) = if snap.exists() {
+        load_full_snapshot(snap)?
+    } else {
+        (HypergraphStore::new(), SyncManifest::default())
+    };
+    let wal = wal_path_for(snap);
+    let replay = replay_wal_into_store(&mut store, &wal)?;
+    Ok((store, manifest, replay))
+}
+
+/// Atomically writes a fresh compacted v5 snapshot and removes the companion WAL file.
+pub fn compact_wal_to_snapshot(
+    store: &HypergraphStore,
+    manifest: &SyncManifest,
+    snapshot_path: impl AsRef<Path>,
+) -> Result<WalCompactionReport> {
+    let snap = snapshot_path.as_ref();
+    let before = inspect_wal(snap)?;
+    save_full_snapshot(store, manifest, snap)?;
+    if before.wal_exists {
+        fs::remove_file(&before.wal_path)?;
+    }
+    let snapshot_bytes = fs::metadata(snap).map_or(0, |m| m.len());
+    Ok(WalCompactionReport {
+        records_compacted: before.pending_records,
+        wal_bytes_freed: before.wal_bytes,
+        snapshot_bytes,
+        nodes_total: store.node_count(),
+        edges_total: store.edge_count(),
+    })
+}
+
+fn apply_wal_op(store: &mut HypergraphStore, op: WalOp) -> Result<()> {
+    match op {
+        WalOp::RetainNode(draft) => {
+            let _ = retain_node(store, draft)?;
+        }
+        WalOp::AddHyperedge {
+            kind,
+            label,
+            participants,
+            base_weight,
+            valid_from,
+            tx_from,
+        } => {
+            if participants.len() >= 2 && participants.iter().all(|p| store.node(p.node).is_some())
+            {
+                let _ = store.add_hyperedge(
+                    kind,
+                    label,
+                    participants,
+                    base_weight,
+                    Opinion::default(),
+                    BiTemporal::new(valid_from, tx_from),
+                )?;
+            }
+        }
+        WalOp::RecordFeedback(fb) => {
+            let _ = record_episode_feedback(store, fb)?;
+        }
+        WalOp::ObserveInstinct {
+            project_id,
+            domain,
+            trigger,
+            action,
+            timestamp,
+        } => {
+            let _ = observe_instinct(
+                store,
+                &project_id,
+                &domain,
+                &trigger,
+                &action,
+                timestamp,
+                InstinctConfig::default(),
+            );
+        }
+        WalOp::RecordRejectedEdit(edit) => {
+            store.record_rejected_edit(edit);
+        }
+        WalOp::RecordLog {
+            timestamp,
+            op,
+            title,
+            summary,
+        } => {
+            store.record_log(timestamp, op, title, summary);
+        }
+        WalOp::RecordUnresolvedLink { source, target } => {
+            store.record_unresolved_link(source, target);
+        }
+    }
+    Ok(())
+}
+
+fn encode_wal_record(op: &WalOp) -> String {
+    let (op_name, payload) = match op {
+        WalOp::RetainNode(draft) => ("retain_node", encode_node_draft(draft)),
+        WalOp::AddHyperedge {
+            kind,
+            label,
+            participants,
+            base_weight,
+            valid_from,
+            tx_from,
+        } => (
+            "add_hyperedge",
+            JsonValue::object(vec![
+                ("kind", JsonValue::String(kind.as_str().to_string())),
+                ("label", JsonValue::String(label.clone())),
+                (
+                    "participants",
+                    JsonValue::Array(
+                        participants
+                            .iter()
+                            .map(|p| {
+                                JsonValue::object(vec![
+                                    ("node", JsonValue::Number(p.node.raw() as f64)),
+                                    ("role", JsonValue::String(p.role.as_str().to_string())),
+                                    ("weight", JsonValue::Number(p.weight)),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+                ("base_weight", JsonValue::Number(*base_weight)),
+                ("valid_from", JsonValue::Number(valid_from.raw() as f64)),
+                ("tx_from", JsonValue::Number(tx_from.raw() as f64)),
+            ]),
+        ),
+        WalOp::RecordFeedback(fb) => ("record_feedback", encode_feedback(fb)),
+        WalOp::ObserveInstinct {
+            project_id,
+            domain,
+            trigger,
+            action,
+            timestamp,
+        } => (
+            "observe_instinct",
+            JsonValue::object(vec![
+                ("project_id", JsonValue::String(project_id.clone())),
+                ("domain", JsonValue::String(domain.clone())),
+                ("trigger", JsonValue::String(trigger.clone())),
+                ("action", JsonValue::String(action.clone())),
+                ("timestamp", JsonValue::Number(timestamp.raw() as f64)),
+            ]),
+        ),
+        WalOp::RecordRejectedEdit(edit) => (
+            "record_rejected_edit",
+            JsonValue::object(vec![
+                ("fingerprint", JsonValue::String(edit.fingerprint.clone())),
+                ("skill_id", JsonValue::Number(edit.skill_id.raw() as f64)),
+                (
+                    "patch_summary",
+                    JsonValue::String(edit.patch_summary.clone()),
+                ),
+                ("reason", JsonValue::String(edit.reason.clone())),
+                (
+                    "failing_cases",
+                    JsonValue::Array(
+                        edit.failing_cases
+                            .iter()
+                            .cloned()
+                            .map(JsonValue::String)
+                            .collect(),
+                    ),
+                ),
+                (
+                    "rejected_at",
+                    JsonValue::Number(edit.rejected_at.raw() as f64),
+                ),
+            ]),
+        ),
+        WalOp::RecordLog {
+            timestamp,
+            op,
+            title,
+            summary,
+        } => (
+            "record_log",
+            JsonValue::object(vec![
+                ("timestamp", JsonValue::Number(timestamp.raw() as f64)),
+                ("op", JsonValue::String(op.clone())),
+                ("title", JsonValue::String(title.clone())),
+                ("summary", JsonValue::String(summary.clone())),
+            ]),
+        ),
+        WalOp::RecordUnresolvedLink { source, target } => (
+            "record_unresolved_link",
+            JsonValue::object(vec![
+                ("source", JsonValue::Number(source.raw() as f64)),
+                ("target", JsonValue::String(target.clone())),
+            ]),
+        ),
+    };
+
+    let payload_str = payload.to_json_string();
+    let checksum = fnv1a_64_pair(op_name.as_bytes(), payload_str.as_bytes());
+    let envelope = JsonValue::object(vec![
+        ("v", JsonValue::Number(1.0)),
+        ("op", JsonValue::String(op_name.to_string())),
+        ("checksum", JsonValue::String(format!("{checksum:016x}"))),
+        ("payload", payload),
+    ]);
+    envelope.to_json_string()
+}
+
+fn decode_wal_record(line: &str) -> Result<WalOp> {
+    let root = JsonValue::parse(line)?;
+    let op_name = root
+        .field("op")
+        .and_then(JsonValue::as_str)
+        .ok_or_else(|| WikiError::Parse("WAL record missing 'op'".to_string()))?;
+    let expected_hex = root
+        .field("checksum")
+        .and_then(JsonValue::as_str)
+        .ok_or_else(|| WikiError::Parse("WAL record missing 'checksum'".to_string()))?;
+    let payload = root
+        .field("payload")
+        .ok_or_else(|| WikiError::Parse("WAL record missing 'payload'".to_string()))?;
+
+    let payload_str = payload.to_json_string();
+    let actual_hex = format!(
+        "{:016x}",
+        fnv1a_64_pair(op_name.as_bytes(), payload_str.as_bytes())
+    );
+    if actual_hex != expected_hex {
+        return Err(WikiError::Parse(format!(
+            "WAL checksum mismatch: expected {expected_hex}, got {actual_hex}"
+        )));
+    }
+
+    match op_name {
+        "retain_node" => Ok(WalOp::RetainNode(decode_node_draft(payload)?)),
+        "add_hyperedge" => {
+            let kind = parse_edge_kind(
+                payload
+                    .field("kind")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("wiki_link"),
+            );
+            let label = payload
+                .field("label")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string();
+            let base_weight = payload
+                .field("base_weight")
+                .and_then(JsonValue::as_f64)
+                .unwrap_or(1.0);
+            let valid_from = Timestamp(
+                payload
+                    .field("valid_from")
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(0),
+            );
+            let tx_from = Timestamp(
+                payload
+                    .field("tx_from")
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(0),
+            );
+            let mut participants = Vec::new();
+            if let Some(arr) = payload.field("participants").and_then(JsonValue::as_array) {
+                for p in arr {
+                    if let Some(nid) = p.field("node").and_then(parse_node_id) {
+                        let role = parse_role(
+                            p.field("role")
+                                .and_then(JsonValue::as_str)
+                                .unwrap_or("member"),
+                        );
+                        let weight = p.field("weight").and_then(JsonValue::as_f64).unwrap_or(1.0);
+                        participants.push(Participant::weighted(nid, role, weight));
+                    }
+                }
+            }
+            Ok(WalOp::AddHyperedge {
+                kind,
+                label,
+                participants,
+                base_weight,
+                valid_from,
+                tx_from,
+            })
+        }
+        "record_feedback" => Ok(WalOp::RecordFeedback(decode_feedback(payload))),
+        "observe_instinct" => Ok(WalOp::ObserveInstinct {
+            project_id: payload
+                .field("project_id")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("global")
+                .to_string(),
+            domain: payload
+                .field("domain")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("general")
+                .to_string(),
+            trigger: payload
+                .field("trigger")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string(),
+            action: payload
+                .field("action")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string(),
+            timestamp: Timestamp(
+                payload
+                    .field("timestamp")
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(0),
+            ),
+        }),
+        "record_rejected_edit" => Ok(WalOp::RecordRejectedEdit(RejectedEdit {
+            fingerprint: payload
+                .field("fingerprint")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string(),
+            skill_id: payload
+                .field("skill_id")
+                .and_then(parse_node_id)
+                .unwrap_or(NodeId(0)),
+            patch_summary: payload
+                .field("patch_summary")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string(),
+            reason: payload
+                .field("reason")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string(),
+            failing_cases: extract_str_array(payload.field("failing_cases")),
+            rejected_at: Timestamp(
+                payload
+                    .field("rejected_at")
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(0),
+            ),
+        })),
+        "record_log" => Ok(WalOp::RecordLog {
+            timestamp: Timestamp(
+                payload
+                    .field("timestamp")
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(0),
+            ),
+            op: payload
+                .field("op")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("op")
+                .to_string(),
+            title: payload
+                .field("title")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string(),
+            summary: payload
+                .field("summary")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string(),
+        }),
+        "record_unresolved_link" => Ok(WalOp::RecordUnresolvedLink {
+            source: payload
+                .field("source")
+                .and_then(parse_node_id)
+                .unwrap_or(NodeId(0)),
+            target: payload
+                .field("target")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string(),
+        }),
+        other => Err(WikiError::Parse(format!("unknown WAL op '{other}'"))),
+    }
+}
+
+fn encode_node_draft(d: &NodeDraft) -> JsonValue {
+    let mut fields = vec![
+        ("kind", JsonValue::String(d.kind.as_str().to_string())),
+        ("title", JsonValue::String(d.title.clone())),
+        ("digest", JsonValue::String(d.digest.clone())),
+        ("body", JsonValue::String(d.body.clone())),
+        (
+            "tags",
+            JsonValue::Array(d.tags.iter().cloned().map(JsonValue::String).collect()),
+        ),
+        (
+            "triggers",
+            JsonValue::Array(d.triggers.iter().cloned().map(JsonValue::String).collect()),
+        ),
+        (
+            "trust",
+            JsonValue::String(d.source_trust.as_str().to_string()),
+        ),
+        ("confidence", JsonValue::Number(d.confidence)),
+        ("valid_from", JsonValue::Number(d.valid_from.raw() as f64)),
+        ("tx_time", JsonValue::Number(d.tx_time.raw() as f64)),
+        ("status", JsonValue::String(d.status.as_str().to_string())),
+        (
+            "workflow_steps",
+            JsonValue::Array(
+                d.workflow_steps
+                    .iter()
+                    .cloned()
+                    .map(JsonValue::String)
+                    .collect(),
+            ),
+        ),
+    ];
+    if let Some(ref claim) = d.claim_key {
+        fields.push((
+            "claim",
+            JsonValue::object(vec![
+                ("subject", JsonValue::String(claim.subject.clone())),
+                ("predicate", JsonValue::String(claim.predicate.clone())),
+                ("scope", JsonValue::String(claim.scope.clone())),
+                ("value", JsonValue::String(claim.value.clone())),
+            ]),
+        ));
+    }
+    if let Some(ref loc) = d.source_loc {
+        fields.push(("source_loc", JsonValue::String(loc.clone())));
+    }
+    if d.complexity > 0 {
+        fields.push(("complexity", JsonValue::Number(f64::from(d.complexity))));
+    }
+    if let Some(ref ps) = d.project_scope {
+        fields.push(("project_scope", JsonValue::String(ps.clone())));
+    }
+    if let Some(ref uri) = d.resource_uri {
+        fields.push(("resource_uri", JsonValue::String(uri.clone())));
+    }
+    if let Some(ref ot) = d.okf_type {
+        fields.push(("okf_type", JsonValue::String(ot.clone())));
+    }
+    if !d.extra_frontmatter.is_empty() {
+        let map: BTreeMap<String, JsonValue> = d
+            .extra_frontmatter
+            .iter()
+            .map(|(k, v)| (k.clone(), JsonValue::String(v.clone())))
+            .collect();
+        fields.push(("extra_frontmatter", JsonValue::Object(map)));
+    }
+    JsonValue::object(fields)
+}
+
+fn decode_node_draft(item: &JsonValue) -> Result<NodeDraft> {
+    let kind = parse_kind(
+        item.field("kind")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("fact"),
+    );
+    let title = item
+        .field("title")
+        .and_then(JsonValue::as_str)
+        .ok_or_else(|| WikiError::Parse("WAL retain_node missing title".to_string()))?
+        .to_string();
+    let digest = item
+        .field("digest")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("")
+        .to_string();
+    let body = item
+        .field("body")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("")
+        .to_string();
+    let trust = parse_trust(
+        item.field("trust")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("agent_observed"),
+    );
+    let confidence = item
+        .field("confidence")
+        .and_then(JsonValue::as_f64)
+        .unwrap_or(0.85);
+    let valid_from = Timestamp(
+        item.field("valid_from")
+            .and_then(JsonValue::as_u64)
+            .unwrap_or(0),
+    );
+    let tx_time = Timestamp(
+        item.field("tx_time")
+            .and_then(JsonValue::as_u64)
+            .unwrap_or(0),
+    );
+    let status = parse_status(
+        item.field("status")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("active"),
+    );
+
+    let mut draft = NodeDraft::new(kind, title, body, tx_time)
+        .with_digest(digest)
+        .with_valid_from(valid_from)
+        .with_trust(trust, confidence)
+        .with_status(status)
+        .with_tags(extract_str_array(item.field("tags")))
+        .with_triggers(extract_str_array(item.field("triggers")))
+        .with_workflow_steps(extract_str_array(item.field("workflow_steps")));
+
+    if let Some(claim) = item.field("claim") {
+        draft = draft.with_claim(ClaimKey::new(
+            claim
+                .field("subject")
+                .and_then(JsonValue::as_str)
+                .unwrap_or(""),
+            claim
+                .field("predicate")
+                .and_then(JsonValue::as_str)
+                .unwrap_or(""),
+            claim
+                .field("scope")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("global"),
+            claim
+                .field("value")
+                .and_then(JsonValue::as_str)
+                .unwrap_or(""),
+        ));
+    }
+    if let Some(loc) = item.field("source_loc").and_then(JsonValue::as_str) {
+        draft = draft.with_source_loc(loc);
+    }
+    if let Some(comp) = item.field("complexity").and_then(JsonValue::as_u64) {
+        draft = draft.with_complexity(comp as u32);
+    }
+    if let Some(ps) = item.field("project_scope").and_then(JsonValue::as_str) {
+        draft = draft.with_project_scope(ps);
+    }
+    if let Some(uri) = item.field("resource_uri").and_then(JsonValue::as_str) {
+        draft = draft.with_resource_uri(uri);
+    }
+    if let Some(ot) = item.field("okf_type").and_then(JsonValue::as_str) {
+        draft = draft.with_okf_type(ot);
+    }
+    if let Some(JsonValue::Object(extra)) = item.field("extra_frontmatter") {
+        let mut map = BTreeMap::new();
+        for (k, v) in extra {
+            if let Some(s) = v.as_str() {
+                map.insert(k.clone(), s.to_string());
+            }
+        }
+        draft = draft.with_extra_frontmatter(map);
+    }
+    Ok(draft)
+}
+
+fn encode_feedback(fb: &EpisodeFeedback) -> JsonValue {
+    let mut fields = vec![
+        ("timestamp", JsonValue::Number(fb.timestamp.raw() as f64)),
+        ("query", JsonValue::String(fb.query.clone())),
+        (
+            "context_tags",
+            JsonValue::Array(
+                fb.context_tags
+                    .iter()
+                    .cloned()
+                    .map(JsonValue::String)
+                    .collect(),
+            ),
+        ),
+        (
+            "retrieved_nodes",
+            JsonValue::Array(
+                fb.retrieved_nodes
+                    .iter()
+                    .map(|id| JsonValue::Number(id.raw() as f64))
+                    .collect(),
+            ),
+        ),
+        (
+            "useful_nodes",
+            JsonValue::Array(
+                fb.useful_nodes
+                    .iter()
+                    .map(|id| JsonValue::Number(id.raw() as f64))
+                    .collect(),
+            ),
+        ),
+        (
+            "action_sequence",
+            JsonValue::Array(
+                fb.action_sequence
+                    .iter()
+                    .cloned()
+                    .map(JsonValue::String)
+                    .collect(),
+            ),
+        ),
+        (
+            "invoked_procedures",
+            JsonValue::Array(
+                fb.invoked_procedures
+                    .iter()
+                    .map(|id| JsonValue::Number(id.raw() as f64))
+                    .collect(),
+            ),
+        ),
+        (
+            "outcome",
+            JsonValue::String(fb.outcome.as_str().to_string()),
+        ),
+        ("efficiency", JsonValue::Number(fb.efficiency)),
+        (
+            "failure_context_nodes",
+            JsonValue::Array(
+                fb.failure_context_nodes
+                    .iter()
+                    .map(|id| JsonValue::Number(id.raw() as f64))
+                    .collect(),
+            ),
+        ),
+    ];
+    if let Some(ref err) = fb.error_note {
+        fields.push(("error_note", JsonValue::String(err.clone())));
+    }
+    JsonValue::object(fields)
+}
+
+fn decode_feedback(item: &JsonValue) -> EpisodeFeedback {
+    let outcome = match item
+        .field("outcome")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("success")
+    {
+        "failure" => EpisodeOutcome::Failure,
+        "partial" => EpisodeOutcome::Partial,
+        _ => EpisodeOutcome::Success,
+    };
+    EpisodeFeedback {
+        timestamp: Timestamp(
+            item.field("timestamp")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0),
+        ),
+        query: item
+            .field("query")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("")
+            .to_string(),
+        context_tags: extract_str_array(item.field("context_tags")),
+        retrieved_nodes: extract_node_id_array(item.field("retrieved_nodes")),
+        useful_nodes: extract_node_id_array(item.field("useful_nodes")),
+        action_sequence: extract_str_array(item.field("action_sequence")),
+        invoked_procedures: extract_node_id_array(item.field("invoked_procedures")),
+        outcome,
+        efficiency: item
+            .field("efficiency")
+            .and_then(JsonValue::as_f64)
+            .unwrap_or(0.8),
+        error_note: item
+            .field("error_note")
+            .and_then(JsonValue::as_str)
+            .map(ToString::to_string),
+        failure_context_nodes: extract_node_id_array(item.field("failure_context_nodes")),
+    }
+}
+
+fn extract_node_id_array(val: Option<&JsonValue>) -> Vec<NodeId> {
+    val.and_then(JsonValue::as_array)
+        .map(|arr| arr.iter().filter_map(parse_node_id).collect())
+        .unwrap_or_default()
+}
+
+fn fnv1a_64_pair(a: &[u8], b: &[u8]) -> u64 {
+    let mut h = FNV_OFFSET_BASIS;
+    for &byte in a {
+        h ^= u64::from(byte);
+        h = h.wrapping_mul(FNV_PRIME);
+    }
+    h ^= u64::from(b':');
+    h = h.wrapping_mul(FNV_PRIME);
+    for &byte in b {
+        h ^= u64::from(byte);
+        h = h.wrapping_mul(FNV_PRIME);
+    }
+    h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{NodeKind, ParticipantRole, SourceTrust};
+
+    #[test]
+    fn wal_append_crash_recovery_and_compaction_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("agent_wiki_wal_ut_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let snap = dir.join("store.json");
+
+        let mut store = HypergraphStore::new();
+        let manifest = SyncManifest::default();
+        let base_id = retain_node(
+            &mut store,
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Base Fact",
+                "Initial baseline",
+                Timestamp(10),
+            )
+            .with_trust(SourceTrust::HumanSpec, 0.95),
+        )
+        .expect("retain base")
+        .node_id;
+        save_full_snapshot(&store, &manifest, &snap).expect("save base");
+
+        // Append incremental mutations to WAL without rewriting snapshot.
+        let new_draft = NodeDraft::new(
+            NodeKind::Skill,
+            "Deploy Skill",
+            "Run cargo test before deploy.",
+            Timestamp(20),
+        )
+        .with_trust(SourceTrust::VerifiedTest, 0.95)
+        .with_okf_type("Skill")
+        .with_resource_uri("repo://deploy/skill");
+        let new_id = retain_node(&mut store, new_draft.clone())
+            .expect("retain skill")
+            .node_id;
+        append_wal_op(&snap, &WalOp::RetainNode(new_draft)).expect("append node");
+        append_wal_op(
+            &snap,
+            &WalOp::AddHyperedge {
+                kind: EdgeKind::Supports,
+                label: "grounds".to_string(),
+                participants: vec![
+                    Participant::new(base_id, ParticipantRole::Source),
+                    Participant::new(new_id, ParticipantRole::Object),
+                ],
+                base_weight: 1.2,
+                valid_from: Timestamp(20),
+                tx_from: Timestamp(20),
+            },
+        )
+        .expect("append edge");
+        append_wal_op(
+            &snap,
+            &WalOp::ObserveInstinct {
+                project_id: "proj_a".to_string(),
+                domain: "rust".to_string(),
+                trigger: "editing wal".to_string(),
+                action: "verify checksums".to_string(),
+                timestamp: Timestamp(25),
+            },
+        )
+        .expect("append instinct");
+
+        // Simulate a crash leaving a truncated trailing WAL line!
+        let wal = wal_path_for(&snap);
+        let mut f = OpenOptions::new()
+            .append(true)
+            .open(&wal)
+            .expect("open wal");
+        writeln!(f, "{{\"v\":1,\"op\":\"retain_node\",\"checksum\":\"dead").expect("corrupt tail");
+
+        let (recovered, rec_manifest, replay) = load_full_with_wal(&snap).expect("load with wal");
+        assert_eq!(replay.records_replayed, 3, "should replay 3 valid records");
+        assert_eq!(
+            replay.records_skipped_corrupt, 1,
+            "should skip 1 truncated crash line"
+        );
+        assert_eq!(recovered.node_count(), 2);
+        assert_eq!(recovered.edge_count(), 1);
+        assert_eq!(recovered.instincts().count(), 1);
+        assert_eq!(
+            recovered
+                .node(new_id)
+                .and_then(|n| n.resource_uri.as_deref()),
+            Some("repo://deploy/skill")
+        );
+
+        // Compact WAL atomically into base snapshot!
+        let comp = compact_wal_to_snapshot(&recovered, &rec_manifest, &snap).expect("compact wal");
+        assert_eq!(comp.records_compacted, 3);
+        assert!(!wal.exists(), "WAL file should be removed after compaction");
+
+        let (reloaded, _, replay2) = load_full_with_wal(&snap).expect("reload post compact");
+        assert_eq!(replay2.records_replayed, 0);
+        assert_eq!(reloaded.node_count(), 2);
+        assert_eq!(reloaded.edge_count(), 1);
+        assert_eq!(reloaded.instincts().count(), 1);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

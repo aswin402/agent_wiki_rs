@@ -10,6 +10,7 @@ pub mod file_back;
 pub mod gate;
 pub mod instincts;
 pub mod lint;
+pub mod live_ab;
 pub mod shield;
 pub mod skill_opt;
 pub mod stats;
@@ -36,6 +37,12 @@ pub use instincts::{
 };
 pub use lint::{
     KnowledgeGap, LintConfig, LintReport, StaleFinding, StaleReason, run_structural_lint,
+};
+pub use live_ab::{
+    ArmOutcome, ExternalDatasetReport, ExternalQaCase, ExternalQaEvalReport, LiveAbConfig,
+    LiveAbReport, LiveAbTask, LiveAbTaskResult, SweBenchInstance, evaluate_external_qa,
+    extract_patch_files, ingest_locomo_json, ingest_longmemeval_jsonl, parse_live_ab_manifest_json,
+    parse_swebench_tasks_json, run_live_ab_suite, swebench_to_live_ab_tasks,
 };
 pub use shield::{
     SecurityCategory, SecurityFinding, SecuritySeverity, ShieldReport, enforce_shield_quarantine,
