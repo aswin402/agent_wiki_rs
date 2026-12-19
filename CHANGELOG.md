@@ -6,6 +6,38 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.0.9] - 2026-12-20
+
+Adversarial scale-hardening, algorithmic optimization, and **Track 23** release produced through three measured `test -> benchmark -> diagnose -> improve -> re-benchmark` iterations on top of `v0.0.8` — still 100% pure-`std` safe Rust (`unsafe_code = "forbid"`, **0 external crates**).
+
+### 🚀 Algorithmic & Systems Upgrades (Measured Across 3 Adversarial Iterations)
+
+- **Deep-Tree VFS Recall (`0% -> 100%`), 2048-Bit Chance-Corrected Descendant Bloom Filters & `37.9×` Faster Revision-Cached `VfsIndex` (`src/retrieval/vfs.rs`, `src/retrieval/tokenizer.rs`, `src/retrieval/cognitive.rs`, `src/lib.rs`, `src/io/mcp.rs`)**
+  - Diagnosed shallow-260-char `.abstract` blindness on 4-level deep 1,921-node `wiki://` trees (Iteration 0: `0%` recall @ `7.31 ms`) and vocabulary truncation on 90–199 leaf real-repo directories (`wiki://code/src/retrieval`, `wiki://code/src/io`).
+  - Replaced full-body leaf cloning with borrowed node views, introduced zero-per-token-alloc streaming tokenization (`for_each_token` + in-place `light_stem_in_place` in `src/retrieval/tokenizer.rs` — also speeding up Track 6 search p50 to `560 µs` @ 500n / `801 µs` @ 2k / `1.41 ms` @ 5k!), and synthesized bottom-up **96-term hashed IDF directory signatures** + **2048-bit (`[u64; 32]`, $k=3$) Bayesian chance-corrected descendant Bloom filters** (`0%` false negatives, $O(1)$ bitwise-OR merge).
+  - Added revision-, ACL-, and exact TTL-boundary-synced `VfsIndex` cache inside `RetrievalEngine` (`AgentWiki::vfs_search_cached`, wired into `auto_ask` and MCP `wiki_vfs find`), cutting warm 2K-node deep-4 VFS search from **`8.54 ms -> 225.3 µs` (`37.9×` speedup)** at **`100.0%`** recall.
+- **Strict Word-Boundary & Plural-Aware Ontology Expansion (`src/model/ontology.rs`)**
+  - Eliminated cross-word substring false positives from short type names like `"Go"`, `"IO"`, and `"AI"` (`3 -> 0` false expansions on `"migration action session email algorithm category"`) via token & 2–3-word n-gram boundary matching with singularization while preserving plural multi-word taxonomy recall (`"relational databases" -> "postgresql"`).
+- **Hardened 6-Intent Auto-Router & `PascalCase` Impact Target Extraction (`src/retrieval/auto_router.rs`)**
+  - Expanded paraphrase detection across temporal history, multi-hop architectural reasoning, and change-impact cues (`7/12 = 58.3% -> 12/12 = 100.0%`) and added `PascalCase`/`camelCase` symbol extraction (`"What happens if I modify AgentWiki?" -> ["AgentWiki"]`, surfacing all 10 live downstream modules on `agent_wiki_rs`).
+- **Recency-Discounted 2nd-Order Interpolated Markov `MemScheduler` (`src/evolve/scheduler.rs`)**
+  - Upgraded from stationary 1st-order counts to **exponentially discounted ($\gamma = 0.78$) 2nd-order Jelinek-Mercer interpolated Markov** transitions ($P(v \mid u_{t-1}, u_t)$ + $P(v \mid u_t)$), enabling rapid regime-drift adaptation (`post_drift_rank1: false -> true`) and context-dependent branching disambiguation (`2nd_order_branching: false -> true`).
+- **Idempotent `MemCube` Re-Mounting & Clean v2 Non-Claim Supersession (`src/io/memcube.rs`, `src/main.rs`, `src/io/mcp.rs`)**
+  - Pre-indexes active nodes and edges on mount so re-mounting an identical `.memcube.json` produces **zero duplicate nodes/edges** (`nodes_unchanged`, verified `588 -> 588` unchanged on live `agent_wiki_rs` double-mount) and cleanly supersedes updated non-claim nodes (`Skill`/`WikiPage`/`Workflow`) via `NodeStatus::Superseded` + `EdgeKind::Supersedes` (`nodes_updated`) with idempotent Core Memory Block versioning.
+- **Graceful Tight-Budget Core Memory Block Degradation (`src/model/blocks.rs`, `src/retrieval/packer.rs`)**
+  - Added `render_pinned_blocks_budgeted` so tight token budgets never silently drop all pinned blocks; preserves `read_only` safety/policy blocks first, packs compact blocks in canonical order, and cleanly truncates only when no single whole block fits while staying byte-identical to `render_pinned_blocks` whenever everything fits.
+- **Complete WAL Durability for Ontologies (`src/io/wal.rs`, `src/main.rs`)**
+  - Added `WalOp::SetOntology(OntologySchema)` (wired into `agent-wiki ontology load`) so 100% of `v0.0.8` state (`Nodes` + RBAC ACL + TTL + `CoreMemoryBlock`s + `OntologySchema`) survives $O(1)$ WAL append, crash-tail recovery, and v6 compaction.
+
+### 📊 Benchmark Highlights (`v0.0.9` — Expanded 22 → 23 Tracks)
+
+- **Zero regressions across Tracks 1–22** — Track 6 search p50 improved to **`560 µs`** @ 500n, **`801 µs`** @ 2k, **`1.41 ms`** @ 5k, **`1.95 ms`** @ 10k nodes (`56.34 ms` Dream @ 10k; `212.5×` WAL write speedup at `59 µs`).
+- **Track 23 (Adversarial 2K-Node OS-Context Stress)**: Deep-4 1,921-node VFS recall **`100.0%`** (`6.82 ms` cold / **`225.3 µs`** warm), **`0`** ontology false expansions (plural recall `true`), **`100.0%`** 12-case paraphrase Auto-Router (`PascalCase` target `true`), `MemScheduler` drift + 2nd-order branching (`true`), `MemCube` idempotent double-mount + v2 supersession + 1-byte tamper rejection (`true`), tight-budget CoreBlock safety floor (`true`), and full WAL+v6 crash-tail round-trip (`true`).
+- **Live Dogfooding on `agent_wiki_rs`**: Synced `87` files (`514` symbols, `435` calls, `134` boundaries, `1,535` edges, `0` unresolved), `AgentShield` `PASS (clean)` across `806` nodes, `ask "What happens if I modify AgentWiki?"` auto-routed cleanly to all `10` downstream modules, Bloom-backed `vfs find` ranked `Module retrieval::vfs`, `Module retrieval::packer`, and `Module io::wal` (inside a 199-leaf directory) at **Rank #1** while pruning `6/9` sibling subsystems (`390–500` leaves), and double-mounting a 588-node / 1,200-edge `.memcube.json` reported `nodes_mounted=0, nodes_unchanged=588, edges=0`.
+- **54 unit & integration tests** passing with zero `clippy::pedantic` or `rustdoc` warnings.
+
+---
+
 ## [0.0.8] - 2026-12-20
 
 Major OS-grade multi-agent context engine upgrade integrating the highest-leverage mechanisms from **`letta-ai/letta`** *(MemGPT + Letta Code Context Repositories)*, **`volcengine/OpenViking`**, **`topoteretes/cognee`**, and **`MemTensor/MemOS`** — still 100% pure-`std` safe Rust (`unsafe_code = "forbid"`, **0 external crates**).
@@ -311,6 +343,11 @@ Initial public release of **`agent_wiki_rs`** — a zero-dependency, pure-Rust b
 - Clean under `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (pedantic), and `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`.
 - 19 unit and end-to-end integration tests verifying simplex conservation, 5-generation bi-temporal history, hard budget bounds, persistence fidelity, Pareto gate safety, and benchmark superiority.
 
+[0.0.9]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.9
+[0.0.8]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.8
+[0.0.7]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.7
+[0.0.6]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.6
+[0.0.5]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.5
 [0.0.4]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.4
 [0.0.3]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.3
 [0.0.2]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.2

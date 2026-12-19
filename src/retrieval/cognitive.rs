@@ -15,6 +15,7 @@ use crate::retrieval::hypergraph_ppr::{
 use crate::retrieval::lexical::{Embedder, LexicalIndex, NoopEmbedder};
 use crate::retrieval::packer::{ContextPacket, PackerConfig, pack_context_for_agent};
 use crate::retrieval::semantic::LocalSemanticIndex;
+use crate::retrieval::vfs::VfsIndex;
 
 /// Tunable fusion weights (also evolved by the `MemEvolve` bilevel meta-optimizer).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -203,6 +204,8 @@ pub struct RetrievalEngine {
     pub semantic: LocalSemanticIndex,
     /// Cached CSR-style Current-mode hypergraph topology.
     pub graph_cache: HypergraphCache,
+    /// Revision-synced `wiki://` VFS tree cache for sub-millisecond warm directory recursive search.
+    pub vfs_cache: VfsIndex,
 }
 
 impl Default for RetrievalEngine {
@@ -220,6 +223,7 @@ impl RetrievalEngine {
             lexical: LexicalIndex::new(),
             semantic: LocalSemanticIndex::new(),
             graph_cache: HypergraphCache::new(),
+            vfs_cache: VfsIndex::new(),
         }
     }
 

@@ -14,7 +14,7 @@ env:
 
 jobs:
   quality:
-    name: Format, Clippy, Docs, Tests & 22-Track Benchmarks
+    name: Format, Clippy, Docs, Tests & 23-Track Benchmarks
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -39,7 +39,7 @@ jobs:
       - name: Run unit and integration test suite
         run: cargo test --all-targets
 
-      - name: Run 20-track comparative release benchmark suite
+      - name: Run 23-track comparative release benchmark suite
         run: cargo run --release --bin agent-wiki-bench
 
       - name: Self-dogfood security shield and structural sync

@@ -120,11 +120,15 @@ pub struct MemCubeExportReport {
 pub struct MemCubeMountReport {
     /// Mounted cube identifier.
     pub cube_id: String,
-    /// Number of nodes retained via AGM into the target store.
+    /// Number of newly inserted nodes retained via AGM into the target store.
     pub nodes_mounted: usize,
-    /// Number of hyperedges re-wired between mounted nodes.
+    /// Number of existing non-claim nodes cleanly superseded by updated versions from this cube.
+    pub nodes_updated: usize,
+    /// Number of byte-identical existing nodes skipped cleanly (idempotent re-mount).
+    pub nodes_unchanged: usize,
+    /// Number of newly wired hyperedges between mounted nodes.
     pub edges_mounted: usize,
-    /// Number of Core Memory Blocks mounted.
+    /// Number of newly inserted or updated Core Memory Blocks mounted.
     pub blocks_mounted: usize,
     /// Number of ontology types merged.
     pub ontology_types_merged: usize,
@@ -374,7 +378,32 @@ pub fn mount_memcube(
     };
     let mut id_map: BTreeMap<u64, NodeId> = BTreeMap::new();
 
-    // 3. Mount nodes through AgentShield + AGM belief revision!
+    // Pre-index existing active nodes by `(kind, lower_title, source_loc, project_scope)` for
+    // idempotent re-mounting so mounting the same MemCube repeatedly never creates duplicate nodes!
+    let mut existing_index: BTreeMap<
+        (
+            crate::model::NodeKind,
+            String,
+            Option<String>,
+            Option<String>,
+        ),
+        NodeId,
+    > = BTreeMap::new();
+    for n in store.nodes() {
+        if n.status == NodeStatus::Active {
+            existing_index.insert(
+                (
+                    n.kind,
+                    n.title.to_ascii_lowercase(),
+                    n.source_loc.clone(),
+                    n.project_scope.clone(),
+                ),
+                n.id,
+            );
+        }
+    }
+
+    // 3. Mount nodes through AgentShield + idempotent dedup + AGM belief revision!
     if let Some(nodes) = payload.field("nodes").and_then(JsonValue::as_array) {
         for item in nodes {
             let old_id = item.field("id").and_then(JsonValue::as_u64).unwrap_or(0);
@@ -489,15 +518,65 @@ pub fn mount_memcube(
                 ));
             }
 
+            let dedup_key = (
+                draft.kind,
+                draft.title.to_ascii_lowercase(),
+                draft.source_loc.clone(),
+                draft.project_scope.clone(),
+            );
+            let existing_match = existing_index.get(&dedup_key).copied();
+            if let Some(existing_id) = existing_match
+                && let Some(existing_node) = store.node(existing_id)
+                && existing_node.content.full == draft.body
+            {
+                if old_id > 0 {
+                    id_map.insert(old_id, existing_id);
+                }
+                report.nodes_unchanged += 1;
+                continue;
+            }
+
+            let is_non_claim_update = existing_match.is_some() && draft.claim_key.is_none();
             let out = retain_node(store, draft)?;
+            if is_non_claim_update
+                && let Some(stale_id) = existing_match
+                && stale_id != out.node_id
+            {
+                if let Some(stale) = store.node_mut(stale_id) {
+                    stale.status = NodeStatus::Superseded;
+                    stale.temporal.close_valid(now);
+                    stale.temporal.close_tx(now);
+                }
+                let _ = store.add_hyperedge(
+                    crate::model::EdgeKind::Supersedes,
+                    format!("memcube_update:{}", meta.cube_id),
+                    vec![
+                        Participant::new(out.node_id, crate::model::ParticipantRole::Source),
+                        Participant::new(stale_id, crate::model::ParticipantRole::Object),
+                    ],
+                    1.0,
+                    Opinion::default(),
+                    BiTemporal::new(now, now),
+                );
+                report.nodes_updated += 1;
+            } else {
+                report.nodes_mounted += 1;
+            }
+            existing_index.insert(dedup_key, out.node_id);
             if old_id > 0 {
                 id_map.insert(old_id, out.node_id);
             }
-            report.nodes_mounted += 1;
         }
     }
 
-    // 4. Rewire hyperedges between mounted nodes.
+    // 4. Rewire hyperedges between mounted nodes (deduplicating identical active edges).
+    let mut existing_edges: BTreeSet<(crate::model::EdgeKind, String, Vec<NodeId>)> =
+        BTreeSet::new();
+    for e in store.edges() {
+        let mut p_ids: Vec<NodeId> = e.participants.iter().map(|p| p.node).collect();
+        p_ids.sort_unstable();
+        existing_edges.insert((e.kind, e.label.clone(), p_ids));
+    }
     if let Some(edges) = payload.field("edges").and_then(JsonValue::as_array) {
         for item in edges {
             let kind = parse_edge_kind(
@@ -535,8 +614,14 @@ pub fn mount_memcube(
                     }
                 }
             }
-            if participants.len() >= 2
-                && store
+            if participants.len() >= 2 {
+                let mut p_ids: Vec<NodeId> = participants.iter().map(|p| p.node).collect();
+                p_ids.sort_unstable();
+                let edge_sig = (kind, label.clone(), p_ids);
+                if existing_edges.contains(&edge_sig) {
+                    continue;
+                }
+                if store
                     .add_hyperedge(
                         kind,
                         label,
@@ -546,8 +631,10 @@ pub fn mount_memcube(
                         BiTemporal::new(valid_from, now),
                     )
                     .is_ok()
-            {
-                report.edges_mounted += 1;
+                {
+                    existing_edges.insert(edge_sig);
+                    report.edges_mounted += 1;
+                }
             }
         }
     }
@@ -573,6 +660,29 @@ pub fn mount_memcube(
                 report.security_blocked += 1;
                 continue;
             }
+            let incoming_limit = item
+                .field("limit_chars")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(2_000) as usize;
+            let incoming_pinned = item
+                .field("pinned")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(true);
+            let incoming_read_only = item
+                .field("read_only")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            if let Some(existing_block) = store.block(label)
+                && existing_block.value == value
+                && existing_block.limit_chars == incoming_limit
+                && existing_block.pinned == incoming_pinned
+                && existing_block.read_only == incoming_read_only
+            {
+                continue;
+            }
+            let next_version = store
+                .block(label)
+                .map_or(1, |b| b.version.saturating_add(1));
             store.upsert_block(CoreMemoryBlock {
                 label: label.to_string(),
                 description: item
@@ -581,18 +691,9 @@ pub fn mount_memcube(
                     .unwrap_or("")
                     .to_string(),
                 value: value.to_string(),
-                limit_chars: item
-                    .field("limit_chars")
-                    .and_then(JsonValue::as_u64)
-                    .unwrap_or(2_000) as usize,
-                pinned: item
-                    .field("pinned")
-                    .and_then(JsonValue::as_bool)
-                    .unwrap_or(true),
-                read_only: item
-                    .field("read_only")
-                    .and_then(JsonValue::as_bool)
-                    .unwrap_or(false),
+                limit_chars: incoming_limit,
+                pinned: incoming_pinned,
+                read_only: incoming_read_only,
                 owner: item
                     .field("owner")
                     .and_then(JsonValue::as_str)
@@ -606,7 +707,7 @@ pub fn mount_memcube(
                 shared_agents: extract_str_array(item.field("shared_agents"))
                     .into_iter()
                     .collect(),
-                version: 1,
+                version: next_version,
                 updated_at: now,
             });
             report.blocks_mounted += 1;

@@ -27,7 +27,7 @@
     <br />
     <a href="docs/BENCHMARK_LOG.md">View Benchmarks</a>
     &middot;
-    <a href="CHANGELOG.md">Changelog (v0.0.8)</a>
+    <a href="CHANGELOG.md">Changelog (v0.0.9)</a>
     &middot;
     <a href="https://github.com/aswin402/agent_wiki_rs/issues/new">Report Bug</a>
     &middot;
@@ -128,14 +128,14 @@ flowchart TD
 | **Context Compression & KV Cache** | **`SmartCrusher` + Reversible `CCR` + `CacheAligner`** | Compresses raw JSON/logs/code by 69–94% preserving 100% of errors behind content-addressed `ccr_<hex>` lossless lookup, and partitions stable context prefixes before `<!-- CACHE_BREAKPOINT -->` for 100% KV-cache hits |
 | **Hierarchical Work Contracts** | **`DOX` `AGENTS.md` Tree + Constraint-Weakening Guard + Lint #10** | Compiles root/child `AGENTS.md` trees with `Child DOX Index`, resolves root-to-target inheritance before editing, and blocks child rules weakening parent hard invariants or stale post-edit DOX passes |
 | **Open Knowledge Interop** | **Google Cloud `OKF` v0.3 Bundle Export / Import / Validator** | Binds external cloud/data `resource:` URIs (`bigquery://`, `postgres://`, `dashboard://`), preserves custom YAML frontmatter losslessly (v5 snapshots), and emits self-contained Git-native OKF v0.3 bundles |
-| **Structural Health, Drift & Shield** | **10-Check `lint` + Three-Stream Drift + `AgentShield`** | Catches orphans, broken links, gaps, conflicts, AGM stale syntheses, SCC cycles, complexity hotspots, doc-vs-code drift, DOX violations, prompt injection & leaked secrets |
+| **Structural Health, Drift & Shield** | **11-Check `lint` + Three-Stream Drift + `AgentShield`** | Catches orphans, broken links, gaps, conflicts, AGM stale syntheses, SCC cycles, complexity hotspots, doc-vs-code drift, DOX & Ontology violations, prompt injection & leaked secrets |
 | **SkillOpt Text-Space Evolution** | **Bounded Patch Algebra + Tabu Buffer + Exact `McNemar`/Bootstrap CI** | Iteratively patches `Skill` Markdown rules under a decaying `lr` budget with contrastive episode mining, persistent rejected-edit tabu memory, and non-destructive `stage -> adopt / rollback` |
 | **Universal Skill Packaging** | **C3.1–C3.3 Patterns + Test How-To + Master Router Skill + `llms.txt`** | Extracts design patterns, runnable test tutorials (`Demonstrates`), `OpenAPI`/`.ipynb`/`llms.txt`, and compiles drop-in Claude/Codex/OpenCode/Cursor/`llms.txt` skill packages |
 | **Continuous Learning & Hooks** | **Project-Scoped Instincts + Lifecycle Hooks + `PreCompact`** | Isolates project habits (`0%` leak), auto-promotes universal habits at ≥2 projects, clusters mature instincts into skills, and preserves state across context compaction |
 | **WAL & Real-Time Watch** | **Checksummed Append-Only WAL + Stat-Cached `watch` Engine** | Persists high-frequency mutations in $O(1)$ microseconds (`228.9×` faster than full snapshot rewrite) with crash-tail recovery, atomic compaction, and sub-millisecond live workspace sync + `AgentShield`/`Drift`/`DOX` alerts |
 | **Live A/B & External Evals** | **Subprocess CLI `live-ab` + `LoCoMo` / `LongMemEval` / `SWE-bench`** | Evaluates real agent harnesses head-to-head with Exact `McNemar`, Bootstrap 95% CI & token-savings tracking, and ingests standard external benchmark datasets natively |
-| **Pinned Core RAM & `wiki://` VFS** | **CAS Core Memory Blocks + Priority-Queue Directory Recursive Retrieval** | Bounds pinned agent RAM (`persona`/`human`/`shared/*`) with optimistic CAS + `AgentShield` + KV-prefix pinning, and browses the graph as `wiki://` (`ls`/`tree`/`cat`/`find`) with subtree pruning, hypergraph bridges & audited `RetrievalTrajectory` |
-| **Ontology, Auto-Router & `MemOS`** | **Domain `is_a` Ontology + 6-Intent Auto-Router + `MemCube` ACL/TTL + `MemScheduler`** | Expands abstract taxonomy queries with zero LLMs + Lint #11, auto-routes queries across 6 strategies (`ask`), enforces multi-agent RBAC ACLs & TTL expiry with checksummed `.memcube.json` sharing, and predicts next-turn hot context via Markov transitions |
+| **Pinned Core RAM & `wiki://` VFS** | **CAS Core Memory Blocks + Bloom-Backed Revision-Cached `VfsIndex`** | Bounds pinned agent RAM (`persona`/`human`/`shared/*`) with optimistic CAS, `AgentShield`, KV-prefix pinning & tight-budget safety floors, and searches `wiki://` in `225 µs` warm via 2048-bit chance-corrected Bloom filters, subtree pruning, hypergraph bridges & audited `RetrievalTrajectory` |
+| **Ontology, Auto-Router & `MemOS`** | **Strict-Boundary `is_a` Ontology + 6-Intent Auto-Router + Idempotent `MemCube` + 2nd-Order `MemScheduler`** | Expands abstract taxonomy queries with zero false positives + Lint #11, auto-routes queries across 6 strategies with `PascalCase` impact targets (`ask`), enforces RBAC ACLs, TTL expiry & idempotent/v2-superseding `.memcube.json` sharing, and predicts next-turn hot context via discounted 2nd-order Markov transitions |
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -153,9 +153,9 @@ flowchart TD
 <!-- BENCHMARKS -->
 ## Benchmarks
 
-Measured deterministically across **22 adversarial evaluation tracks** (`cargo run --release --bin agent-wiki-bench`) against standard harness baselines (`FlatBM25`, `HybridRRF`, `BinaryGraphPPR`). See the full `v1 → v13` iteration log in [docs/BENCHMARK_LOG.md](docs/BENCHMARK_LOG.md).
+Measured deterministically across **23 adversarial evaluation tracks** (`cargo run --release --bin agent-wiki-bench`) against standard harness baselines (`FlatBM25`, `HybridRRF`, `BinaryGraphPPR`). See the full `v1 → v14` iteration log in [docs/BENCHMARK_LOG.md](docs/BENCHMARK_LOG.md).
 
-| Track & Metric | FlatBM25 (FTS5-like) | HybridRRF (QMD-like) | BinaryGraphPPR (GraphRAG-like) | **`agent_wiki_rs` v0.0.8** |
+| Track & Metric | FlatBM25 (FTS5-like) | HybridRRF (QMD-like) | BinaryGraphPPR (GraphRAG-like) | **`agent_wiki_rs` v0.0.9** |
 |---|---:|---:|---:|---:|
 | **T1 — Multi-Hop Recall@5 / MRR / NDCG@10** | 44.4% / 0.173 / 0.275 | 47.2% / 0.179 / 0.272 | 80.6% / 0.319 / 0.516 | **100.0% / 0.944 / 0.961** |
 | **T1 — 3-Hop Hit@5 / Hub-Clean%** | 50.0% / 77.8% | 60.0% / 77.8% | 40.0% / 44.4% | **100.0% / 100.0%** |
@@ -167,8 +167,8 @@ Measured deterministically across **22 adversarial evaluation tracks** (`cargo r
 | **T4 — Cumulative Regret (↓) / Adapt Lag (↓)** | 84.40 / 20.0ep | 84.40 / 20.0ep | 84.40 / 20.0ep | **5.62 / 0.7ep** |
 | **T4B — Context Split (PG / SQLite) + Pitfall** | — | — | — | **100% / 100% / Blocked** |
 | **T5 — Held-Out Lift / Harmful Candidate Gate** | — | — | — | **0.930 → 1.000 / Rejected 1/1** |
-| **T6 — Search p50 (500 / 2k / 5k / 10k nodes)** | — | — | — | **593µs / 862µs / 1.49ms / 1.91ms** |
-| **T6 — Dream Consolidation (5k / 10k nodes)** | — | — | — | **28.1 ms / 57.6 ms** |
+| **T6 — Search p50 (500 / 2k / 5k / 10k nodes)** | — | — | — | **560µs / 801µs / 1.41ms / 1.95ms** |
+| **T6 — Dream Consolidation (5k / 10k nodes)** | — | — | — | **30.9 ms / 56.3 ms** |
 | **T7 — Auto-Transcript Temporal / Synonym@3** | 33.3% / 0.0% | 33.3% / 12.5% | — | **100.0% / 100.0%** |
 | **T7 — Cross-Session Hop / Abstention Safety** | 50.0% / 68.8% | 50.0% / 77.1% | — | **100.0% / 100.0%** |
 | **T8 — Repo Incremental Sync QA / Skip** | — | — | — | **100.0% / 5/5 (0.37ms)** |
@@ -186,6 +186,7 @@ Measured deterministically across **22 adversarial evaluation tracks** (`cargo r
 | **T20 — Live CLI A/B (`McNemar` p) / LoCoMo / LongMemEval / SWE-bench** | — | — | — | **12.5→100% (`p=.0156`, -80.6% tok) / 100 / 100 / 100%** |
 | **T21 — Core Blocks (ACL/CAS/Shield/KV) & `wiki://` VFS Recursive / Bridge** | — | — | — | **100% / 100% KV / 100% Top-1 (3 pruned) / Bridge** |
 | **T22 — Ontology `is_a` / 6-Intent Router / ACL Leak / TTL / Prefetch@3** | — | — | — | **0→100% / 100% / 0.0% Leak / Exact / 100%** |
+| **T23 — Adversarial 2K-Node OS-Context (Deep-4 VFS / Ont FP / 12-Router / Drift+2nd / Cube / WAL+v6)** | — | — | — | **100% (`225µs` warm) / 0 FP / 100% / Exact / Exact** |
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -219,7 +220,7 @@ Measured deterministically across **22 adversarial evaluation tracks** (`cargo r
    ```sh
    cargo test
    ```
-4. Reproduce the full 22-track benchmark suite
+4. Reproduce the full 23-track benchmark suite
    ```sh
    cargo run --release --bin agent-wiki-bench
    ```
@@ -237,7 +238,7 @@ Measured deterministically across **22 adversarial evaluation tracks** (`cargo r
 # 1. Incrementally ingest Markdown + 8-language code + tests + SQL + OpenAPI + .ipynb + llms.txt + CI/Docker
 ./target/release/agent-wiki sync .
 
-# 2. Run 10-check structural/drift/DOX/security lint, Three-Stream Drift & AgentShield
+# 2. Run 11-check structural/drift/DOX/ontology/security lint, Three-Stream Drift & AgentShield
 ./target/release/agent-wiki lint
 ./target/release/agent-wiki drift --attach-edges
 ./target/release/agent-wiki shield --quarantine
@@ -364,11 +365,11 @@ _For architectural specifications and mathematical derivations, see [docs/RESEAR
 - [x] Bayesian Expected-Utility skill routing with Page-Hinkley drift detection & pitfall guards
 - [x] CELF Multi-Resolution (`L0`/`L1`/`L2`) Submodular Knapsack context packer
 - [x] Closed-loop episode feedback, MDL workflow induction, offline Dream consolidation & Pareto gate
-- [x] Incremental Markdown/`SKILL.md`/`AGENTS.md`/`OKF` v0.3 + 8-language code (`CodeCalls`/`CodeExtends`), runnable test examples (`Demonstrates`), `OpenAPI`/`.ipynb`/`llms.txt`, boundaries, SQL DDL, CI/Docker artifacts & 23-tool MCP server with side-channel spillover & reversible CCR
+- [x] Incremental Markdown/`SKILL.md`/`AGENTS.md`/`OKF` v0.3 + 8-language code (`CodeCalls`/`CodeExtends`), runnable test examples (`Demonstrates`), `OpenAPI`/`.ipynb`/`llms.txt`, boundaries, SQL DDL, CI/Docker artifacts & 30-tool MCP server with side-channel spillover & reversible CCR
 - [x] `Headroom` `SmartCrusher` JSON/log/code compression (69–94% savings, 100% anomaly retention), reversible `CCR` hash store & `CacheAligner` KV-prefix stability (`<!-- CACHE_BREAKPOINT -->`)
 - [x] `DOX` hierarchical `AGENTS.md` contract compiler, root-to-target resolver, child constraint-weakening guard & post-edit DOX-pass verifier (Lint Check #10)
 - [x] Google Cloud **Open Knowledge Format (`OKF` v0.3)** bidirectional export, conformance validator, external `resource:` URIs & forward-compatible custom YAML frontmatter
-- [x] 10-check structural `lint` (incl. AGM cascading staleness, Tarjan SCC cycles, complexity, `AgentShield`, Three-Stream `drift` & `DOX`), compounding `file-back`, and `log.md`
+- [x] 11-check structural `lint` (incl. AGM cascading staleness, Tarjan SCC cycles, complexity, `AgentShield`, Three-Stream `drift`, `DOX` & Ontology #11), compounding `file-back`, and `log.md`
 - [x] `SkillOpt` bounded text-space skill optimizer (`Add`/`Replace`/`Delete` + `lr` budget + persistent Rejected-Edit Tabu Buffer), Exact `McNemar` + Bootstrap 95% CI paired A/B gate, and non-destructive `stage` / `adopt` / `rollback` + session harvester
 - [x] Universal multi-harness skill compiler (`Claude`/`Codex`/`OpenCode`/`Cursor`/`llms.txt`) with auto-split Master Router Skill and C3.1 static design-pattern detection
 - [x] Project-scoped atomic instincts, confidence decay, >=2-project global promotion, lifecycle hooks (`SessionStart`, `observe`, `PreCompact`, `SessionEnd`), and declarative CI `eval` harness
@@ -381,7 +382,7 @@ _For architectural specifications and mathematical derivations, see [docs/RESEAR
 - [x] Virtual Context Filesystem (`wiki://`) with `ls`/`tree`/`cat`/`grep`, Priority-Queue Directory Recursive Retrieval, hypergraph bridging & audited `RetrievalTrajectory` (`OpenViking`)
 - [x] Declarative Domain Ontologies (`is_a` query expansion + Lint Check #11) & 6-intent `FEELING_LUCKY` Auto-Router (`Cognee`)
 - [x] Governed `MemCube` portable containers (RBAC ACL, TTL lifecycle sweep, checksum verification) & `MemScheduler` Markov predictive next-turn prefetch (`MemOS`)
-- [x] 22-track comparative benchmark suite scaling to 10,000+ nodes & 30-tool MCP server (schema v6)
+- [x] 23-track comparative benchmark suite (incl. adversarial 2K-node OS-context stress: Bloom-backed `225 µs` warm VFS, zero-FP ontology, 2nd-order drift `MemScheduler`, idempotent/v2 `MemCube`, tight-budget CoreBlock floor & full WAL+v6 round-trip) scaling to 10,000+ nodes & 30-tool MCP server (schema v6)
 - [ ] Optional TLS (`https://`) feature flag for remote OpenAI/Anthropic embedding & extraction APIs
 - [ ] Published crates.io release & Homebrew tap formula for one-line global installs
 
@@ -439,8 +440,8 @@ Design ideas and algorithmic inspirations synthesized from across the AI agent &
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- MARKDOWN LINKS & IMAGES -->
-[release-shield]: https://img.shields.io/badge/version-v0.0.8-F97316?style=for-the-badge
-[release-url]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.8
+[release-shield]: https://img.shields.io/badge/version-v0.0.9-F97316?style=for-the-badge
+[release-url]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.9
 [repo-url]: https://github.com/aswin402/agent_wiki_rs
 [zero-deps-shield]: https://img.shields.io/badge/dependencies-0_crates-10B981?style=for-the-badge
 [contributors-shield]: https://img.shields.io/github/contributors/aswin402/agent_wiki_rs.svg?style=for-the-badge

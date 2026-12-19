@@ -24,7 +24,7 @@ pub use lexical::{Embedder, LexicalIndex, NoopEmbedder};
 pub use packer::{ContextPacket, PackedEntry, PackerConfig, pack_context, pack_context_for_agent};
 pub use semantic::{LocalSemanticIndex, SEMANTIC_DIM};
 pub use vfs::{
-    RetrievalTrajectory, TrajectoryStep, VfsEntry, VfsEntryKind, VfsGrepHit, VfsSearchConfig,
-    VfsSearchHit, VfsSearchResult, block_vfs_uri, node_vfs_uri, normalize_vfs_uri, vfs_cat,
-    vfs_grep, vfs_ls, vfs_recursive_search, vfs_tree,
+    RetrievalTrajectory, TrajectoryStep, VfsEntry, VfsEntryKind, VfsGrepHit, VfsIndex,
+    VfsSearchConfig, VfsSearchHit, VfsSearchResult, block_vfs_uri, node_vfs_uri, normalize_vfs_uri,
+    vfs_cat, vfs_grep, vfs_ls, vfs_recursive_search, vfs_tree,
 };

@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use crate::AgentWiki;
 use crate::error::Result;
 use crate::model::{NodeId, NodeKind, TemporalQuery, Timestamp};
-use crate::retrieval::{DeepResearchConfig, QueryRequest, VfsSearchConfig, vfs_recursive_search};
+use crate::retrieval::{DeepResearchConfig, QueryRequest, VfsSearchConfig};
 
 /// Retrieval strategy automatically selected by [`classify_query_intent`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -107,10 +107,15 @@ pub fn classify_query_intent(query: &str) -> IntentClassification {
     // 2. Blast-radius / change-impact queries -> Reverse-Dependency Impact Analysis.
     if low.contains("blast radius")
         || low.contains("what breaks")
+        || low.contains("what happens if")
         || low.contains("impact of changing")
         || low.contains("impact of editing")
+        || low.contains("impact of modifying")
         || low.contains("who calls")
+        || low.contains("who depends on")
+        || low.contains("depends on ")
         || low.contains("downstream callers")
+        || low.contains("affected by changing")
     {
         let targets = extract_impact_targets(query);
         return IntentClassification {
@@ -128,11 +133,16 @@ pub fn classify_query_intent(query: &str) -> IntentClassification {
 
     // 3. Temporal / historical time-travel queries -> Bi-Temporal History Lens.
     let explicit_ts = extract_timestamp_token(&low);
+    let has_year_cue = has_historical_year_phrase(&low);
     if explicit_ts.is_some()
+        || has_year_cue
         || low.contains("historically")
         || low.contains("previously")
+        || low.contains("previous ")
         || low.contains("used to ")
+        || low.contains("what was ")
         || low.contains("before migration")
+        || low.contains("before switching")
         || low.contains("timeline of")
         || low.contains("history of")
         || low.contains("at time ")
@@ -155,10 +165,13 @@ pub fn classify_query_intent(query: &str) -> IntentClassification {
         || low.contains("end-to-end")
         || low.contains("end to end")
         || low.contains("architecture of")
-        || low.contains("how do ") && low.contains(" interact")
+        || ((low.contains("how do ") || low.contains("how does ")) && low.contains(" interact"))
         || low.contains("compare ")
         || low.contains("trace the full")
         || low.contains("investigate why")
+        || low.contains("why does ")
+        || low.contains("why did ")
+        || low.contains("explain how ")
     {
         return IntentClassification {
             intent: SearchIntent::DeepResearch,
@@ -231,8 +244,7 @@ pub fn auto_ask(
             } else {
                 &clean_query
             };
-            let res = vfs_recursive_search(
-                &wiki.store,
+            let res = wiki.vfs_search_cached(
                 q,
                 scope,
                 &VfsSearchConfig {
@@ -393,19 +405,50 @@ fn extract_timestamp_token(lower_query: &str) -> Option<Timestamp> {
 
 fn extract_impact_targets(query: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for tok in query.split_whitespace() {
+    for (idx, tok) in query.split_whitespace().enumerate() {
         let clean = tok.trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | ',' | '?' | '.'));
+        if clean.is_empty() {
+            continue;
+        }
         let has_code_ext = std::path::Path::new(clean).extension().is_some_and(|ext| {
             ext.eq_ignore_ascii_case("rs")
                 || ext.eq_ignore_ascii_case("ts")
                 || ext.eq_ignore_ascii_case("py")
                 || ext.eq_ignore_ascii_case("go")
+                || ext.eq_ignore_ascii_case("js")
+                || ext.eq_ignore_ascii_case("java")
+                || ext.eq_ignore_ascii_case("cpp")
         });
-        if clean.contains('/') || clean.contains("::") || clean.contains('_') || has_code_ext {
+        // Detect PascalCase / camelCase code symbols (e.g. `AgentWiki`, `HypergraphStore`, `packContext`)
+        // without falsely matching sentence-initial capitalized words like `"What"`.
+        let is_camel_or_pascal = clean.len() >= 3
+            && clean.chars().all(|c| c.is_ascii_alphanumeric())
+            && clean.chars().any(|c| c.is_ascii_lowercase())
+            && clean.chars().skip(1).any(|c| c.is_ascii_uppercase())
+            && (idx > 0 || clean.chars().next().is_some_and(|c| c.is_ascii_lowercase()));
+        if clean.contains('/')
+            || clean.contains("::")
+            || clean.contains('_')
+            || has_code_ext
+            || is_camel_or_pascal
+        {
             out.push(clean.to_string());
         }
     }
     out
+}
+
+fn has_historical_year_phrase(lower_query: &str) -> bool {
+    let words: Vec<&str> = lower_query
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.windows(2).any(|w| {
+        matches!(w[0], "in" | "during" | "before" | "since" | "until")
+            && w[1].len() == 4
+            && w[1].chars().all(|c| c.is_ascii_digit())
+            && (w[1].starts_with("19") || w[1].starts_with("20"))
+    })
 }
 
 #[cfg(test)]

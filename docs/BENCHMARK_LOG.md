@@ -1,36 +1,56 @@
-# Iterative Benchmark Log (`v1` → `v13`)
+# Iterative Benchmark Log (`v1` → `v14`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 22-track Rust benchmark suite (`cargo run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 23-track Rust benchmark suite (`cargo run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
-| Metric | FlatBM25 | HybridRRF | BinaryGraphPPR | **v1** | **v6 (`v0.0.1`)** | **v10 (`v0.0.5`)** | **v11 (`v0.0.6`)** | **v12 (`v0.0.7`)** | **v13 (`v0.0.8`)** |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **T1: Recall@5 / MRR / NDCG@10** | 44% / .17 / .28 | 47% / .18 / .27 | 81% / .32 / .52 | 94% / .46 / .62 | 100% / .944 / .961 | 100% / .944 / .961 | 100% / .944 / .961 | 100% / .944 / .961 | **100% / .944 / .961** |
-| **T1: 3-Hop Hit@5 / Clean%** | 50% / 77.8% | 60% / 77.8% | 40% / 44.4% | 80% / 100% | 100% / 100% | 100% / 100% | 100% / 100% | 100% / 100% | **100% / 100%** |
-| **T2: Cur / Stale / Hist / ConflictF1** | 50/0/50 / 0.0 | 30/0/50 / 0.0 | 50/0/50 / 0.0 | 100/100/100 / .80 | 100/100/100 / 1.0 | 100/100/100 / 1.000 | 100/100/100 / 1.000 | 100/100/100 / 1.000 | **100/100/100 / 1.000** |
-| **T3: AspectCov / Redund / Asp/100t** | 47% / .72 / .73 | 69% / .39 / .81 | 50% / .46 / .65 | 100% / .39 / 1.09 | 100% / 0.0 / 2.38 | 100% / 0.000 / 2.377 | 100% / 0.000 / 2.377 | 100% / 0.000 / 2.377 | **100% / 0.000 / 2.377** |
-| **T4: Skill All / PostDrift / Regret / Lag** | 27/13% / 84 / 20 | 27/13% / 84 / 20 | 27/13% / 84 / 20 | 55/18% / 52 / 19 | 88/85% / 5.6 / 0.7 | 88.3/85.0% / 5.62 / 0.7ep | 88.3/85.0% / 5.62 / 0.7ep | 88.3/85.0% / 5.62 / 0.7ep | **88.3/85.0% / 5.62 / 0.7ep** |
-| **T4B: PG / SQLite / Pitfall** | — | — | — | — | 100 / 100 / true | 100 / 100 / true | 100 / 100 / true | 100 / 100 / true | **100 / 100 / true** |
-| **T5: Held-Out Lift & Harmful Rej** | — | — | — | 0.546 → 0.860 | 0.930 → 1.000 (1/1) | 0.930 → 1.000 (1/1) | 0.930 → 1.000 (1/1) | 0.930 → 1.000 (1/1) | **0.930 → 1.000 (1/1)** |
-| **T6: Search p50 (500 / 2k / 5k / 10k)** | — | — | — | 761µs/3.6/11.3ms | 588µs/.87/1.45/2.03ms | 561µs/.83/1.43/1.90ms | 602µs/.88/1.86/2.25ms | 593µs/.88/1.47/2.05ms | **593µs / 862µs / 1.49ms / 1.91ms** |
-| **T6: Dream ms (5k / 10k nodes)** | — | — | — | 12,470 ms / — | 28.5 / 55.5 ms | 26.6 / 52.6 ms | 36.0 / 56.2 ms | 28.8 / 55.8 ms | **28.1 / 57.6 ms** |
-| **T7: SessTemp / Syn@3 / Hop / Abstain** | 33/0/50/69% | 33/13/50/77% | — | — | 100/100/100/100% | 100/100/100/100% | 100/100/100/100% | 100/100/100/100% | **100/100/100/100%** |
-| **T8: Repo Sync QA / Inc Skip** | — | — | — | — | 100% / 5/5 | 100% / 5/5 (0.38ms) | 100% / 5/5 (0.37ms) | 100% / 5/5 (0.41ms) | **100% / 5/5 (0.40ms)** |
-| **T9: Code `file:line` / Lint / File-Back** | — | — | — | — | — | 100% / 5/5 / +1.000 | 100% / 5/5 / +1.000 | 100% / 5/5 / +1.000 | **100% / 5/5 / +1.000** |
-| **T10: 3-Pass DeepResearch / Pitfalls / Mermaid** | — | — | — | — | 66.7%/0% (1-shot) | 100% / 100% / 100% | 100% / 100% / 100% | 100% / 100% / 100% | **100% / 100% / 100%** |
-| **T11: SCC Cycle F1 / Entry-Leaf / Impact R&P** | — | — | — | — | — | 1.000 / 100% / 100&100% | 1.000 / 100% / 100&100% | 1.000 / 100% / 100&100% | **1.000 / 100% / 100% & 100%** |
-| **T12: C4 Rubric / Multimodal Mermaid / Site** | — | — | — | — | — | 100% / 100% / 0.30ms | 100% / 100% / 0.27ms | 100% / 100% / 0.22ms | **100% / 100% / 0.36ms** |
-| **T13: Leak / Promo / Shield F1 / PreCompact** | — | — | — | — | — | 0.0% / 100% / 1.000 / 100% | 0.0% / 100% / 1.000 / 100% | 0.0% / 100% / 1.000 / 100% | **0.0% / 100% / 1.000 / 100%** |
-| **T14: Ops QA / Inc Wiki Skip / SideCh / Eval** | — | — | — | — | — | 100% / 100% / 91.7% / 100% | 100% / 100% / 91.7% / 100% | 100% / 100% / 91.7% / 100% | **100% / 100% / 91.7% / 100%** |
-| **T15: SkillOpt Pass / Tabu / StatFP / Rollback** | — | — | — | — | — | 0→100% / 2 / 0.0% / Exact | 0→100% / 2 / 0.0% / Exact | 0→100% / 2 / 0.0% / Exact | **0→100% / 2 / 0.0% / Exact** |
-| **T16: 3-Stream Drift F1 / Patterns / Router** | — | — | — | — | — | 1.000 / 5 / 100.0% | 1.000 / 5 / 100.0% | 1.000 / 5 / 100.0% | **1.000 / 5 / 100.0%** |
-| **T17: SmartCrusher JSON / Log / Anom / KV-Hit** | — | — | — | — | — | — | 92.7% / 94.2% / 100% / 100% | 92.7% / 94.2% / 100% / 100% | **92.7% / 94.2% / 100% / 100%** |
-| **T18: DOX Chain / Guards / OKF v0.3 Fidelity** | — | — | — | — | — | — | 100% / 100% / 100% | 100% / 100% / 100% | **100% / 100% / 100%** |
-| **T19: WAL Speedup / Crash Rec / Watch Acc** | — | — | — | — | — | — | — | 228.9× (`65µs`) / Exact / 100% | **240.4× (`73µs`) / Exact / 100% (`0.07ms`)** |
-| **T20: Live A/B (`McNemar` p) / LoCoMo / LME / SWE** | — | — | — | — | — | — | — | 12.5→100% (`.0156`) / 100/100/100 | **12.5→100% (`.0156`) / 100 / 100 / 100%** |
-| **T21: Core Blocks / KV-Hit / `wiki://` VFS / Bridge** | — | — | — | — | — | — | — | — | **100% / 100% / 100% (3 pruned) / Bridge** |
-| **T22: Ontology / Router / ACL Leak / TTL / Prefetch** | — | — | — | — | — | — | — | — | **0→100% / 100% / 0.0% / Exact / 100%** |
+| Metric | FlatBM25 | HybridRRF | BinaryGraphPPR | **v1** | **v6 (`v0.0.1`)** | **v10 (`v0.0.5`)** | **v11 (`v0.0.6`)** | **v12 (`v0.0.7`)** | **v13 (`v0.0.8`)** | **v14 (`v0.0.9`)** |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **T1: Recall@5 / MRR / NDCG@10** | 44% / .17 / .28 | 47% / .18 / .27 | 81% / .32 / .52 | 94% / .46 / .62 | 100% / .944 / .961 | 100% / .944 / .961 | 100% / .944 / .961 | 100% / .944 / .961 | 100% / .944 / .961 | **100% / .944 / .961** |
+| **T1: 3-Hop Hit@5 / Clean%** | 50% / 77.8% | 60% / 77.8% | 40% / 44.4% | 80% / 100% | 100% / 100% | 100% / 100% | 100% / 100% | 100% / 100% | 100% / 100% | **100% / 100%** |
+| **T2: Cur / Stale / Hist / ConflictF1** | 50/0/50 / 0.0 | 30/0/50 / 0.0 | 50/0/50 / 0.0 | 100/100/100 / .80 | 100/100/100 / 1.0 | 100/100/100 / 1.000 | 100/100/100 / 1.000 | 100/100/100 / 1.000 | 100/100/100 / 1.000 | **100/100/100 / 1.000** |
+| **T3: AspectCov / Redund / Asp/100t** | 47% / .72 / .73 | 69% / .39 / .81 | 50% / .46 / .65 | 100% / .39 / 1.09 | 100% / 0.0 / 2.38 | 100% / 0.000 / 2.377 | 100% / 0.000 / 2.377 | 100% / 0.000 / 2.377 | 100% / 0.000 / 2.377 | **100% / 0.000 / 2.377** |
+| **T4: Skill All / PostDrift / Regret / Lag** | 27/13% / 84 / 20 | 27/13% / 84 / 20 | 27/13% / 84 / 20 | 55/18% / 52 / 19 | 88/85% / 5.6 / 0.7 | 88.3/85.0% / 5.62 / 0.7ep | 88.3/85.0% / 5.62 / 0.7ep | 88.3/85.0% / 5.62 / 0.7ep | 88.3/85.0% / 5.62 / 0.7ep | **88.3/85.0% / 5.62 / 0.7ep** |
+| **T4B: PG / SQLite / Pitfall** | — | — | — | — | 100 / 100 / true | 100 / 100 / true | 100 / 100 / true | 100 / 100 / true | 100 / 100 / true | **100 / 100 / true** |
+| **T5: Held-Out Lift & Harmful Rej** | — | — | — | 0.546 → 0.860 | 0.930 → 1.000 (1/1) | 0.930 → 1.000 (1/1) | 0.930 → 1.000 (1/1) | 0.930 → 1.000 (1/1) | 0.930 → 1.000 (1/1) | **0.930 → 1.000 (1/1)** |
+| **T6: Search p50 (500 / 2k / 5k / 10k)** | — | — | — | 761µs/3.6/11.3ms | 588µs/.87/1.45/2.03ms | 561µs/.83/1.43/1.90ms | 602µs/.88/1.86/2.25ms | 593µs/.88/1.47/2.05ms | 593µs/.86/1.49/1.91ms | **560µs / 801µs / 1.41ms / 1.95ms** |
+| **T6: Dream ms (5k / 10k nodes)** | — | — | — | 12,470 ms / — | 28.5 / 55.5 ms | 26.6 / 52.6 ms | 36.0 / 56.2 ms | 28.8 / 55.8 ms | 28.1 / 57.6 ms | **30.9 / 56.3 ms** |
+| **T7: SessTemp / Syn@3 / Hop / Abstain** | 33/0/50/69% | 33/13/50/77% | — | — | 100/100/100/100% | 100/100/100/100% | 100/100/100/100% | 100/100/100/100% | 100/100/100/100% | **100/100/100/100%** |
+| **T8: Repo Sync QA / Inc Skip** | — | — | — | — | 100% / 5/5 | 100% / 5/5 (0.38ms) | 100% / 5/5 (0.37ms) | 100% / 5/5 (0.41ms) | 100% / 5/5 (0.40ms) | **100% / 5/5 (0.40ms)** |
+| **T9: Code `file:line` / Lint / File-Back** | — | — | — | — | — | 100% / 5/5 / +1.000 | 100% / 5/5 / +1.000 | 100% / 5/5 / +1.000 | 100% / 5/5 / +1.000 | **100% / 5/5 / +1.000** |
+| **T10: 3-Pass DeepResearch / Pitfalls / Mermaid** | — | — | — | — | 66.7%/0% (1-shot) | 100% / 100% / 100% | 100% / 100% / 100% | 100% / 100% / 100% | 100% / 100% / 100% | **100% / 100% / 100%** |
+| **T11: SCC Cycle F1 / Entry-Leaf / Impact R&P** | — | — | — | — | — | 1.000 / 100% / 100&100% | 1.000 / 100% / 100&100% | 1.000 / 100% / 100&100% | 1.000 / 100% / 100&100% | **1.000 / 100% / 100% & 100%** |
+| **T12: C4 Rubric / Multimodal Mermaid / Site** | — | — | — | — | — | 100% / 100% / 0.30ms | 100% / 100% / 0.27ms | 100% / 100% / 0.22ms | 100% / 100% / 0.36ms | **100% / 100% / 0.46ms** |
+| **T13: Leak / Promo / Shield F1 / PreCompact** | — | — | — | — | — | 0.0% / 100% / 1.000 / 100% | 0.0% / 100% / 1.000 / 100% | 0.0% / 100% / 1.000 / 100% | 0.0% / 100% / 1.000 / 100% | **0.0% / 100% / 1.000 / 100%** |
+| **T14: Ops QA / Inc Wiki Skip / SideCh / Eval** | — | — | — | — | — | 100% / 100% / 91.7% / 100% | 100% / 100% / 91.7% / 100% | 100% / 100% / 91.7% / 100% | 100% / 100% / 91.7% / 100% | **100% / 100% / 91.7% / 100%** |
+| **T15: SkillOpt Pass / Tabu / StatFP / Rollback** | — | — | — | — | — | 0→100% / 2 / 0.0% / Exact | 0→100% / 2 / 0.0% / Exact | 0→100% / 2 / 0.0% / Exact | 0→100% / 2 / 0.0% / Exact | **0→100% / 2 / 0.0% / Exact** |
+| **T16: 3-Stream Drift F1 / Patterns / Router** | — | — | — | — | — | 1.000 / 5 / 100.0% | 1.000 / 5 / 100.0% | 1.000 / 5 / 100.0% | 1.000 / 5 / 100.0% | **1.000 / 5 / 100.0%** |
+| **T17: SmartCrusher JSON / Log / Anom / KV-Hit** | — | — | — | — | — | — | 92.7% / 94.2% / 100% / 100% | 92.7% / 94.2% / 100% / 100% | 92.7% / 94.2% / 100% / 100% | **92.7% / 94.2% / 100% / 100%** |
+| **T18: DOX Chain / Guards / OKF v0.3 Fidelity** | — | — | — | — | — | — | 100% / 100% / 100% | 100% / 100% / 100% | 100% / 100% / 100% | **100% / 100% / 100%** |
+| **T19: WAL Speedup / Crash Rec / Watch Acc** | — | — | — | — | — | — | — | 228.9× (`65µs`) / Exact / 100% | 240.4× (`73µs`) / Exact / 100% | **212.5× (`59µs`) / Exact / 100% (`0.07ms`)** |
+| **T20: Live A/B (`McNemar` p) / LoCoMo / LME / SWE** | — | — | — | — | — | — | — | 12.5→100% (`.0156`) / 100/100/100 | 12.5→100% (`.0156`) / 100/100/100 | **12.5→100% (`.0156`) / 100 / 100 / 100%** |
+| **T21: Core Blocks / KV-Hit / `wiki://` VFS / Bridge** | — | — | — | — | — | — | — | — | 100% / 100% / 100% / Bridge | **100% / 100% / 100% (3 pruned) / Bridge** |
+| **T22: Ontology / Router / ACL Leak / TTL / Prefetch** | — | — | — | — | — | — | — | — | 0→100% / 100% / 0.0% / Exact / 100% | **0→100% / 100% / 0.0% / Exact / 100%** |
+| **T23: Adversarial 2K-Node OS-Context Stress** | — | — | — | — | — | — | — | — | *0% deep VFS / 3 FP / 58% router* | **100% (`225µs` warm) / 0 FP / 100% / Exact** |
+
+## v13 → v14 (`v0.0.9`): 3-Iteration Adversarial OS-Context Hardening & Track 23
+
+To stress-test every `v0.0.8` subsystem beyond unit happy paths, we constructed an adversarial 2K-node stress suite and ran three measurable `test -> benchmark -> diagnose -> improve -> re-benchmark` iterations:
+
+| Adversarial Dimension | Iter 0 (`v0.0.8` Baseline) | Iter 1 (Algorithmic Fixes) | Iter 2 (Caching + Durability) | **Iter 3 (`v0.0.9` Final)** |
+|---|---:|---:|---:|---:|
+| **VFS 2K-Node Deep-4 Recall** | `0%` (`false`) | `100%` (`true`) | `100%` (cold & warm) | **`100.0%`** (0% FN Bloom + IDF) |
+| **VFS 2K-Node Latency (Cold / Warm)** | `7.31 ms` (missed!) | `8.54 ms` / — | `5.70 ms` / `227.1 µs` | **`6.82 ms` / `225.3 µs` (`37.9×` faster)** |
+| **Ontology Short-Type False Expansions** | `3` (`Go`/`IO`/`AI` hits) | `0` (`plural=true`) | `0` (`plural=true`) | **`0`** (`plural=true`) |
+| **Auto-Router 12-Case Paraphrase / `PascalCase`** | `58.3%` (`7/12`) / `false` | `100.0%` (`12/12`) / `true` | `100.0%` / `true` | **`100.0%` (`12/12`) / `true`** |
+| **`MemScheduler` Drift + 2nd-Order Branching** | `false` / `false` | `true` / `true` | `true` / `true` | **`true` / `true`** |
+| **`MemCube` Double-Mount / v2 Supersede / Tamper** | `false` (`2→4` nodes) / — / `true` | `true` (`2→2`) / — / `true` | `true` / `true` / `true` | **`true` / `true` / `true`** |
+| **CoreBlock Tight-Budget Safety Floor** | Dropped all blocks (`false`) | — | `true` (`54/95` tok) | **`true`** |
+| **WAL + v6 Round-Trip (Blocks + Ont + ACL + TTL + Crash)** | Missing `SetOntology` WAL | — | `true` | **`true`** |
+
+- **Iteration 0 → 1**: Replaced shallow 260-char `.abstract` VFS directory scoring with bottom-up hashed IDF signatures; switched ontology matching from cross-word `.contains()` to strict word-boundary + 2–3-word n-gram + singularization; expanded Auto-Router paraphrase patterns + `PascalCase` impact targets; upgraded `MemScheduler` to recency-discounted ($\gamma = 0.78$) 2nd-order interpolated Markov; added node/edge deduplication on `MemCube` mount.
+- **Iteration 1 → 2**: Added zero-per-token-alloc streaming tokenizer (`for_each_token` + in-place `light_stem_in_place` in `src/retrieval/tokenizer.rs`, accelerating Track 6 search p50 to `560 µs` @ 500n / `801 µs` @ 2k / `1.41 ms` @ 5k), revision-/ACL-/TTL-exact `VfsIndex` cache inside `RetrievalEngine` (`8.54 ms -> 227 µs`), tight-budget `render_pinned_blocks_budgeted`, v2 `MemCube` non-claim supersession (`NodeStatus::Superseded` + `EdgeKind::Supersedes`), and `WalOp::SetOntology`.
+- **Iteration 2 → 3 (Caught by Live Self-Dogfooding!)**: Live `vfs find` on `agent_wiki_rs` exposed vocabulary truncation inside large real-repo directories (`wiki://code/src/retrieval` with 90 leaves and `wiki://code/src/io` with 199 leaves) under a fixed 64-term cap. Adding a **2048-bit (`[u64; 32]`, $k=3$) Bayesian chance-corrected bottom-up descendant Bloom filter** alongside the 96-term IDF signature eliminated vocabulary truncation (`0%` false negatives) and ranked `Module retrieval::vfs`, `Module retrieval::packer`, and `Module io::wal` at **Rank #1** on live dogfooding while pruning `6/9` sibling subsystems (`390–500` leaves).
 
 ## v12 → v13 (`v0.0.8`): `Letta` + `OpenViking` + `Cognee` + `MemOS` OS-Grade Context Engine (Tracks 21 & 22)
 - Added bounded, pinned Core Memory & Shared Multi-Agent CAS Blocks (`src/model/blocks.rs`) with `expected_version` concurrency conflict guards, hard character limits, `AgentShield` screening, WAL durability (`WalOp::UpsertBlock`), schema v6 persistence, and deterministic injection before `<!-- CACHE_BREAKPOINT -->` (`100.0%` KV-prefix stability).

@@ -13,8 +13,7 @@ use std::collections::{BTreeMap, BinaryHeap};
 use std::fmt::Write as _;
 
 use crate::graph::{ConflictAlert, HypergraphStore};
-use crate::model::node::estimate_tokens;
-use crate::model::{NodeId, NodeKind, ResolutionTier, render_pinned_blocks};
+use crate::model::{NodeId, NodeKind, ResolutionTier, render_pinned_blocks_budgeted};
 use crate::retrieval::cognitive::{RetrievalResult, ScoredNode};
 use crate::retrieval::lexical::LexicalIndex;
 use crate::retrieval::tokenizer::sparse_cosine;
@@ -206,17 +205,8 @@ pub fn pack_context_for_agent(
     cfg: PackerConfig,
     agent_id: Option<&str>,
 ) -> ContextPacket {
-    let raw_pinned = render_pinned_blocks(store.core_blocks(), agent_id);
-    let (pinned_section, pinned_tokens) = if raw_pinned.is_empty() {
-        (String::new(), 0_usize)
-    } else {
-        let t = estimate_tokens(&raw_pinned);
-        if t <= cfg.token_budget {
-            (raw_pinned, t)
-        } else {
-            (String::new(), 0_usize)
-        }
-    };
+    let (pinned_section, pinned_tokens) =
+        render_pinned_blocks_budgeted(store.core_blocks(), agent_id, cfg.token_budget);
     let entry_budget = cfg.token_budget.saturating_sub(pinned_tokens);
 
     if retrieval.ranked.is_empty() || cfg.token_budget == 0 {

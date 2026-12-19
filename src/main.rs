@@ -1258,8 +1258,9 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                     let tc = ont.types.len();
                     let rc = ont.allowed_relations.len();
                     let name = ont.name.clone();
+                    let wal_ont = ont.clone();
                     wiki.set_ontology(ont);
-                    let _ = wiki.compact_wal(&db_path)?;
+                    let _ = AgentWiki::append_wal(&db_path, &WalOp::SetOntology(wal_ont))?;
                     println!("Loaded ontology '{name}': types={tc}, allowed_relations={rc}");
                 }
                 "expand" => {
@@ -1348,9 +1349,11 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                     let rep = wiki.mount_cube(&args[2], agent, now)?;
                     let _ = wiki.compact_wal(&db_path)?;
                     println!(
-                        "Mounted MemCube '{}': nodes={}, edges={}, blocks={}, ontology_types={}, security_blocked={}",
+                        "Mounted MemCube '{}': nodes_mounted={}, nodes_updated={}, nodes_unchanged={}, edges={}, blocks={}, ontology_types={}, security_blocked={}",
                         rep.cube_id,
                         rep.nodes_mounted,
+                        rep.nodes_updated,
+                        rep.nodes_unchanged,
                         rep.edges_mounted,
                         rep.blocks_mounted,
                         rep.ontology_types_merged,

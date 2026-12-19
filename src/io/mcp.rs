@@ -37,8 +37,7 @@ use crate::model::{
 };
 use crate::retrieval::{
     CcrCache, CompressConfig, DeepResearchConfig, PackerConfig, QueryRequest, RetrievalEngine,
-    VfsSearchConfig, auto_ask, run_deep_research, vfs_cat, vfs_grep, vfs_ls, vfs_recursive_search,
-    vfs_tree,
+    VfsSearchConfig, auto_ask, run_deep_research, vfs_cat, vfs_grep, vfs_ls, vfs_tree,
 };
 
 /// `CodeWiki v2.0`-inspired MCP file side-channel spillover: if `content` exceeds `max_inline_tokens`,
@@ -133,7 +132,7 @@ pub fn run_mcp_stdio(
                         "serverInfo",
                         JsonValue::object(vec![
                             ("name", JsonValue::String("agent-wiki-rs".to_string())),
-                            ("version", JsonValue::String("0.0.8".to_string())),
+                            ("version", JsonValue::String("0.0.9".to_string())),
                         ]),
                     ),
                 ]),
@@ -1180,7 +1179,7 @@ fn handle_tool_call(
                         .and_then(|a| a.field("top_k"))
                         .and_then(JsonValue::as_u64)
                         .unwrap_or(6) as usize;
-                    let res = vfs_recursive_search(
+                    let res = engine.vfs_cache.search(
                         store,
                         q,
                         uri,
@@ -1290,9 +1289,11 @@ fn handle_tool_call(
                             let _ = compact_wal_to_snapshot(store, manifest, p);
                         }
                         format!(
-                            "Mounted MemCube '{}': nodes={}, edges={}, blocks={}, ontology_types={}, security_blocked={}",
+                            "Mounted MemCube '{}': nodes_mounted={}, nodes_updated={}, nodes_unchanged={}, edges={}, blocks={}, ontology_types={}, security_blocked={}",
                             rep.cube_id,
                             rep.nodes_mounted,
+                            rep.nodes_updated,
+                            rep.nodes_unchanged,
                             rep.edges_mounted,
                             rep.blocks_mounted,
                             rep.ontology_types_merged,
@@ -1483,7 +1484,7 @@ fn tool_manifest() -> JsonValue {
         ),
         tool_def(
             "wiki_prefetch",
-            "Run MemScheduler first-order Markov predictive next-turn working-memory prefetch with optional hot Core Memory Block pinning.",
+            "Run MemScheduler recency-discounted 2nd-order Markov predictive next-turn working-memory prefetch with optional hot Core Memory Block pinning.",
         ),
     ];
     JsonValue::object(vec![("tools", JsonValue::Array(tools))])

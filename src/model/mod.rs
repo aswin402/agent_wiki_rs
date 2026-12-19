@@ -11,7 +11,7 @@ pub mod temporal;
 pub use belief::{Opinion, SourceTrust};
 pub use blocks::{
     BlockEditOp, BlockEditOutcome, BlockVisibility, CoreMemoryBlock, DEFAULT_BLOCK_CHAR_LIMIT,
-    apply_block_edit, render_pinned_blocks,
+    apply_block_edit, render_pinned_blocks, render_pinned_blocks_budgeted,
 };
 pub use edge::{EdgeKind, Hyperedge, Participant, ParticipantRole};
 pub use id::{EdgeId, EpisodeId, NodeId, Timestamp};

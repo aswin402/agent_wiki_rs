@@ -637,7 +637,8 @@ impl AgentWiki {
         vfs_grep(&self.store, scope_uri, pattern, agent_id, now)
     }
 
-    /// Runs priority-queue Directory Recursive Retrieval over `wiki://` with an audited trajectory.
+    /// Runs priority-queue Directory Recursive Retrieval over `wiki://` with an audited trajectory
+    /// (stateless cold build; see [`Self::vfs_search_cached`] for sub-millisecond revision-cached search).
     #[must_use]
     pub fn vfs_search(
         &self,
@@ -646,6 +647,20 @@ impl AgentWiki {
         cfg: &VfsSearchConfig,
     ) -> VfsSearchResult {
         vfs_recursive_search(&self.store, query, scope_uri, cfg)
+    }
+
+    /// Runs priority-queue Directory Recursive Retrieval reusing `self.engine.vfs_cache`
+    /// (auto-invalidated on store revision, agent ID, or TTL expiration boundaries).
+    #[must_use]
+    pub fn vfs_search_cached(
+        &mut self,
+        query: &str,
+        scope_uri: &str,
+        cfg: &VfsSearchConfig,
+    ) -> VfsSearchResult {
+        self.engine
+            .vfs_cache
+            .search(&self.store, query, scope_uri, cfg)
     }
 
     /// Intent-driven Auto-Router (`FEELING_LUCKY`-inspired): automatically selects the optimal

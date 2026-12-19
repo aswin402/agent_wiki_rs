@@ -1,4 +1,4 @@
-//! CLI runner for the 22-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 23-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v13 (Letta+VFS+Cognee+MemOS)",
+        "AgentWiki v14 (Hardened OS-Context)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 22-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 23-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -415,5 +415,30 @@ fn main() {
         t22.ttl_expiry_exact,
         t22.memcube_roundtrip_exact,
         t22.prefetch_hit_at_3 * 100.0
+    );
+
+    let t23 = &summary.track23_adversarial_os_stress;
+    println!(
+        "\nTRACK 23: Adversarial 2K-Node OS-Context Stress (VFS Cache, Ontology, Router, Drift, Cube, WAL+v6)"
+    );
+    println!("{}", "-".repeat(84));
+    println!(
+        "  VFS 2K-Node Deep-4: Recall {:.1}% | Cold {:.2} ms | Warm {:.1} µs | Ontology False Exp: {} (Plural={})",
+        t23.vfs_deep4_recall * 100.0,
+        t23.vfs_cold_ms,
+        t23.vfs_warm_us,
+        t23.ontology_false_expansions,
+        t23.ontology_plural_recall
+    );
+    println!(
+        "  Router 12-Case: {:.1}% (PascalCase={}) | Scheduler Drift+2ndOrder: {} | Cube Idemp/v2/Tamper: {}",
+        t23.router_paraphrase_acc * 100.0,
+        t23.router_pascal_target_ok,
+        t23.scheduler_drift_and_branch_ok,
+        t23.memcube_idempotent_v2_tamper_ok
+    );
+    println!(
+        "  CoreBlock Tight-Budget Safety Floor: {} | WAL+v6 Round-Trip (Blocks+Ont+ACL+TTL+CrashTail): {}",
+        t23.tight_block_degradation_ok, t23.wal_v6_full_roundtrip_ok
     );
 }

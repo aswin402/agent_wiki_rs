@@ -238,25 +238,55 @@ impl OntologySchema {
             return Vec::new();
         }
         let low_q = query.to_ascii_lowercase();
-        let normalized_q = norm_key(query);
-        let tokens: BTreeSet<String> = low_q
+        let raw_words: Vec<String> = low_q
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
             .filter(|t| t.len() >= 2)
             .map(ToString::to_string)
             .collect();
 
+        // Build word-boundary single-token set + singularized forms (NEVER raw cross-word substring
+        // matching, so short types like "Go", "IO", "AI" never falsely trigger on "algorithm"/"migration"/"email"!).
+        let mut word_set = BTreeSet::new();
+        for w in &raw_words {
+            word_set.insert(w.clone());
+            word_set.insert(singularize_word(w));
+        }
+        // Also collect contiguous 2- and 3-word normalized phrases for multi-word aliases ("relational databases").
+        let mut phrase_set = BTreeSet::new();
+        for n in [2_usize, 3] {
+            for win in raw_words.windows(n) {
+                phrase_set.insert(win.join(" "));
+                let mut sing = win.to_vec();
+                if let Some(last) = sing.last_mut() {
+                    *last = singularize_word(last);
+                }
+                phrase_set.insert(sing.join(" "));
+            }
+        }
+
+        let matches_term = |term: &str| -> bool {
+            let trimmed = term.trim().to_ascii_lowercase();
+            if trimmed.is_empty() {
+                return false;
+            }
+            if trimmed.contains(' ') {
+                let norm_phrase: Vec<String> =
+                    trimmed.split_whitespace().map(singularize_word).collect();
+                let joined = norm_phrase.join(" ");
+                phrase_set.contains(&trimmed) || phrase_set.contains(&joined)
+            } else {
+                let sing = singularize_word(&trimmed);
+                word_set.contains(&trimmed) || word_set.contains(&sing)
+            }
+        };
+
         let mut matched_types = BTreeSet::new();
         for (key, ty) in &self.types {
-            let name_low = ty.name.to_ascii_lowercase();
             let spaced_name = camel_to_spaced(&ty.name);
-            let hit = tokens.contains(key)
-                || tokens.contains(&name_low)
-                || low_q.contains(&spaced_name)
-                || normalized_q.contains(key)
-                || ty.aliases.iter().any(|a| {
-                    let al = a.to_ascii_lowercase();
-                    tokens.contains(&al) || (al.contains(' ') && low_q.contains(&al))
-                });
+            let hit = matches_term(key)
+                || matches_term(&ty.name)
+                || (spaced_name.contains(' ') && matches_term(&spaced_name))
+                || ty.aliases.iter().any(|a| matches_term(a));
             if hit {
                 matched_types.insert(key.clone());
             }
@@ -267,7 +297,7 @@ impl OntologySchema {
             if let Some(ty) = self.types.get(&mkey) {
                 for alias in &ty.aliases {
                     let al = alias.trim().to_ascii_lowercase();
-                    if !al.is_empty() && !low_q.contains(&al) {
+                    if !al.is_empty() && !matches_term(&al) {
                         expansions.insert(al);
                     }
                 }
@@ -275,12 +305,12 @@ impl OntologySchema {
             for desc in self.descendants(&mkey) {
                 if let Some(dty) = self.types.get(&desc) {
                     let dn = dty.name.trim().to_ascii_lowercase();
-                    if !dn.is_empty() && !low_q.contains(&dn) {
+                    if !dn.is_empty() && !matches_term(&dn) {
                         expansions.insert(dn);
                     }
                     for alias in &dty.aliases {
                         let al = alias.trim().to_ascii_lowercase();
-                        if !al.is_empty() && !low_q.contains(&al) {
+                        if !al.is_empty() && !matches_term(&al) {
                             expansions.insert(al);
                         }
                     }
@@ -423,6 +453,19 @@ fn norm_key(s: &str) -> String {
         .filter(char::is_ascii_alphanumeric)
         .map(|c| c.to_ascii_lowercase())
         .collect()
+}
+
+fn singularize_word(word: &str) -> String {
+    let w = word.trim();
+    if w.len() >= 5 && w.ends_with("ies") {
+        format!("{}y", &w[..w.len() - 3])
+    } else if w.len() >= 5 && (w.ends_with("ches") || w.ends_with("shes") || w.ends_with("xes")) {
+        w[..w.len() - 2].to_string()
+    } else if w.len() >= 4 && w.ends_with('s') && !w.ends_with("ss") {
+        w[..w.len() - 1].to_string()
+    } else {
+        w.to_string()
+    }
 }
 
 fn camel_to_spaced(s: &str) -> String {

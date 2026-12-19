@@ -349,6 +349,96 @@ pub fn render_pinned_blocks(
     out
 }
 
+/// Renders readable pinned blocks strictly within `max_tokens` without silently vanishing
+/// critical safety policies when the total pinned footprint exceeds a tight token budget.
+///
+/// - When all pinned blocks fit, output is byte-identical to [`render_pinned_blocks`].
+/// - Under budget pressure, prioritizes `read_only` safety/policy blocks first, then compact
+///   blocks in deterministic label order, cleanly truncating the highest-priority block only
+///   if no single whole block fits.
+#[must_use]
+pub fn render_pinned_blocks_budgeted(
+    blocks: &BTreeMap<String, CoreMemoryBlock>,
+    agent_id: Option<&str>,
+    max_tokens: usize,
+) -> (String, usize) {
+    use crate::model::node::estimate_tokens;
+
+    if max_tokens == 0 {
+        return (String::new(), 0);
+    }
+    let full = render_pinned_blocks(blocks, agent_id);
+    if full.is_empty() {
+        return (String::new(), 0);
+    }
+    let full_tokens = estimate_tokens(&full);
+    if full_tokens <= max_tokens {
+        return (full, full_tokens);
+    }
+
+    let mut candidates: Vec<&CoreMemoryBlock> = blocks
+        .values()
+        .filter(|b| b.pinned && b.can_read(agent_id))
+        .collect();
+    // Prioritize immutable safety/policy blocks first, then smaller blocks, then canonical label.
+    candidates.sort_by(|a, b| {
+        b.read_only
+            .cmp(&a.read_only)
+            .then_with(|| a.chars_used().cmp(&b.chars_used()))
+            .then_with(|| a.label.cmp(&b.label))
+    });
+
+    let header = "## Pinned Core Memory Blocks\n";
+    let mut out = String::from(header);
+    let mut selected_any = false;
+
+    for b in &candidates {
+        let block_chunk = format!(
+            "<memory_block label=\"{}\" limit_chars=\"{}\">\n{}\n</memory_block>\n",
+            b.label,
+            b.limit_chars,
+            b.value.trim()
+        );
+        let mut trial = out.clone();
+        trial.push_str(&block_chunk);
+        if estimate_tokens(&trial) <= max_tokens {
+            out = trial;
+            selected_any = true;
+        }
+    }
+
+    // If not even a single whole block fit, preserve a cleanly truncated prefix of the top
+    // priority block (e.g. a `read_only` safety policy) rather than dropping all pinned state.
+    if !selected_any && let Some(top) = candidates.first() {
+        let envelope_open = format!(
+            "<memory_block label=\"{}\" limit_chars=\"{}\">\n",
+            top.label, top.limit_chars
+        );
+        let envelope_close = "\n... [truncated]\n</memory_block>\n";
+        let overhead_tokens = estimate_tokens(&format!("{header}{envelope_open}{envelope_close}"));
+        if max_tokens > overhead_tokens + 4 {
+            let body_budget_chars = (max_tokens - overhead_tokens).saturating_mul(3);
+            let mut body_snip: String = top.value.trim().chars().take(body_budget_chars).collect();
+            loop {
+                let candidate = format!("{header}{envelope_open}{body_snip}{envelope_close}");
+                let tok = estimate_tokens(&candidate);
+                if tok <= max_tokens {
+                    return (candidate, tok);
+                }
+                if body_snip.is_empty() {
+                    break;
+                }
+                let next_len = body_snip.chars().count().saturating_sub(16);
+                body_snip = body_snip.chars().take(next_len).collect();
+            }
+        }
+        return (String::new(), 0);
+    }
+
+    let tok = estimate_tokens(&out);
+    (out, tok)
+}
+
 fn normalize_block_label(raw: &str) -> Result<String> {
     let clean = raw.trim().to_ascii_lowercase().replace(' ', "_");
     if clean.is_empty() {

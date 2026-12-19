@@ -477,6 +477,17 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert!(t22.ttl_expiry_exact);
     assert!(t22.memcube_roundtrip_exact);
     assert_eq!(t22.prefetch_hit_at_3, 1.0);
+
+    let t23 = &summary.track23_adversarial_os_stress;
+    assert_eq!(t23.vfs_deep4_recall, 1.0);
+    assert_eq!(t23.ontology_false_expansions, 0);
+    assert!(t23.ontology_plural_recall);
+    assert_eq!(t23.router_paraphrase_acc, 1.0);
+    assert!(t23.router_pascal_target_ok);
+    assert!(t23.scheduler_drift_and_branch_ok);
+    assert!(t23.memcube_idempotent_v2_tamper_ok);
+    assert!(t23.tight_block_degradation_ok);
+    assert!(t23.wal_v6_full_roundtrip_ok);
 }
 
 #[test]
@@ -710,4 +721,73 @@ fn v4_snapshot_persists_rejected_edits_and_new_hyperedges() {
     );
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn vfs_cache_auto_invalidates_across_ttl_and_acl_boundaries() {
+    use agent_wiki_rs::model::AccessPolicy;
+    use agent_wiki_rs::retrieval::VfsSearchConfig;
+
+    let mut wiki = AgentWiki::new();
+    let nid = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Entity,
+                "ephemeral_canary_token",
+                "Short-lived rollout verification token.",
+                Timestamp(10),
+            )
+            .with_source_loc("src/deploy/canary.rs:8")
+            .with_access(AccessPolicy::private("alice"))
+            .with_ttl(Timestamp(200)),
+        )
+        .expect("retain")
+        .node_id;
+
+    // Warm cache for alice at t=100 -> visible!
+    let r1 = wiki.vfs_search_cached(
+        "ephemeral canary rollout token",
+        "wiki://code/src",
+        &VfsSearchConfig {
+            agent_id: Some("alice".to_string()),
+            now: Timestamp(100),
+            ..VfsSearchConfig::default()
+        },
+    );
+    assert!(r1.hits.iter().any(|h| h.node_id == Some(nid)));
+
+    // Different agent (bob) at same revision & t=100 -> ACL cache miss, zero leakage!
+    let r_bob = wiki.vfs_search_cached(
+        "ephemeral canary rollout token",
+        "wiki://code/src",
+        &VfsSearchConfig {
+            agent_id: Some("bob".to_string()),
+            now: Timestamp(100),
+            ..VfsSearchConfig::default()
+        },
+    );
+    assert!(r_bob.hits.iter().all(|h| h.node_id != Some(nid)));
+
+    // Back to alice at t=150 -> visible, then advance past TTL boundary t=200 -> auto-invalidated!
+    let r2 = wiki.vfs_search_cached(
+        "ephemeral canary rollout token",
+        "wiki://code/src",
+        &VfsSearchConfig {
+            agent_id: Some("alice".to_string()),
+            now: Timestamp(150),
+            ..VfsSearchConfig::default()
+        },
+    );
+    assert!(r2.hits.iter().any(|h| h.node_id == Some(nid)));
+
+    let r_exp = wiki.vfs_search_cached(
+        "ephemeral canary rollout token",
+        "wiki://code/src",
+        &VfsSearchConfig {
+            agent_id: Some("alice".to_string()),
+            now: Timestamp(200),
+            ..VfsSearchConfig::default()
+        },
+    );
+    assert!(r_exp.hits.iter().all(|h| h.node_id != Some(nid)));
 }

@@ -10,34 +10,39 @@ const STOPWORDS: &[&str] = &[
     "than", "about", "after", "before", "using", "use", "via",
 ];
 
-/// Tokenizes text into normalized, lightly stemmed lowercase terms,
-/// preserving compound code identifiers (`camelCase`, `snake_case`, `kebab-case`).
-#[must_use]
-pub fn tokenize(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut current = String::new();
+/// Streams normalized, lightly stemmed lowercase terms to `f` using a single reusable scratch
+/// buffer (zero per-token heap allocations), matching [`tokenize`] bit-for-bit.
+pub fn for_each_token(text: &str, mut f: impl FnMut(&str)) {
+    let mut current = String::with_capacity(32);
     let mut prev_lower = false;
 
     for ch in text.chars() {
         if ch.is_alphanumeric() {
-            // Split camelCase boundaries (e.g., `fetchUserData` -> `fetch`, `user`, `data`).
             if ch.is_uppercase() && prev_lower && !current.is_empty() {
-                push_normalized(&mut out, &current);
+                emit_normalized(&mut current, &mut f);
                 current.clear();
             }
             current.push(ch.to_ascii_lowercase());
             prev_lower = ch.is_lowercase();
         } else {
             if !current.is_empty() {
-                push_normalized(&mut out, &current);
+                emit_normalized(&mut current, &mut f);
                 current.clear();
             }
             prev_lower = false;
         }
     }
     if !current.is_empty() {
-        push_normalized(&mut out, &current);
+        emit_normalized(&mut current, &mut f);
     }
+}
+
+/// Tokenizes text into normalized, lightly stemmed lowercase terms,
+/// preserving compound code identifiers (`camelCase`, `snake_case`, `kebab-case`).
+#[must_use]
+pub fn tokenize(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for_each_token(text, |tok| out.push(tok.to_string()));
     out
 }
 
@@ -110,42 +115,38 @@ pub fn token_jaccard(a: &str, b: &str) -> f64 {
     }
 }
 
-fn push_normalized(out: &mut Vec<String>, raw: &str) {
-    if raw.len() < 2 || STOPWORDS.contains(&raw) {
+fn emit_normalized(buf: &mut String, f: &mut impl FnMut(&str)) {
+    if buf.len() < 2 || STOPWORDS.contains(&buf.as_str()) {
         return;
     }
-    let stemmed = light_stem(raw);
-    if stemmed.len() >= 2 && !STOPWORDS.contains(&stemmed.as_str()) {
-        out.push(stemmed);
+    light_stem_in_place(buf);
+    if buf.len() >= 2 && !STOPWORDS.contains(&buf.as_str()) {
+        f(buf.as_str());
     }
 }
 
-/// Lightweight deterministic suffix stripper (safe for technical and code vocabulary).
-fn light_stem(word: &str) -> String {
+/// Lightweight deterministic suffix stripper operating in place (zero extra heap allocations).
+fn light_stem_in_place(word: &mut String) {
     let bytes = word.as_bytes();
     if bytes.len() <= 4 || bytes.iter().any(u8::is_ascii_digit) {
-        return word.to_string();
+        return;
     }
-    if let Some(stem) = word.strip_suffix("ies")
-        && stem.len() >= 3
-    {
-        return format!("{stem}y");
+    if word.ends_with("ies") && word.len() >= 6 {
+        let new_len = word.len() - 3;
+        word.truncate(new_len);
+        word.push('y');
+        return;
     }
     for suffix in ["ing", "ed", "es", "ly"] {
-        if let Some(stem) = word.strip_suffix(suffix)
-            && stem.len() >= 4
-        {
-            return stem.to_string();
+        if word.ends_with(suffix) && word.len() - suffix.len() >= 4 {
+            let new_len = word.len() - suffix.len();
+            word.truncate(new_len);
+            return;
         }
     }
-    if let Some(stem) = word.strip_suffix('s')
-        && !word.ends_with("ss")
-        && !word.ends_with("us")
-        && stem.len() >= 4
-    {
-        return stem.to_string();
+    if word.ends_with('s') && !word.ends_with("ss") && !word.ends_with("us") && word.len() > 4 {
+        word.pop();
     }
-    word.to_string()
 }
 
 fn hash_trigram(bytes: &[u8]) -> u32 {

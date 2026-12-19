@@ -28,7 +28,7 @@ use crate::io::persistence::{
 };
 use crate::model::{
     AccessPolicy, AccessVisibility, BiTemporal, BlockVisibility, ClaimKey, CoreMemoryBlock,
-    EdgeKind, NodeDraft, NodeId, Opinion, Participant, Timestamp,
+    EdgeKind, NodeDraft, NodeId, OntologySchema, Opinion, Participant, Timestamp,
 };
 
 const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
@@ -91,6 +91,8 @@ pub enum WalOp {
     },
     /// Upserts a Core Memory Block state snapshot (append/replace/rethink result).
     UpsertBlock(CoreMemoryBlock),
+    /// Replaces the active domain [`OntologySchema`].
+    SetOntology(OntologySchema),
 }
 
 /// Read-only inspection summary of snapshot + WAL files on disk.
@@ -357,6 +359,9 @@ fn apply_wal_op(store: &mut HypergraphStore, op: WalOp) -> Result<()> {
         WalOp::UpsertBlock(block) => {
             store.upsert_block(block);
         }
+        WalOp::SetOntology(ontology) => {
+            store.set_ontology(ontology);
+        }
     }
     Ok(())
 }
@@ -488,6 +493,7 @@ fn encode_wal_record(op: &WalOp) -> String {
                 ("updated_at", JsonValue::Number(b.updated_at.raw() as f64)),
             ]),
         ),
+        WalOp::SetOntology(ontology) => ("set_ontology", ontology.to_json()),
     };
 
     let payload_str = payload.to_json_string();
@@ -723,6 +729,7 @@ fn decode_wal_record(line: &str) -> Result<WalOp> {
                     .unwrap_or(0),
             ),
         })),
+        "set_ontology" => Ok(WalOp::SetOntology(OntologySchema::from_json(payload)?)),
         other => Err(WikiError::Parse(format!("unknown WAL op '{other}'"))),
     }
 }

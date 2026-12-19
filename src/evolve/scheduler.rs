@@ -27,6 +27,10 @@ pub struct SchedulerConfig {
     pub structural_weight: f64,
     /// Weight on ACT-R declarative recency/frequency activation.
     pub actr_weight: f64,
+    /// Exponential recency discount $\gamma \in (0, 1]$ per episode age for fast drift adaptation.
+    pub recency_discount: f64,
+    /// Interpolation weight for 2nd-order trigram transitions (`P(v | u_{t-1}, u_t)`) when present.
+    pub second_order_weight: f64,
     /// Minimum combined score threshold to admit a prefetch candidate.
     pub min_score: f64,
 }
@@ -38,6 +42,8 @@ impl Default for SchedulerConfig {
             markov_weight: 0.68,
             structural_weight: 0.22,
             actr_weight: 0.10,
+            recency_discount: 0.78,
+            second_order_weight: 0.78,
             min_score: 0.05,
         }
     }
@@ -143,45 +149,68 @@ pub fn predict_next_turn(
 
     let recent_set: BTreeSet<NodeId> = recent_nodes.iter().copied().collect();
 
-    // 1. Build sparse first-order Markov transition counts from rewarded episodic trajectories!
-    // Captures BOTH within-episode sequences AND cross-episode sequential turns!
-    let mut markov_counts: BTreeMap<NodeId, BTreeMap<NodeId, f64>> = BTreeMap::new();
+    // 1. Build recency-discounted 1st-order & 2nd-order sparse Markov transition tables!
+    // Exponential per-episode discounting adapts swiftly when team workflows shift (regime drift),
+    // while 2nd-order `(u_{t-1}, u_t) -> v` disambiguates branching workflows cleanly.
+    let mut markov1: BTreeMap<NodeId, BTreeMap<NodeId, f64>> = BTreeMap::new();
+    let mut markov2: BTreeMap<(NodeId, NodeId), BTreeMap<NodeId, f64>> = BTreeMap::new();
     let episodes = store.episodes();
+    let total_eps = episodes.len();
+    let gamma = cfg.recency_discount.clamp(0.35, 1.0);
+
     for (idx, ep) in episodes.iter().enumerate() {
         let reward = ep.outcome.reward();
         if reward <= 0.05 {
             continue;
         }
-        let seq: Vec<NodeId> = ep
-            .useful_nodes
-            .iter()
-            .chain(ep.invoked_procedures.iter())
-            .copied()
-            .collect();
+        let age = total_eps.saturating_sub(1).saturating_sub(idx);
+        let recency_w = gamma.powi(i32::try_from(age.min(40)).unwrap_or(40));
+        let ep_weight = reward * recency_w;
+
+        // Deduplicate consecutive identical IDs while preserving execution order.
+        let mut seq = Vec::new();
+        for &nid in ep.useful_nodes.iter().chain(ep.invoked_procedures.iter()) {
+            if seq.last().copied() != Some(nid) {
+                seq.push(nid);
+            }
+        }
         for win in seq.windows(2) {
             if win[0] != win[1] {
-                *markov_counts
+                *markov1
                     .entry(win[0])
                     .or_default()
                     .entry(win[1])
-                    .or_insert(0.0) += reward;
+                    .or_insert(0.0) += ep_weight;
+            }
+        }
+        for win in seq.windows(3) {
+            if win[0] != win[1] && win[1] != win[2] && win[0] != win[2] {
+                *markov2
+                    .entry((win[0], win[1]))
+                    .or_default()
+                    .entry(win[2])
+                    .or_insert(0.0) += ep_weight;
             }
         }
         // Cross-episode sequential transition (episode t -> episode t+1).
         if let Some(next_ep) = episodes.get(idx + 1) {
             let next_reward = next_ep.outcome.reward();
             if next_reward > 0.05 {
-                let next_nodes: Vec<NodeId> = next_ep
+                let next_w = 0.85 * reward.min(next_reward) * recency_w;
+                let mut next_nodes = Vec::new();
+                for &nid in next_ep
                     .useful_nodes
                     .iter()
                     .chain(next_ep.invoked_procedures.iter())
-                    .copied()
-                    .collect();
+                {
+                    if !next_nodes.contains(&nid) {
+                        next_nodes.push(nid);
+                    }
+                }
                 for &u in &seq {
                     for &v in &next_nodes {
                         if u != v {
-                            *markov_counts.entry(u).or_default().entry(v).or_insert(0.0) +=
-                                0.85 * reward.min(next_reward);
+                            *markov1.entry(u).or_default().entry(v).or_insert(0.0) += next_w;
                         }
                     }
                 }
@@ -189,20 +218,63 @@ pub fn predict_next_turn(
         }
     }
 
-    // 2. Accumulate normalized Markov transition probabilities from `recent_nodes`.
-    let mut markov_scores: BTreeMap<NodeId, f64> = BTreeMap::new();
+    // 2. Compute Jelinek-Mercer interpolated 2nd-order + 1st-order Markov probabilities!
+    let mut first_order: BTreeMap<NodeId, f64> = BTreeMap::new();
+    let anchor_u = *recent_nodes.last().unwrap_or(&recent_nodes[0]);
+    if let Some(outs) = markov1.get(&anchor_u) {
+        let denom: f64 = outs.values().sum::<f64>().max(1e-9);
+        for (&v, &w) in outs {
+            if !recent_set.contains(&v) {
+                first_order.insert(v, w / denom);
+            }
+        }
+    }
     for &u in recent_nodes {
-        if let Some(outs) = markov_counts.get(&u) {
+        if u == anchor_u {
+            continue;
+        }
+        if let Some(outs) = markov1.get(&u) {
             let denom: f64 = outs.values().sum::<f64>().max(1e-9);
             for (&v, &w) in outs {
                 if !recent_set.contains(&v) {
-                    let p = w / denom;
-                    let slot = markov_scores.entry(v).or_insert(0.0);
-                    *slot = slot.max(p);
+                    let slot = first_order.entry(v).or_insert(0.0);
+                    *slot = slot.max(0.55 * (w / denom));
                 }
             }
         }
     }
+
+    let mut second_order: BTreeMap<NodeId, f64> = BTreeMap::new();
+    if recent_nodes.len() >= 2 {
+        let pair = (
+            recent_nodes[recent_nodes.len() - 2],
+            recent_nodes[recent_nodes.len() - 1],
+        );
+        if let Some(outs) = markov2.get(&pair) {
+            let denom: f64 = outs.values().sum::<f64>().max(1e-9);
+            for (&v, &w) in outs {
+                if !recent_set.contains(&v) {
+                    second_order.insert(v, w / denom);
+                }
+            }
+        }
+    }
+
+    let markov_scores: BTreeMap<NodeId, f64> = if second_order.is_empty() {
+        first_order
+    } else {
+        let lam2 = cfg.second_order_weight.clamp(0.0, 1.0);
+        let mut combined = BTreeMap::new();
+        let mut all_vs = BTreeSet::new();
+        all_vs.extend(first_order.keys().copied());
+        all_vs.extend(second_order.keys().copied());
+        for v in all_vs {
+            let p2 = second_order.get(&v).copied().unwrap_or(0.0);
+            let p1 = first_order.get(&v).copied().unwrap_or(0.0);
+            combined.insert(v, lam2 * p2 + (1.0 - lam2) * p1);
+        }
+        combined
+    };
 
     // 3. Accumulate structural hyperedge adjacency priors from `recent_nodes`.
     let mut struct_scores: BTreeMap<NodeId, f64> = BTreeMap::new();

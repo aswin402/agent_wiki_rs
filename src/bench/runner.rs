@@ -432,7 +432,36 @@ pub struct OntologyRouterCubeSchedulerSummary {
     pub prefetch_hit_at_3: f64,
 }
 
-/// Complete 22-track benchmark summary.
+/// Metrics for Track 23 (Adversarial 2K-Node OS-Context Stress: Deep-4 VFS Cache, Strict Ontology,
+/// 12-Case Paraphrase Auto-Router, Drift + 2nd-Order `MemScheduler`, Idempotent/v2 `MemCube`,
+/// Tight-Budget Core Block Degradation & WAL+v6 Full Round-Trip).
+#[derive(Debug, Clone)]
+pub struct AdversarialOsContextStressSummary {
+    /// Deep 4-level leaf recall inside a 1,921-node `wiki://` tree (`1.0` = recalled both cold & warm).
+    pub vfs_deep4_recall: f64,
+    /// Cold 1,921-node `vfs_recursive_search` latency in milliseconds.
+    pub vfs_cold_ms: f64,
+    /// Warm revision-cached `VfsIndex::search` latency in microseconds (20-query mean).
+    pub vfs_warm_us: f64,
+    /// Number of false-positive expansions triggered by short ontology types (`"Go"`, `"IO"`, `"AI"`).
+    pub ontology_false_expansions: usize,
+    /// Whether plural multi-word taxonomy query (`"relational databases"`) still expands to `"postgresql"`.
+    pub ontology_plural_recall: bool,
+    /// Accuracy across 12 natural-language paraphrase queries across all 6 `SearchIntent`s.
+    pub router_paraphrase_acc: f64,
+    /// Whether `PascalCase` symbol target (`"AgentWiki"`) is extracted for blast-radius impact.
+    pub router_pascal_target_ok: bool,
+    /// Whether `MemScheduler` ranks the post-drift procedure #1 AND disambiguates 2nd-order branches.
+    pub scheduler_drift_and_branch_ok: bool,
+    /// Whether double-mounting a `.memcube.json` is idempotent, v2 updates supersede cleanly, and tampering is rejected.
+    pub memcube_idempotent_v2_tamper_ok: bool,
+    /// Whether tight token budgets preserve `read_only` safety blocks instead of dropping all pinned blocks.
+    pub tight_block_degradation_ok: bool,
+    /// Whether WAL + v6 snapshot round-trip preserves Blocks, Ontology, ACL, TTL & skips corrupt crash tails.
+    pub wal_v6_full_roundtrip_ok: bool,
+}
+
+/// Complete 23-track benchmark summary.
 #[derive(Debug, Clone)]
 pub struct BenchmarkSummary {
     /// Track 1 rows.
@@ -481,9 +510,11 @@ pub struct BenchmarkSummary {
     pub track21_blocks_vfs: BlocksVfsTrajectorySummary,
     /// Track 22 `Cognee` Ontology + Auto-Router + `MemOS` `MemCube` ACL/TTL & `MemScheduler` prefetch.
     pub track22_ont_cube_sched: OntologyRouterCubeSchedulerSummary,
+    /// Track 23 Adversarial 2K-node OS-context stress (deep-4 VFS cache, strict ontology, 12-case router, drift/2nd-order scheduler, idempotent/v2 cube, tight-budget blocks & WAL+v6).
+    pub track23_adversarial_os_stress: AdversarialOsContextStressSummary,
 }
 
-/// Runs the entire 22-track benchmark suite comparing baselines against `AgentWiki`.
+/// Runs the entire 23-track benchmark suite comparing baselines against `AgentWiki`.
 #[must_use]
 pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSummary {
     let track1_multihop = run_track1_multihop(weights, label);
@@ -509,6 +540,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
     let track20_live_ab_ext = run_track20_live_ab_ext(weights);
     let track21_blocks_vfs = run_track21_blocks_vfs(weights);
     let track22_ont_cube_sched = run_track22_ont_cube_sched(weights);
+    let track23_adversarial_os_stress = run_track23_adversarial_os_stress(weights);
 
     BenchmarkSummary {
         track1_multihop,
@@ -534,6 +566,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         track20_live_ab_ext,
         track21_blocks_vfs,
         track22_ont_cube_sched,
+        track23_adversarial_os_stress,
     }
 }
 
@@ -4881,5 +4914,529 @@ fn run_track22_ont_cube_sched(weights: RetrievalWeights) -> OntologyRouterCubeSc
         ttl_expiry_exact,
         memcube_roundtrip_exact,
         prefetch_hit_at_3,
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn run_track23_adversarial_os_stress(
+    weights: RetrievalWeights,
+) -> AdversarialOsContextStressSummary {
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::io::Write as _;
+
+    use crate::AgentWiki;
+    use crate::evolve::{EpisodeFeedback, SchedulerConfig};
+    use crate::graph::EpisodeOutcome;
+    use crate::io::{MemCubeExportConfig, WalOp, wal_path_for};
+    use crate::model::{
+        AccessPolicy, AccessVisibility, AllowedRelation, CoreMemoryBlock, EdgeKind, NodeDraft,
+        NodeKind, NodeStatus, OntologySchema, OntologyType, Participant, ParticipantRole,
+        SourceTrust,
+    };
+    use crate::retrieval::{SearchIntent, VfsSearchConfig, classify_query_intent};
+
+    let now = Timestamp(100);
+
+    // 1. 1,921-node 4-level deep VFS needle-in-a-haystack (cold + warm revision-cached).
+    let mut vfs_wiki = AgentWiki::new();
+    vfs_wiki.engine.weights = weights;
+    for sub in 0..12_usize {
+        for sub2 in 0..4_usize {
+            for leaf in 0..40_usize {
+                let _ = vfs_wiki.store.insert_raw_node(
+                    NodeDraft::new(
+                        NodeKind::Entity,
+                        format!("helper_s{sub}_m{sub2}_f{leaf}"),
+                        format!("Standard boilerplate module {sub}/{sub2}/{leaf}."),
+                        now,
+                    )
+                    .with_source_loc(format!("src/sub_{sub}/layer_{sub2}/mod_{leaf}.rs:10"))
+                    .with_trust(SourceTrust::AgentObserved, 0.85),
+                );
+            }
+        }
+    }
+    let deep_target = vfs_wiki.store.insert_raw_node(
+        NodeDraft::new(
+            NodeKind::Entity,
+            "adaptive_circuit_breaker_jitter",
+            "Implements decorrelated exponential jitter backoff for upstream RPC timeouts.",
+            now,
+        )
+        .with_source_loc("src/sub_11/layer_3/retry/backoff_engine.rs:42")
+        .with_trust(SourceTrust::VerifiedTest, 0.96),
+    );
+    let vfs_cfg = VfsSearchConfig {
+        top_k: 5,
+        beam_width: 2,
+        max_depth: 6,
+        now,
+        ..VfsSearchConfig::default()
+    };
+    let t_cold = Instant::now();
+    let cold_res = vfs_wiki.vfs_search(
+        "decorrelated exponential jitter backoff circuit breaker",
+        "wiki://code/src",
+        &vfs_cfg,
+    );
+    let vfs_cold_ms = t_cold.elapsed().as_secs_f64() * 1000.0;
+    let cold_hit = cold_res
+        .hits
+        .iter()
+        .take(3)
+        .any(|h| h.node_id == Some(deep_target));
+
+    let _ = vfs_wiki.vfs_search_cached("warmup", "wiki://code/src", &vfs_cfg);
+    let t_warm = Instant::now();
+    let mut warm_hit = false;
+    for _ in 0..20 {
+        let r = vfs_wiki.vfs_search_cached(
+            "decorrelated exponential jitter backoff circuit breaker",
+            "wiki://code/src",
+            &vfs_cfg,
+        );
+        warm_hit = r
+            .hits
+            .iter()
+            .take(3)
+            .any(|h| h.node_id == Some(deep_target));
+    }
+    let vfs_warm_us = (t_warm.elapsed().as_secs_f64() * 1_000_000.0) / 20.0;
+    let vfs_deep4_recall = f64::from(u8::from(cold_hit && warm_hit));
+
+    // 2. Strict word-boundary Ontology (short types Go/IO/AI must NOT false-trigger, plurals MUST hit).
+    let mut ont = OntologySchema::new("strict_adversarial");
+    ont.add_type(OntologyType::new("Storage", None::<&str>, "Storage"));
+    ont.add_type(
+        OntologyType::new("RelationalDB", Some("Storage"), "RDBMS")
+            .with_aliases(["relational database", "rdbms"]),
+    );
+    ont.add_type(
+        OntologyType::new("PostgreSQL", Some("RelationalDB"), "Postgres")
+            .with_aliases(["postgres", "pg"]),
+    );
+    ont.add_type(OntologyType::new("Go", None::<&str>, "Go language").with_aliases(["golang"]));
+    ont.add_type(OntologyType::new("IO", None::<&str>, "Input Output").with_aliases(["disk_io"]));
+    ont.add_type(
+        OntologyType::new("AI", None::<&str>, "Artificial Intelligence")
+            .with_aliases(["llm_agent"]),
+    );
+    ont.add_relation(AllowedRelation::new("Service", "uses", "Storage"));
+
+    let ontology_false_expansions = ont
+        .expand_query_terms("migration action session email algorithm category")
+        .len();
+    let ontology_plural_recall = ont
+        .expand_query_terms("which relational databases handle ACID?")
+        .contains(&"postgresql".to_string());
+
+    // 3. 12-case paraphrase Auto-Router + PascalCase impact target extraction.
+    let router_cases = [
+        ("Browse wiki://skills/global", SearchIntent::VfsRecursive),
+        (
+            "List subtree under directory memories",
+            SearchIntent::VfsRecursive,
+        ),
+        (
+            "What breaks if I edit src/io/wal.rs?",
+            SearchIntent::BlastRadiusImpact,
+        ),
+        (
+            "What happens if I modify AgentWiki?",
+            SearchIntent::BlastRadiusImpact,
+        ),
+        ("Who depends on packer.rs?", SearchIntent::BlastRadiusImpact),
+        (
+            "What was our previous cache engine?",
+            SearchIntent::TemporalHistory,
+        ),
+        (
+            "What database did we use in 2024 before switching?",
+            SearchIntent::TemporalHistory,
+        ),
+        (
+            "How do retrieval and packer interact end to end?",
+            SearchIntent::DeepResearch,
+        ),
+        (
+            "Why does Heat Kernel beat flat PPR?",
+            SearchIntent::DeepResearch,
+        ),
+        (
+            "How to recover a corrupted WAL file?",
+            SearchIntent::ProceduralSkill,
+        ),
+        (
+            "Steps to run canary rollout safely",
+            SearchIntent::ProceduralSkill,
+        ),
+        (
+            "Default port for local HTTP viewer",
+            SearchIntent::DirectLookup,
+        ),
+    ];
+    let router_ok = router_cases
+        .iter()
+        .filter(|&&(q, exp)| classify_query_intent(q).intent == exp)
+        .count();
+    let router_paraphrase_acc = router_ok as f64 / router_cases.len() as f64;
+    let router_pascal_target_ok = classify_query_intent("What happens if I modify AgentWiki?")
+        .impact_targets
+        .iter()
+        .any(|t| t == "AgentWiki");
+
+    // 4. Non-stationary drift + 2nd-order context branching in MemScheduler.
+    let mut sched_wiki = AgentWiki::new();
+    let deploy = sched_wiki
+        .retain(NodeDraft::new(
+            NodeKind::Skill,
+            "Deploy Build",
+            "Deploy artifact.",
+            now,
+        ))
+        .expect("deploy")
+        .node_id;
+    let old_qa = sched_wiki
+        .retain(NodeDraft::new(
+            NodeKind::Skill,
+            "Legacy Manual QA",
+            "Old QA checklist.",
+            now,
+        ))
+        .expect("old_qa")
+        .node_id;
+    let new_canary = sched_wiki
+        .retain(NodeDraft::new(
+            NodeKind::Skill,
+            "Automated Canary Check",
+            "Check SLO metrics.",
+            now,
+        ))
+        .expect("new_canary")
+        .node_id;
+    for i in 0..10_u64 {
+        let _ = sched_wiki.feedback(EpisodeFeedback {
+            timestamp: Timestamp(100 + i * 10),
+            query: "release".to_string(),
+            context_tags: vec!["ops".to_string()],
+            retrieved_nodes: vec![deploy, old_qa],
+            useful_nodes: vec![deploy, old_qa],
+            action_sequence: vec!["deploy".to_string(), "old_qa".to_string()],
+            invoked_procedures: vec![deploy, old_qa],
+            outcome: EpisodeOutcome::Success,
+            efficiency: 0.85,
+            error_note: None,
+            failure_context_nodes: Vec::new(),
+        });
+    }
+    for i in 0..4_u64 {
+        let _ = sched_wiki.feedback(EpisodeFeedback {
+            timestamp: Timestamp(500 + i * 10),
+            query: "release".to_string(),
+            context_tags: vec!["ops".to_string()],
+            retrieved_nodes: vec![deploy, new_canary],
+            useful_nodes: vec![deploy, new_canary],
+            action_sequence: vec!["deploy".to_string(), "new_canary".to_string()],
+            invoked_procedures: vec![deploy, new_canary],
+            outcome: EpisodeOutcome::Success,
+            efficiency: 0.96,
+            error_note: None,
+            failure_context_nodes: Vec::new(),
+        });
+    }
+    let drift_ok = sched_wiki
+        .prefetch_next_turn(&[deploy], None, Timestamp(600), SchedulerConfig::default())
+        .predictions
+        .first()
+        .map(|p| p.node_id)
+        == Some(new_canary);
+
+    let ba = sched_wiki
+        .retain(NodeDraft::new(NodeKind::Skill, "Frontend Path", "UI.", now))
+        .expect("ba")
+        .node_id;
+    let bb = sched_wiki
+        .retain(NodeDraft::new(NodeKind::Skill, "Backend Path", "API.", now))
+        .expect("bb")
+        .node_id;
+    let sb = sched_wiki
+        .retain(NodeDraft::new(
+            NodeKind::Skill,
+            "Shared Build",
+            "Build.",
+            now,
+        ))
+        .expect("sb")
+        .node_id;
+    let tx = sched_wiki
+        .retain(NodeDraft::new(NodeKind::Skill, "Deploy CDN", "CDN.", now))
+        .expect("tx")
+        .node_id;
+    let ty = sched_wiki
+        .retain(NodeDraft::new(NodeKind::Skill, "Migrate SQL", "SQL.", now))
+        .expect("ty")
+        .node_id;
+    for i in 0..4_u64 {
+        let _ = sched_wiki.feedback(EpisodeFeedback {
+            timestamp: Timestamp(700 + i * 2),
+            query: "ui".to_string(),
+            context_tags: Vec::new(),
+            retrieved_nodes: vec![ba, sb, tx],
+            useful_nodes: vec![ba, sb, tx],
+            action_sequence: Vec::new(),
+            invoked_procedures: Vec::new(),
+            outcome: EpisodeOutcome::Success,
+            efficiency: 0.9,
+            error_note: None,
+            failure_context_nodes: Vec::new(),
+        });
+        let _ = sched_wiki.feedback(EpisodeFeedback {
+            timestamp: Timestamp(701 + i * 2),
+            query: "api".to_string(),
+            context_tags: Vec::new(),
+            retrieved_nodes: vec![bb, sb, ty],
+            useful_nodes: vec![bb, sb, ty],
+            action_sequence: Vec::new(),
+            invoked_procedures: Vec::new(),
+            outcome: EpisodeOutcome::Success,
+            efficiency: 0.9,
+            error_note: None,
+            failure_context_nodes: Vec::new(),
+        });
+    }
+    let branch_ok = sched_wiki
+        .prefetch_next_turn(&[ba, sb], None, Timestamp(800), SchedulerConfig::default())
+        .predictions
+        .first()
+        .map(|p| p.node_id)
+        == Some(tx)
+        && sched_wiki
+            .prefetch_next_turn(&[bb, sb], None, Timestamp(800), SchedulerConfig::default())
+            .predictions
+            .first()
+            .map(|p| p.node_id)
+            == Some(ty);
+    let scheduler_drift_and_branch_ok = drift_ok && branch_ok;
+
+    // 5. MemCube idempotent double-mount + v2 updated-node supersession + 1-byte tamper rejection.
+    let root = std::env::temp_dir().join(format!("agent_wiki_t23_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("mkdir t23");
+    let cpath = root.join("ops_v1.memcube.json");
+    let mut csrc = AgentWiki::new();
+    let n1 = csrc
+        .retain(NodeDraft::new(NodeKind::Skill, "Runbook Alpha", "Step 1.", now).with_tags(["ops"]))
+        .expect("n1")
+        .node_id;
+    let n2 = csrc
+        .retain(
+            NodeDraft::new(NodeKind::WikiPage, "Ops Overview", "Overview.", now).with_tags(["ops"]),
+        )
+        .expect("n2")
+        .node_id;
+    let _ = csrc.link(
+        EdgeKind::Supports,
+        "grounds",
+        vec![
+            Participant::new(n2, ParticipantRole::Source),
+            Participant::new(n1, ParticipantRole::Object),
+        ],
+        1.0,
+        now,
+    );
+    let _ = csrc
+        .export_cube(
+            &MemCubeExportConfig {
+                cube_id: "ops_cube".to_string(),
+                owner: "team".to_string(),
+                visibility: AccessVisibility::Public,
+                allowed_agents: BTreeSet::new(),
+                now,
+                ..MemCubeExportConfig::default()
+            },
+            &cpath,
+        )
+        .expect("exp1");
+    let mut cdst = AgentWiki::new();
+    let _ = cdst.mount_cube(&cpath, None, Timestamp(120)).expect("m1");
+    let (n_a, e_a) = (cdst.store.node_count(), cdst.store.edge_count());
+    let m2 = cdst.mount_cube(&cpath, None, Timestamp(130)).expect("m2");
+    let idemp_ok =
+        cdst.store.node_count() == n_a && cdst.store.edge_count() == e_a && m2.nodes_unchanged == 2;
+
+    let cpath_v2 = root.join("ops_v2.memcube.json");
+    let mut csrc_v2 = AgentWiki::new();
+    let n1_v2 = csrc_v2
+        .retain(
+            NodeDraft::new(
+                NodeKind::Skill,
+                "Runbook Alpha",
+                "Step 1: safe canary v2.",
+                Timestamp(140),
+            )
+            .with_tags(["ops"]),
+        )
+        .expect("n1v2")
+        .node_id;
+    let n2_v2 = csrc_v2
+        .retain(
+            NodeDraft::new(
+                NodeKind::WikiPage,
+                "Ops Overview",
+                "Overview.",
+                Timestamp(140),
+            )
+            .with_tags(["ops"]),
+        )
+        .expect("n2v2")
+        .node_id;
+    let _ = csrc_v2.link(
+        EdgeKind::Supports,
+        "grounds",
+        vec![
+            Participant::new(n2_v2, ParticipantRole::Source),
+            Participant::new(n1_v2, ParticipantRole::Object),
+        ],
+        1.0,
+        Timestamp(140),
+    );
+    let _ = csrc_v2
+        .export_cube(
+            &MemCubeExportConfig {
+                cube_id: "ops_cube".to_string(),
+                owner: "team".to_string(),
+                visibility: AccessVisibility::Public,
+                allowed_agents: BTreeSet::new(),
+                now: Timestamp(140),
+                ..MemCubeExportConfig::default()
+            },
+            &cpath_v2,
+        )
+        .expect("exp2");
+    let m3 = cdst
+        .mount_cube(&cpath_v2, None, Timestamp(150))
+        .expect("m3");
+    let active_alpha = cdst
+        .store
+        .nodes()
+        .filter(|n| n.title == "Runbook Alpha" && n.status == NodeStatus::Active)
+        .count();
+    let v2_ok = m3.nodes_updated == 1 && m3.nodes_unchanged == 1 && active_alpha == 1;
+
+    let tampered = fs::read_to_string(&cpath)
+        .expect("read cube")
+        .replace("Step 1.", "Step 9.");
+    let tamper_path = root.join("tampered.memcube.json");
+    fs::write(&tamper_path, tampered).expect("write tamper");
+    let tamper_rejected = AgentWiki::inspect_cube(&tamper_path).is_err();
+    let memcube_idempotent_v2_tamper_ok = idemp_ok && v2_ok && tamper_rejected;
+
+    // 6. Tight-budget Core Memory Block graceful degradation.
+    let mut blk_wiki = AgentWiki::new();
+    blk_wiki.upsert_block(
+        CoreMemoryBlock::new(
+            "safety_policy",
+            "Immutable floor",
+            "NEVER run destructive commands without approval.",
+            500,
+            now,
+        )
+        .expect("policy")
+        .with_read_only(true),
+    );
+    blk_wiki.upsert_block(
+        CoreMemoryBlock::new(
+            "verbose_scratchpad",
+            "Huge task notes",
+            "verbose scratchpad note ".repeat(70),
+            2_000,
+            now,
+        )
+        .expect("scratch"),
+    );
+    let _ = blk_wiki.retain(NodeDraft::new(
+        NodeKind::Fact,
+        "API Port",
+        "Runs on port 8080.",
+        now,
+    ));
+    let tight_pkt = blk_wiki.pack_cache_aligned(&QueryRequest::current("API port", now), 95);
+    let tight_block_degradation_ok = tight_pkt.rendered.contains("safety_policy")
+        && tight_pkt.total_tokens <= 95
+        && !tight_pkt.rendered.contains("verbose_scratchpad");
+
+    // 7. WAL + v6 snapshot full round-trip (Blocks + Ontology + ACL + TTL + crash tail + compaction).
+    let snap_path = root.join("v6_roundtrip.json");
+    let base_wiki = AgentWiki::new();
+    base_wiki.save(&snap_path).expect("save base");
+    let priv_draft = NodeDraft::new(
+        NodeKind::Fact,
+        "Private Vault",
+        "Secret token metadata.",
+        Timestamp(10),
+    )
+    .with_access(AccessPolicy::private("alice"))
+    .with_ttl(Timestamp(200));
+    let _ = AgentWiki::append_wal(&snap_path, &WalOp::RetainNode(Box::new(priv_draft)))
+        .expect("wal retain");
+    let _ = AgentWiki::append_wal(
+        &snap_path,
+        &WalOp::UpsertBlock(
+            CoreMemoryBlock::new("persona", "id", "Rust specialist.", 400, Timestamp(10))
+                .expect("persona"),
+        ),
+    )
+    .expect("wal block");
+    let _ = AgentWiki::append_wal(&snap_path, &WalOp::SetOntology(ont)).expect("wal ont");
+    let wal_file = wal_path_for(&snap_path);
+    let mut f = fs::OpenOptions::new()
+        .append(true)
+        .open(&wal_file)
+        .expect("open wal");
+    writeln!(
+        f,
+        "{{\"v\":1,\"op\":\"retain_node\",\"checksum\":\"deadbeef\",\"payload\":TRUNCATED"
+    )
+    .expect("corrupt tail");
+    drop(f);
+
+    let (mut reloaded, replay) = AgentWiki::load_with_wal(&snap_path).expect("load wal");
+    let wal_ok = replay.records_replayed == 3
+        && replay.records_skipped_corrupt == 1
+        && reloaded.store.block("persona").is_some()
+        && reloaded.store.ontology().name == "strict_adversarial"
+        && reloaded
+            .search(&QueryRequest::current("Private Vault", Timestamp(50)).with_agent_id("bob"))
+            .ranked
+            .is_empty()
+        && !reloaded
+            .search(&QueryRequest::current("Private Vault", Timestamp(50)).with_agent_id("alice"))
+            .ranked
+            .is_empty()
+        && reloaded
+            .search(&QueryRequest::current("Private Vault", Timestamp(250)).with_agent_id("alice"))
+            .ranked
+            .is_empty();
+    let _ = reloaded.compact_wal(&snap_path).expect("compact v6");
+    let reloaded_v6 = AgentWiki::load(&snap_path).expect("reload v6");
+    let wal_v6_full_roundtrip_ok = wal_ok
+        && reloaded_v6.store.block("persona").is_some()
+        && reloaded_v6.store.ontology().name == "strict_adversarial";
+
+    let _ = fs::remove_dir_all(&root);
+
+    AdversarialOsContextStressSummary {
+        vfs_deep4_recall,
+        vfs_cold_ms,
+        vfs_warm_us,
+        ontology_false_expansions,
+        ontology_plural_recall,
+        router_paraphrase_acc,
+        router_pascal_target_ok,
+        scheduler_drift_and_branch_ok,
+        memcube_idempotent_v2_tamper_ok,
+        tight_block_degradation_ok,
+        wal_v6_full_roundtrip_ok,
     }
 }
