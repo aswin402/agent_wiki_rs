@@ -1,14 +1,17 @@
 //! Stdio Model Context Protocol (MCP) JSON-RPC 2.0 server for AI agent harnesses
 //! (Claude Code, Codex CLI, `OpenCode`, Hermes Agent, Oh My Pi, Mercury Agent, Prime Agent).
 
+use std::fs;
 use std::io::{self, BufRead, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::Result;
 use crate::evolve::{
-    DreamConfig, EpisodeFeedback, FileBackRequest, LintConfig, file_back_synthesis,
-    record_episode_feedback, run_dream_cycle, run_structural_lint,
+    DreamConfig, EpisodeFeedback, FileBackRequest, InstinctConfig, LintConfig,
+    active_instincts_for_project, enforce_shield_quarantine, evolve_instincts_to_skills,
+    file_back_synthesis, observe_instinct, record_episode_feedback, run_dream_cycle,
+    run_structural_lint, scan_store_security,
 };
 use crate::graph::{
     DEFAULT_COMPLEXITY_THRESHOLD, EpisodeOutcome, HypergraphStore, analyze_impact,
@@ -18,10 +21,51 @@ use crate::ingest::{SyncManifest, ingest_transcript_text, sync_directory};
 use crate::io::compile_wiki::{WikiVerbosity, compile_wiki_tree};
 use crate::io::json::JsonValue;
 use crate::io::persistence::{parse_kind, parse_node_id, parse_trust, save_full_snapshot};
+use crate::model::node::estimate_tokens;
 use crate::model::{ClaimKey, NodeDraft, Timestamp};
 use crate::retrieval::{
     DeepResearchConfig, PackerConfig, QueryRequest, RetrievalEngine, run_deep_research,
 };
+
+/// `CodeWiki v2.0`-inspired MCP file side-channel spillover: if `content` exceeds `max_inline_tokens`,
+/// writes the full payload into `sessions_dir` and returns a compact L0/L1 executive summary + file pointer.
+#[must_use]
+pub fn maybe_spill_to_sidechannel(
+    content: &str,
+    slug: &str,
+    max_inline_tokens: usize,
+    sessions_dir: &Path,
+    now: Timestamp,
+) -> String {
+    let est = estimate_tokens(content);
+    if max_inline_tokens == 0 || est <= max_inline_tokens {
+        return content.to_string();
+    }
+    let safe_slug: String = slug
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .take(36)
+        .collect();
+    let filename = format!("{}_{}.md", now.raw(), safe_slug.trim_matches('_'));
+    let file_path = sessions_dir.join(filename);
+    if fs::create_dir_all(sessions_dir).is_ok() && fs::write(&file_path, content).is_ok() {
+        let preview_lines: Vec<&str> = content.lines().take(12).collect();
+        return format!(
+            "[MCP Side-Channel Spillover: full output ({est} tokens > {max_inline_tokens} inline budget) saved to `{}`]\n\n\
+             ## Preview\n{}\n\n...\nRead `{}` selectively for complete details.",
+            file_path.display(),
+            preview_lines.join("\n"),
+            file_path.display()
+        );
+    }
+    content.to_string()
+}
 
 /// Runs a line-delimited JSON-RPC 2.0 MCP server over `stdin`/`stdout`.
 pub fn run_mcp_stdio(
@@ -74,7 +118,7 @@ pub fn run_mcp_stdio(
                         "serverInfo",
                         JsonValue::object(vec![
                             ("name", JsonValue::String("agent-wiki-rs".to_string())),
-                            ("version", JsonValue::String("0.0.3".to_string())),
+                            ("version", JsonValue::String("0.0.4".to_string())),
                         ]),
                     ),
                 ]),
@@ -385,6 +429,10 @@ fn handle_tool_call(
                 .and_then(|a| a.field("token_budget"))
                 .and_then(JsonValue::as_u64)
                 .unwrap_or(900) as usize;
+            let max_inline = args
+                .and_then(|a| a.field("max_inline_tokens"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(2400) as usize;
             let file_back = args
                 .and_then(|a| a.field("file_back"))
                 .and_then(JsonValue::as_bool)
@@ -400,7 +448,17 @@ fn handle_tool_call(
                     if let Some(p) = snapshot_path {
                         let _ = save_full_snapshot(store, manifest, p);
                     }
-                    dossier.markdown
+                    let sessions_dir = snapshot_path.and_then(Path::parent).map_or_else(
+                        || PathBuf::from(".agent_wiki/sessions"),
+                        |p| p.join("sessions"),
+                    );
+                    maybe_spill_to_sidechannel(
+                        &dossier.markdown,
+                        query,
+                        max_inline,
+                        &sessions_dir,
+                        now,
+                    )
                 }
                 Err(e) => format!("error: {e}"),
             }
@@ -506,6 +564,101 @@ fn handle_tool_call(
             let report = analyze_impact(store, &targets, max_hops);
             report.to_markdown(store)
         }
+        "wiki_shield" => {
+            let quarantine = args
+                .and_then(|a| a.field("quarantine"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let rep = if quarantine {
+                let r = enforce_shield_quarantine(store, now);
+                if let Some(p) = snapshot_path {
+                    let _ = save_full_snapshot(store, manifest, p);
+                }
+                r
+            } else {
+                scan_store_security(store)
+            };
+            rep.to_markdown()
+        }
+        "wiki_instinct" => {
+            let op = args
+                .and_then(|a| a.field("op"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("list");
+            let project = args
+                .and_then(|a| a.field("project_id"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("global");
+            match op {
+                "observe" => {
+                    let domain = args
+                        .and_then(|a| a.field("domain"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("general");
+                    let trigger = args
+                        .and_then(|a| a.field("trigger"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let action = args
+                        .and_then(|a| a.field("action"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let out = observe_instinct(
+                        store,
+                        project,
+                        domain,
+                        trigger,
+                        action,
+                        now,
+                        InstinctConfig::default(),
+                    );
+                    if let Some(p) = snapshot_path {
+                        let _ = save_full_snapshot(store, manifest, p);
+                    }
+                    format!(
+                        "instinct `{}` scope={} conf={:.2} promoted_global={}",
+                        out.instinct_id,
+                        out.scope.as_key(),
+                        out.confidence,
+                        out.promoted_to_global
+                    )
+                }
+                "evolve" => {
+                    let rep = evolve_instincts_to_skills(
+                        store,
+                        Some(project),
+                        now,
+                        InstinctConfig::default(),
+                        false,
+                    );
+                    if let Some(p) = snapshot_path {
+                        let _ = save_full_snapshot(store, manifest, p);
+                    }
+                    format!(
+                        "evolved {} skill(s) for domains {:?}",
+                        rep.created_skills.len(),
+                        rep.domains_evolved
+                    )
+                }
+                _ => {
+                    let list = active_instincts_for_project(store, Some(project));
+                    let rows: Vec<JsonValue> = list
+                        .into_iter()
+                        .map(|i| {
+                            JsonValue::object(vec![
+                                ("id", JsonValue::String(i.id.clone())),
+                                ("scope", JsonValue::String(i.scope.as_key())),
+                                ("domain", JsonValue::String(i.domain.clone())),
+                                ("trigger", JsonValue::String(i.trigger.clone())),
+                                ("action", JsonValue::String(i.action.clone())),
+                                ("confidence", JsonValue::Number(i.confidence)),
+                            ])
+                        })
+                        .collect();
+                    JsonValue::object(vec![("instincts", JsonValue::Array(rows))]).to_json_string()
+                }
+            }
+        }
         _ => format!("unknown tool: {tool}"),
     };
 
@@ -575,6 +728,14 @@ fn tool_manifest() -> JsonValue {
         tool_def(
             "wiki_impact",
             "Compute reverse-dependency blast radius (downstream code modules, callers, wiki syntheses, and SKILL.md procedures) for modified files or symbols.",
+        ),
+        tool_def(
+            "wiki_shield",
+            "Run AgentShield security scanner (prompt injection, leaked secrets, hidden Unicode, unsafe shell commands) with optional auto-quarantine.",
+        ),
+        tool_def(
+            "wiki_instinct",
+            "Observe, list, or evolve project-scoped atomic instincts (auto-promoting to global when confirmed across >=2 projects).",
         ),
     ];
     JsonValue::object(vec![("tools", JsonValue::Array(tools))])

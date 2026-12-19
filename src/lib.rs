@@ -29,10 +29,13 @@ use std::path::Path;
 
 use crate::error::Result;
 use crate::evolve::{
-    DreamConfig, DreamReport, EpisodeFeedback, FeedbackSummary, FileBackOutcome, FileBackRequest,
-    GateDecision, LintConfig, LintReport, MetaTuneReport, ReplayCase, file_back_synthesis,
-    meta_tune_weights, record_episode_feedback, run_dream_cycle, run_structural_lint,
-    validate_and_promote_candidates,
+    DreamConfig, DreamReport, EpisodeFeedback, EvalCase, EvalSuiteReport, FeedbackSummary,
+    FileBackOutcome, FileBackRequest, GateDecision, InstinctConfig, InstinctDecayReport,
+    InstinctEvolveReport, InstinctObservationOutcome, LintConfig, LintReport, MetaTuneReport,
+    ReplayCase, ShieldReport, decay_and_prune_instincts, enforce_shield_quarantine,
+    evolve_instincts_to_skills, file_back_synthesis, meta_tune_weights, observe_instinct,
+    record_episode_feedback, run_dream_cycle, run_eval_suite, run_structural_lint,
+    scan_store_security, validate_and_promote_candidates,
 };
 use crate::graph::{
     ArchitectureTopology, DEFAULT_COMPLEXITY_THRESHOLD, HypergraphStore, ImpactReport,
@@ -207,7 +210,60 @@ impl AgentWiki {
         analyze_impact(&self.store, &changed, max_hops)
     }
 
-    /// Compiles a full C4 + Bottom-Up Hierarchical Markdown wiki tree (`1_OVERVIEW.md`..`6_DATABASE.md`,
+    /// Audits all active nodes with `AgentShield` (prompt injection, secrets, hidden Unicode, unsafe commands).
+    #[must_use]
+    pub fn shield_scan(&self) -> ShieldReport {
+        scan_store_security(&self.store)
+    }
+
+    /// Audits and automatically quarantines (`Disputed`) any active node with `Critical`/`High` security findings.
+    pub fn shield_quarantine(&mut self, now: Timestamp) -> ShieldReport {
+        enforce_shield_quarantine(&mut self.store, now)
+    }
+
+    /// Records or reinforces a project-scoped atomic instinct (auto-promoting to `Global` at >=2 projects).
+    pub fn observe_instinct(
+        &mut self,
+        project_id: &str,
+        domain: &str,
+        trigger: &str,
+        action: &str,
+        now: Timestamp,
+    ) -> InstinctObservationOutcome {
+        observe_instinct(
+            &mut self.store,
+            project_id,
+            domain,
+            trigger,
+            action,
+            now,
+            InstinctConfig::default(),
+        )
+    }
+
+    /// Applies time-based confidence decay and prunes stale unconfirmed instincts.
+    pub fn decay_instincts(&mut self, now: Timestamp, cfg: InstinctConfig) -> InstinctDecayReport {
+        decay_and_prune_instincts(&mut self.store, now, cfg)
+    }
+
+    /// Clusters mature instincts in the same domain into reusable `Skill` candidates.
+    pub fn evolve_instincts(
+        &mut self,
+        project_id: Option<&str>,
+        now: Timestamp,
+        cfg: InstinctConfig,
+        auto_activate: bool,
+    ) -> InstinctEvolveReport {
+        evolve_instincts_to_skills(&mut self.store, project_id, now, cfg, auto_activate)
+    }
+
+    /// Executes a declarative knowledge & skill regression eval suite (`wiki_eval.json`).
+    #[must_use]
+    pub fn run_eval(&mut self, cases: &[EvalCase], now: Timestamp) -> EvalSuiteReport {
+        run_eval_suite(self, cases, now)
+    }
+
+    /// Compiles a full C4 + Bottom-Up Hierarchical Markdown wiki tree (`1_OVERVIEW.md`..`7_OPERATIONS_AND_CI.md`,
     /// `4_MODULES/`, `INDEX.md`, `log.md`, `GRAPH.md`, `LINT_REPORT.md`, `wiki/`, `skills/`, `workflows/`).
     pub fn compile_wiki(
         &mut self,

@@ -6,6 +6,41 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.0.4] - 2026-12-19
+
+Major harness-runtime, continuous-learning, security, and DevOps-awareness upgrade integrating the highest-leverage mechanisms from **`affaan-m/ecc` (Everything Claude Code)** and **`FSoft-AI4Code/CodeWiki v2.0`** — still 100% pure-`std` safe Rust (`unsafe_code = "forbid"`, **0 external crates**).
+
+### ✨ New Features
+
+- **Project-Scoped Atomic Instincts, Confidence Decay & Cross-Project Global Promotion (`src/evolve/instincts.rs`, `src/retrieval/cognitive.rs`)**
+  - Added first-class `project_scope` isolation across hypergraph nodes, retrieval queries (`QueryRequest::with_project_scope`), and atomic instincts (`when <trigger> -> <action>`), eliminating cross-project contamination (`0.0%` leakage).
+  - Automatic cross-project promotion elevates any instinct independently confirmed across **≥ 2 distinct projects** (`conf >= 0.65`) from project scope to `global`.
+  - Time-based unconfirmed confidence decay (`-0.02/period`), contradiction penalties (`-0.25`), auto-pruning below `0.25`, and domain clustering (`evolve_instincts_to_skills`) compiling ≥ 3 mature instincts into reusable `Skill` candidates.
+  - Losslessly persisted in snapshot schema v3 (`src/io/persistence.rs`).
+- **Built-In `AgentShield` Knowledge & Skill Security Scanner (`src/evolve/shield.rs`, `agent-wiki shield`, MCP `wiki_shield`)**
+  - Deterministic zero-dep scanner auditing Markdown, `SKILL.md`, `AGENTS.md`, transcripts, and stored nodes for **indirect prompt injection**, **hardcoded API secrets/keys** (`sk-`, `ghp_`, `AKIA`, PEM), **Trojan Source `BiDi`/zero-width Unicode**, and **unsafe remote-pipe shell commands** (`curl | sh`, `rm -rf /`).
+  - Integrated into `lint` (**Check #8**) and `shield --quarantine` to automatically quarantine poisoned nodes as `Disputed` before they can enter an agent's context window.
+- **Deterministic Harness Lifecycle Hooks & Strategic `PreCompact` (`src/io/hooks.rs`, `agent-wiki hook`, `agent-wiki install-hooks`)**
+  - Native sub-millisecond lifecycle hooks (`session-start`, `observe` → `.agent_wiki/observations.jsonl`, `pre-compact` strategic checkpoint + Git blast radius + Resume Brief, `session-end` decay/evolve/Dream/shield).
+  - `agent-wiki install-hooks <claude|codex|opencode>` emits ready-to-paste harness hook JSON configs.
+- **Declarative Knowledge & Skill Eval Harness (`src/evolve/eval_harness.rs`, `agent-wiki eval`)**
+  - CI-ready `wiki_eval.json` runner verifying required/excluded retrievals, project-scope isolation, and calibrated abstention deterministically with zero LLM API calls.
+- **DevOps & CI/CD Artifact Ingestion (`src/ingest/artifacts.rs`, `src/ingest/sync.rs`)**
+  - Indexes `Dockerfile`, `docker-compose.yml`, `.github/workflows/*.yml`, `Makefile`, and `justfile` into first-class graph nodes linked to referenced code files and rendered into **`7_OPERATIONS_AND_CI.md`**.
+- **MCP File Side-Channel Spillover & Component-Level Incremental `compile-wiki` (`src/io/mcp.rs`, `src/io/compile_wiki.rs`)**
+  - `maybe_spill_to_sidechannel` automatically writes oversized MCP payloads (`> max_inline_tokens`) to `.agent_wiki/sessions/` and returns compact L0/L1 preview pointers (`91.7%` inline token savings on large dossiers).
+  - `compile-wiki` now diffs generated pages against disk (`write_if_changed`), skipping `100%` of byte-identical files on unchanged re-runs (`updated=0, unchanged=482` on `agent_wiki_rs`).
+  - Expanded MCP server from 14 → **16 tools** (`wiki_shield`, `wiki_instinct`) and added `/api/shield` to the local HTTP viewer.
+
+### 📊 Benchmark Highlights (`v0.0.4` — Expanded 12 → 14 Tracks)
+
+- **Zero regressions across Tracks 1–12** (`100%` Recall@5 / 3-hop / Temporal / ConflictF1 / AspectCov / Synonym@3 / Abstention / `file:line` / 3-Pass DeepResearch / SCC F1 / Blast-Radius R&P / C4 Rubric).
+- **Track 13 (ECC Instincts, Decay, `AgentShield` & `PreCompact`)**: **`0.0%` cross-project leakage**, **`100.0%` global promotion accuracy**, decay pruning & instinct→skill evolution verified, **`1.000` `AgentShield` threat F1** (poisoned skills blocked from search), **`100.0%` `PreCompact` Rank-1 post-compaction recall**.
+- **Track 14 (`CodeWiki v2.0` CI/Docker Artifacts, MCP Side-Channel, Incremental `--update` & Eval Harness)**: `4/4` DevOps artifacts extracted, **`100.0%` Ops QA accuracy**, **`100.0%` incremental wiki skip rate**, **`91.7%` MCP side-channel inline token savings**, **`100.0%` declarative eval suite pass rate**.
+- **34 unit & integration tests** passing with zero `clippy::pedantic` or `rustdoc` warnings.
+
+---
+
 ## [0.0.3] - 2026-12-19
 
 Major architectural & static-analysis upgrade integrating the highest-leverage ideas from **`sopaco/deepwiki-rs` (Litho)** and **`FSoft-AI4Code/CodeWiki` (ACL + `CodeWikiBench`)** directly onto the zero-dependency safe-Rust bi-temporal hypergraph (`unsafe_code = "forbid"`, **0 external crates**).
@@ -139,6 +174,7 @@ Initial public release of **`agent_wiki_rs`** — a zero-dependency, pure-Rust b
 - Clean under `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (pedantic), and `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`.
 - 19 unit and end-to-end integration tests verifying simplex conservation, 5-generation bi-temporal history, hard budget bounds, persistence fidelity, Pareto gate safety, and benchmark superiority.
 
+[0.0.4]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.4
 [0.0.3]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.3
 [0.0.2]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.2
 [0.0.1]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.1

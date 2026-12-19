@@ -64,6 +64,8 @@ pub struct QueryRequest {
     pub routing_mode: RoutingMode,
     /// Whether `Candidate` (staged) skills/workflows should be considered.
     pub include_candidates: bool,
+    /// Optional active project scope (`Some("proj")` isolates retrieval to global + `"proj"` only).
+    pub project_scope: Option<String>,
     /// Maximum ranked results returned by `search`.
     pub top_k: usize,
 }
@@ -79,6 +81,7 @@ impl QueryRequest {
             temporal: TemporalQuery::Current(now),
             routing_mode: RoutingMode::Exploit,
             include_candidates: false,
+            project_scope: None,
             top_k: 12,
         }
     }
@@ -119,6 +122,18 @@ impl QueryRequest {
     #[must_use]
     pub const fn include_candidates(mut self) -> Self {
         self.include_candidates = true;
+        self
+    }
+
+    /// Isolates retrieval to global nodes plus nodes belonging to `project_id`.
+    #[must_use]
+    pub fn with_project_scope(mut self, project_id: impl Into<String>) -> Self {
+        let p = project_id.into().trim().to_ascii_lowercase();
+        self.project_scope = if p.is_empty() || p == "global" {
+            None
+        } else {
+            Some(p)
+        };
         self
     }
 
@@ -307,6 +322,13 @@ impl RetrievalEngine {
                 TemporalQuery::AllHistory => true,
             };
             if !status_ok || !node.temporal.matches(req.temporal) {
+                continue;
+            }
+            // Project-scope isolation gate (`affaan-m/ecc` v2.1: zero cross-project contamination!).
+            if let Some(ref active_proj) = req.project_scope
+                && let Some(ref node_proj) = node.project_scope
+                && node_proj != active_proj
+            {
                 continue;
             }
             if !req.kind_filter.is_empty() && !req.kind_filter.contains(&node.kind) {

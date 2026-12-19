@@ -1,7 +1,7 @@
-//! Seven-check structural knowledge & architecture linter (Karpathy `lint` + AGM cascading
-//! staleness + `CodeWiki` Tarjan SCC cycles + Litho complexity guards).
+//! Eight-check structural, architecture & security knowledge linter (Karpathy `lint` + AGM cascading
+//! staleness + `CodeWiki` Tarjan SCC cycles + Litho complexity guards + `AgentShield` security scan).
 //!
-//! Deterministically audits the hypergraph across seven structural health dimensions:
+//! Deterministically audits the hypergraph across eight health dimensions:
 //! 1. **Orphan Pages**: Active `WikiPage`/`Fact`/`Skill`/`Workflow` nodes with zero hyperedges.
 //! 2. **Broken / Dangling Links**: Unresolved `[[wikilinks]]` or `requires:` pointers.
 //! 3. **Knowledge Gaps**: Concepts/entities referenced across multiple nodes lacking a dedicated `WikiPage`.
@@ -9,10 +9,12 @@
 //! 5. **Epistemic Conflicts & Disputed Claims**: Unresolved equal-trust contradictions + quarantined rumors.
 //! 6. **Circular Dependency Cycles**: Tarjan SCC cycles (`len >= 2`) in the code dependency graph.
 //! 7. **High-Complexity Modules**: Code modules exceeding configurable branch complexity.
+//! 8. **Security & Injection Threats**: Prompt injection, secret leaks, hidden Unicode, and unsafe commands.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use crate::evolve::shield::{SecurityFinding, scan_store_security};
 use crate::graph::{ConflictAlert, HypergraphStore, active_conflicts, analyze_topology};
 use crate::model::{EdgeKind, NodeId, NodeKind, NodeStatus, ParticipantRole, Timestamp};
 
@@ -88,12 +90,14 @@ pub struct LintReport {
     pub dependency_cycles: Vec<Vec<NodeId>>,
     /// Check 7: Code modules exceeding `LintConfig::max_module_complexity`.
     pub complex_modules: Vec<(NodeId, u32)>,
+    /// Check 8: Security & prompt-injection findings detected by `AgentShield`.
+    pub security_findings: Vec<SecurityFinding>,
     /// Total active nodes audited.
     pub active_nodes_audited: usize,
 }
 
 impl LintReport {
-    /// Total number of structural issues found across all 7 checks.
+    /// Total number of structural issues found across all 8 checks.
     #[must_use]
     pub fn total_issues(&self) -> usize {
         self.orphans.len()
@@ -104,6 +108,7 @@ impl LintReport {
             + self.disputed_nodes.len()
             + self.dependency_cycles.len()
             + self.complex_modules.len()
+            + self.security_findings.len()
     }
 
     /// Composite structural health score in `[0.0, 1.0]` (`1.0` = spotless).
@@ -117,7 +122,8 @@ impl LintReport {
             + 1.50 * self.conflicts.len() as f64
             + 0.5 * self.disputed_nodes.len() as f64
             + 1.25 * self.dependency_cycles.len() as f64
-            + 0.5 * self.complex_modules.len() as f64;
+            + 0.5 * self.complex_modules.len() as f64
+            + 2.0 * self.security_findings.len() as f64;
         (1.0 - (weighted_penalty / (denom + weighted_penalty))).clamp(0.0, 1.0)
     }
 
@@ -128,7 +134,7 @@ impl LintReport {
             "# AgentWiki Structural Lint Report\n\n\
              - **Active Nodes Audited:** {}\n\
              - **Health Score:** {:.1}%\n\
-             - **Total Findings:** {} (orphans={}, broken_links={}, gaps={}, stale={}, conflicts={}, disputed={}, dep_cycles={}, complex_modules={})\n",
+             - **Total Findings:** {} (orphans={}, broken_links={}, gaps={}, stale={}, conflicts={}, disputed={}, dep_cycles={}, complex_modules={}, security={})\n",
             self.active_nodes_audited,
             self.health_score() * 100.0,
             self.total_issues(),
@@ -140,6 +146,7 @@ impl LintReport {
             self.disputed_nodes.len(),
             self.dependency_cycles.len(),
             self.complex_modules.len(),
+            self.security_findings.len(),
         );
 
         if !self.stale_nodes.is_empty() {
@@ -196,6 +203,19 @@ impl LintReport {
             for &(mid, comp) in &self.complex_modules {
                 let title = store.node(mid).map_or("?", |n| n.title.as_str());
                 let _ = writeln!(out, "- `{mid}` **{title}** (complexity={comp})");
+            }
+        }
+        if !self.security_findings.is_empty() {
+            out.push_str("\n## Security & Prompt-Injection Alerts (`AgentShield`)\n");
+            for f in &self.security_findings {
+                let _ = writeln!(
+                    out,
+                    "- **[{}]** `{}` @ `{}` — {}",
+                    f.severity.as_str(),
+                    f.rule,
+                    f.location,
+                    f.detail
+                );
             }
         }
         if !self.orphans.is_empty() {
@@ -387,8 +407,9 @@ pub fn run_structural_lint(store: &HypergraphStore, now: Timestamp, cfg: LintCon
         .map(|n| n.id)
         .collect();
 
-    // Check 6 & 7: Tarjan SCC Circular Dependencies & High-Complexity Modules.
+    // Check 6, 7 & 8: Tarjan SCC Circular Dependencies, Complexity Hotspots & AgentShield Security Scan.
     let topo = analyze_topology(store, cfg.max_module_complexity);
+    let shield = scan_store_security(store);
 
     LintReport {
         orphans,
@@ -399,6 +420,7 @@ pub fn run_structural_lint(store: &HypergraphStore, now: Timestamp, cfg: LintCon
         disputed_nodes,
         dependency_cycles: topo.dependency_cycles,
         complex_modules: topo.high_complexity_modules,
+        security_findings: shield.findings,
         active_nodes_audited: active_nodes.len(),
     }
 }

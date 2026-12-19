@@ -553,6 +553,8 @@ pub struct Node {
     pub source_loc: Option<String>,
     /// Optional structural complexity metric (branch complexity proxy for code modules).
     pub complexity: u32,
+    /// Optional project scope isolation (`None` = global, `Some("proj")` = scoped to that project).
+    pub project_scope: Option<String>,
     /// Monotonic version counter incremented on revision/refinement.
     pub version: u32,
 }
@@ -592,6 +594,8 @@ pub struct NodeDraft {
     pub source_loc: Option<String>,
     /// Optional structural complexity metric for code modules.
     pub complexity: u32,
+    /// Optional project scope isolation (`None` = global).
+    pub project_scope: Option<String>,
 }
 
 impl NodeDraft {
@@ -620,6 +624,7 @@ impl NodeDraft {
             embedding: None,
             source_loc: None,
             complexity: 0,
+            project_scope: None,
         }
     }
 
@@ -710,6 +715,18 @@ impl NodeDraft {
     #[must_use]
     pub const fn with_complexity(mut self, complexity: u32) -> Self {
         self.complexity = complexity;
+        self
+    }
+
+    /// Isolates this node to a specific project identifier (preventing cross-project contamination).
+    #[must_use]
+    pub fn with_project_scope(mut self, project_id: impl Into<String>) -> Self {
+        let p = project_id.into().trim().to_ascii_lowercase();
+        self.project_scope = if p.is_empty() || p == "global" {
+            None
+        } else {
+            Some(p)
+        };
         self
     }
 }

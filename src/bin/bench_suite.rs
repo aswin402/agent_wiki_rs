@@ -1,13 +1,16 @@
-//! CLI runner for the 12-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 14-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
 
 fn main() {
-    let summary = run_all_benchmarks(RetrievalWeights::default(), "AgentWiki v8 (C4+SCC+Impact)");
+    let summary = run_all_benchmarks(
+        RetrievalWeights::default(),
+        "AgentWiki v9 (Instincts+Shield+Ops)",
+    );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 12-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 14-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -239,5 +242,41 @@ fn main() {
         t12.multimodal_mermaid_valid_rate * 100.0,
         t12.static_site_ms,
         t12.static_site_entries
+    );
+
+    let t13 = &summary.track13_ecc_shield;
+    println!(
+        "\nTRACK 13: ECC Project-Scoped Instincts, Decay, AgentShield & PreCompact Continuity"
+    );
+    println!("{}", "-".repeat(84));
+    println!(
+        "  Cross-Project Leakage: {:.1}% | Global Promo Acc: {:.1}% | Decay Pruned: {} | Skills Evolved: {}",
+        t13.cross_project_leakage * 100.0,
+        t13.global_promotion_acc * 100.0,
+        t13.decay_prune_verified,
+        t13.skills_evolved
+    );
+    println!(
+        "  AgentShield Threat F1: {:.3} | Poisoned Skill Blocked: {} | PreCompact Rank-1 Recall: {:.1}%",
+        t13.shield_detection_f1,
+        t13.poisoned_skill_blocked,
+        t13.pre_compact_recall * 100.0
+    );
+
+    let t14 = &summary.track14_ops_eval;
+    println!(
+        "\nTRACK 14: CodeWiki v2.0 CI/Docker Artifacts, MCP Side-Channel, --update & Eval Suite"
+    );
+    println!("{}", "-".repeat(84));
+    println!(
+        "  Ops/CI Artifacts: {} | Ops QA Acc: {:.1}% | Incremental Wiki Skip: {:.1}%",
+        t14.artifacts_extracted,
+        t14.ops_qa_acc * 100.0,
+        t14.incremental_wiki_skip_rate * 100.0
+    );
+    println!(
+        "  MCP Side-Channel Token Savings: {:.1}% | Declarative Eval Harness Pass Rate: {:.1}%",
+        t14.sidechannel_token_savings * 100.0,
+        t14.eval_suite_pass_rate * 100.0
     );
 }

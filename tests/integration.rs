@@ -389,6 +389,22 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert_eq!(t12.multimodal_mermaid_valid_rate, 1.0);
     assert!(t12.subsystems_synthesized >= 2);
     assert!(t12.static_site_entries >= 6);
+
+    let t13 = &summary.track13_ecc_shield;
+    assert_eq!(t13.cross_project_leakage, 0.0);
+    assert_eq!(t13.global_promotion_acc, 1.0);
+    assert!(t13.decay_prune_verified);
+    assert!(t13.skills_evolved >= 1);
+    assert_eq!(t13.shield_detection_f1, 1.0);
+    assert!(t13.poisoned_skill_blocked);
+    assert_eq!(t13.pre_compact_recall, 1.0);
+
+    let t14 = &summary.track14_ops_eval;
+    assert_eq!(t14.artifacts_extracted, 4);
+    assert_eq!(t14.ops_qa_acc, 1.0);
+    assert_eq!(t14.incremental_wiki_skip_rate, 1.0);
+    assert!(t14.sidechannel_token_savings >= 0.75);
+    assert_eq!(t14.eval_suite_pass_rate, 1.0);
 }
 
 #[test]

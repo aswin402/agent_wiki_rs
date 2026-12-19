@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use crate::error::{Result, WikiError};
+use crate::evolve::Instinct;
 use crate::model::{
     ActrTrace, BanditStats, BiTemporal, EdgeId, EdgeKind, EpisodeId, Hyperedge, Node, NodeDraft,
     NodeId, NodeKind, NodeStatus, Opinion, Participant, ParticipantRole, TemporalQuery,
@@ -103,6 +104,8 @@ pub struct HypergraphStore {
     operation_log: Vec<LogEntry>,
     /// Unresolved `[[wikilink]]` or `requires:` references recorded during sync for structural linting.
     unresolved_links: Vec<(NodeId, String)>,
+    /// Atomic project-scoped & global behavioral instincts (`affaan-m/ecc` Continuous Learning v2.1).
+    instincts: BTreeMap<String, Instinct>,
     /// Monotonic revision counter bumped on mutations (used for index invalidation).
     revision: u64,
 }
@@ -176,6 +179,41 @@ impl HypergraphStore {
     #[must_use]
     pub fn episodes(&self) -> &[EpisodeRecord] {
         &self.episodes
+    }
+
+    /// Inserts or replaces an atomic [`Instinct`].
+    pub fn upsert_instinct(&mut self, inst: Instinct) {
+        self.instincts.insert(inst.id.clone(), inst);
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    /// Looks up an atomic [`Instinct`] by canonical ID.
+    #[must_use]
+    pub fn instinct(&self, id: &str) -> Option<&Instinct> {
+        self.instincts.get(id)
+    }
+
+    /// Mutably looks up an atomic [`Instinct`] by canonical ID.
+    pub fn instinct_mut(&mut self, id: &str) -> Option<&mut Instinct> {
+        self.revision = self.revision.saturating_add(1);
+        self.instincts.get_mut(id)
+    }
+
+    /// Removes an atomic [`Instinct`] by canonical ID.
+    pub fn remove_instinct(&mut self, id: &str) -> Option<Instinct> {
+        self.revision = self.revision.saturating_add(1);
+        self.instincts.remove(id)
+    }
+
+    /// Iterates over all stored atomic instincts in deterministic ID order.
+    pub fn instincts(&self) -> impl Iterator<Item = &Instinct> {
+        self.instincts.values()
+    }
+
+    /// Mutably iterates over all stored atomic instincts.
+    pub fn instincts_mut(&mut self) -> impl Iterator<Item = &mut Instinct> {
+        self.revision = self.revision.saturating_add(1);
+        self.instincts.values_mut()
     }
 
     /// Returns the chronological operation log (`log.md` backing store).
@@ -286,6 +324,7 @@ impl HypergraphStore {
             community_id: None,
             source_loc: draft.source_loc,
             complexity: draft.complexity,
+            project_scope: draft.project_scope,
             version: 1,
         };
         self.nodes.insert(id, node);

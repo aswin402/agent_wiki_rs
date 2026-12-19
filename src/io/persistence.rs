@@ -1,11 +1,12 @@
 //! Lossless deterministic JSON snapshot persistence for saving and restoring
 //! [`HypergraphStore`] alongside [`SyncManifest`], episodes, operation log, and unresolved links.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
 use crate::error::{Result, WikiError};
+use crate::evolve::{Instinct, InstinctScope};
 use crate::graph::{EpisodeOutcome, EpisodeRecord, HypergraphStore};
 use crate::ingest::SyncManifest;
 use crate::io::json::JsonValue;
@@ -124,6 +125,9 @@ pub fn save_full_snapshot(
             }
             if n.complexity > 0 {
                 fields.push(("complexity", JsonValue::Number(f64::from(n.complexity))));
+            }
+            if let Some(ref scope) = n.project_scope {
+                fields.push(("project_scope", JsonValue::String(scope.clone())));
             }
             if let Some(ref c) = n.claim_key {
                 fields.push((
@@ -279,13 +283,51 @@ pub fn save_full_snapshot(
             .collect(),
     );
 
+    let instincts_arr: Vec<JsonValue> = store
+        .instincts()
+        .map(|inst| {
+            let mut fields = vec![
+                ("id", JsonValue::String(inst.id.clone())),
+                ("domain", JsonValue::String(inst.domain.clone())),
+                ("trigger", JsonValue::String(inst.trigger.clone())),
+                ("action", JsonValue::String(inst.action.clone())),
+                ("scope", JsonValue::String(inst.scope.as_key())),
+                ("confidence", JsonValue::Number(inst.confidence)),
+                (
+                    "observations",
+                    JsonValue::Number(f64::from(inst.observations)),
+                ),
+                (
+                    "contradictions",
+                    JsonValue::Number(f64::from(inst.contradictions)),
+                ),
+                (
+                    "observed_projects",
+                    JsonValue::Array(
+                        inst.observed_projects
+                            .iter()
+                            .cloned()
+                            .map(JsonValue::String)
+                            .collect(),
+                    ),
+                ),
+                ("last_seen", JsonValue::Number(inst.last_seen.raw() as f64)),
+            ];
+            if let Some(sid) = inst.evolved_skill {
+                fields.push(("evolved_skill", JsonValue::Number(sid.raw() as f64)));
+            }
+            JsonValue::object(fields)
+        })
+        .collect();
+
     let root = JsonValue::object(vec![
-        ("schema_version", JsonValue::Number(2.0)),
+        ("schema_version", JsonValue::Number(3.0)),
         ("nodes", JsonValue::Array(nodes)),
         ("edges", JsonValue::Array(edges)),
         ("episodes", JsonValue::Array(episodes)),
         ("operation_log", JsonValue::Array(op_log)),
         ("unresolved_links", JsonValue::Array(unresolved)),
+        ("instincts", JsonValue::Array(instincts_arr)),
         ("sync_manifest", manifest_obj),
     ]);
 
@@ -373,6 +415,9 @@ pub fn load_full_snapshot(path: impl AsRef<Path>) -> Result<(HypergraphStore, Sy
             }
             if let Some(comp) = item.field("complexity").and_then(JsonValue::as_u64) {
                 draft = draft.with_complexity(comp as u32);
+            }
+            if let Some(ps) = item.field("project_scope").and_then(JsonValue::as_str) {
+                draft = draft.with_project_scope(ps);
             }
             if let Some(claim) = item.field("claim") {
                 draft = draft.with_claim(ClaimKey::new(
@@ -597,6 +642,69 @@ pub fn load_full_snapshot(path: impl AsRef<Path>) -> Result<(HypergraphStore, Sy
             {
                 store.record_unresolved_link(mapped, target);
             }
+        }
+    }
+
+    if let Some(insts) = root.field("instincts").and_then(JsonValue::as_array) {
+        for item in insts {
+            let id = item
+                .field("id")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string();
+            if id.is_empty() {
+                continue;
+            }
+            let observed_projects: BTreeSet<String> =
+                extract_str_array(item.field("observed_projects"))
+                    .into_iter()
+                    .collect();
+            let evolved_skill = item
+                .field("evolved_skill")
+                .and_then(JsonValue::as_u64)
+                .and_then(|old| id_map.get(&old).copied());
+            store.upsert_instinct(Instinct {
+                id,
+                domain: item
+                    .field("domain")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("general")
+                    .to_string(),
+                trigger: item
+                    .field("trigger")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                action: item
+                    .field("action")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                scope: InstinctScope::parse(
+                    item.field("scope")
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("global"),
+                ),
+                confidence: item
+                    .field("confidence")
+                    .and_then(JsonValue::as_f64)
+                    .unwrap_or(0.45),
+                observations: item
+                    .field("observations")
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(1) as u32,
+                contradictions: item
+                    .field("contradictions")
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(0) as u32,
+                observed_projects,
+                last_seen: Timestamp(
+                    item.field("last_seen")
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(0),
+                ),
+                evolved_skill,
+            });
         }
     }
 

@@ -1,21 +1,37 @@
-//! Closed-loop self-improvement: online credit assignment, MDL workflow induction,
-//! offline Dream consolidation, and held-out Pareto validation gates.
+//! Closed-loop self-improvement: online credit assignment, atomic project-scoped instincts,
+//! MDL workflow induction, offline Dream consolidation, `AgentShield` security auditing,
+//! declarative evals, and held-out Pareto validation gates.
 
 pub mod dream;
+pub mod eval_harness;
 pub mod feedback;
 pub mod file_back;
 pub mod gate;
+pub mod instincts;
 pub mod lint;
+pub mod shield;
 pub mod workflow_miner;
 
 pub use dream::{DreamConfig, DreamReport, run_dream_cycle};
+pub use eval_harness::{
+    EvalCase, EvalCaseResult, EvalSuiteReport, parse_eval_suite_json, run_eval_suite,
+};
 pub use feedback::{EpisodeFeedback, FeedbackSummary, record_episode_feedback};
 pub use file_back::{FileBackOutcome, FileBackRequest, file_back_synthesis};
 pub use gate::{
     GateDecision, MetaTuneReport, ReplayCase, ReplayMetrics, evaluate_replay, meta_tune_weights,
     validate_and_promote_candidates,
 };
+pub use instincts::{
+    Instinct, InstinctConfig, InstinctDecayReport, InstinctEvolveReport,
+    InstinctObservationOutcome, InstinctScope, active_instincts_for_project, contradict_instinct,
+    decay_and_prune_instincts, evolve_instincts_to_skills, observe_instinct,
+};
 pub use lint::{
     KnowledgeGap, LintConfig, LintReport, StaleFinding, StaleReason, run_structural_lint,
+};
+pub use shield::{
+    SecurityCategory, SecurityFinding, SecuritySeverity, ShieldReport, enforce_shield_quarantine,
+    scan_store_security, scan_text_security,
 };
 pub use workflow_miner::{InducedWorkflow, MinerConfig, mine_workflows};

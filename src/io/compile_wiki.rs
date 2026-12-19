@@ -38,7 +38,11 @@ pub enum WikiVerbosity {
 pub struct CompileWikiReport {
     /// Total Markdown pages emitted (`wiki/`, `skills/`, `workflows/`, `raw/`, `4_MODULES/`).
     pub pages_written: usize,
-    /// Number of top-level C4 architectural atlas documents generated (`1_OVERVIEW.md`..`6_DATABASE.md`).
+    /// Number of files actually written/patched on disk (incremental diff skipping unchanged files!).
+    pub pages_updated: usize,
+    /// Number of byte-identical files skipped on disk during incremental `--update`.
+    pub pages_unchanged: usize,
+    /// Number of top-level C4 architectural atlas documents generated (`1_OVERVIEW.md`..`7_OPERATIONS_AND_CI.md`).
     pub c4_docs_written: usize,
     /// Number of bottom-up subsystem synthesis pages generated under `4_MODULES/`.
     pub subsystems_synthesized: usize,
@@ -81,6 +85,8 @@ pub fn compile_wiki_tree(
     let mut cat_raw = Vec::new();
 
     let mut pages_written = 0_usize;
+    let mut pages_updated = 0_usize;
+    let mut pages_unchanged = 0_usize;
     let mut diagrams_generated = 0_usize;
     let tier = match verbosity {
         WikiVerbosity::Concise => ResolutionTier::L1,
@@ -263,7 +269,12 @@ pub fn compile_wiki_tree(
             NodeKind::Episode => continue,
         };
 
-        fs::write(root.join(&rel_path), content)?;
+        write_if_changed(
+            &root.join(&rel_path),
+            &content,
+            &mut pages_updated,
+            &mut pages_unchanged,
+        )?;
         pages_written += 1;
     }
 
@@ -272,17 +283,24 @@ pub fn compile_wiki_tree(
     let c4_mermaid = render_c4_architecture_mermaid(store, 10);
     let seq_mermaid = render_sequence_mermaid(store, 16);
     diagrams_generated += 3;
-    fs::write(
-        root.join("GRAPH.md"),
-        format!(
+    write_if_changed(
+        &root.join("GRAPH.md"),
+        &format!(
             "# AgentWiki Architecture Graph\n\n## C4 Layered Architecture\n\n```mermaid\n{c4_mermaid}```\n\n## Global Hypergraph Hub Map\n\n```mermaid\n{arch_mermaid}```\n"
         ),
+        &mut pages_updated,
+        &mut pages_unchanged,
     )?;
 
-    // Emit LINT_REPORT.md (7-check structural health report).
+    // Emit LINT_REPORT.md (8-check structural & security health report).
     let lint_report = run_structural_lint(store, now, LintConfig::default());
     let lint_health_pct = (lint_report.health_score() * 100.0).round() as u8;
-    fs::write(root.join("LINT_REPORT.md"), lint_report.to_markdown(store))?;
+    write_if_changed(
+        &root.join("LINT_REPORT.md"),
+        &lint_report.to_markdown(store),
+        &mut pages_updated,
+        &mut pages_unchanged,
+    )?;
 
     // Emit Litho C4 + CodeWiki Bottom-Up Hierarchical Atlas (`1_OVERVIEW.md`..`6_DATABASE.md` + `4_MODULES/`).
     let topo = analyze_topology(store, DEFAULT_COMPLEXITY_THRESHOLD);
@@ -321,7 +339,12 @@ pub fn compile_wiki_tree(
         overview,
         "\n## System Context & C4 Layer Map\n\n```mermaid\n{c4_mermaid}```\n"
     );
-    fs::write(root.join("1_OVERVIEW.md"), overview)?;
+    write_if_changed(
+        &root.join("1_OVERVIEW.md"),
+        &overview,
+        &mut pages_updated,
+        &mut pages_unchanged,
+    )?;
     c4_docs_written += 1;
 
     // 2_ARCHITECTURE.md
@@ -355,7 +378,12 @@ pub fn compile_wiki_tree(
             let _ = writeln!(arch_doc, "- Cycle: {}", names.join(" <-> "));
         }
     }
-    fs::write(root.join("2_ARCHITECTURE.md"), arch_doc)?;
+    write_if_changed(
+        &root.join("2_ARCHITECTURE.md"),
+        &arch_doc,
+        &mut pages_updated,
+        &mut pages_unchanged,
+    )?;
     c4_docs_written += 1;
 
     // 3_WORKFLOWS_AND_FLOWS.md
@@ -376,7 +404,12 @@ pub fn compile_wiki_tree(
             let _ = writeln!(flows_doc, "\n### {}\n\n```mermaid\n{d}```\n", wf.title);
         }
     }
-    fs::write(root.join("3_WORKFLOWS_AND_FLOWS.md"), flows_doc)?;
+    write_if_changed(
+        &root.join("3_WORKFLOWS_AND_FLOWS.md"),
+        &flows_doc,
+        &mut pages_updated,
+        &mut pages_unchanged,
+    )?;
     c4_docs_written += 1;
 
     // 4_MODULES/<subsystem>.md (CodeWiki-style Bottom-Up Hierarchical Subsystem Pages!)
@@ -414,7 +447,12 @@ pub fn compile_wiki_tree(
                 );
             }
         }
-        fs::write(root.join(&rel), sub_md)?;
+        write_if_changed(
+            &root.join(&rel),
+            &sub_md,
+            &mut pages_updated,
+            &mut pages_unchanged,
+        )?;
         subsystem_links.push((sub_name.clone(), rel, mod_ids.len()));
         subsystems_synthesized += 1;
         pages_written += 1;
@@ -452,7 +490,12 @@ pub fn compile_wiki_tree(
             }
         }
     }
-    fs::write(root.join("5_BOUNDARIES.md"), b_doc)?;
+    write_if_changed(
+        &root.join("5_BOUNDARIES.md"),
+        &b_doc,
+        &mut pages_updated,
+        &mut pages_unchanged,
+    )?;
     c4_docs_written += 1;
 
     // 6_DATABASE.md (SQL tables + deterministic Mermaid `erDiagram`)
@@ -479,20 +522,59 @@ pub fn compile_wiki_tree(
                 tbl.title, tbl.content.full
             );
         }
-        fs::write(root.join("6_DATABASE.md"), db_doc)?;
+        write_if_changed(
+            &root.join("6_DATABASE.md"),
+            &db_doc,
+            &mut pages_updated,
+            &mut pages_unchanged,
+        )?;
         c4_docs_written += 1;
     }
 
-    // Emit categorized INDEX.md (Karpathy + DeepWiki-Open + Litho C4 + CodeWiki!).
+    // 7_OPERATIONS_AND_CI.md (`CodeWiki v2.0` DevOps, Dockerfile, CI workflows & build targets)
+    let ops_artifacts: Vec<_> = store
+        .nodes()
+        .filter(|n| n.status == NodeStatus::Active && n.tags.iter().any(|t| t == "artifact"))
+        .collect();
+    let has_ops = !ops_artifacts.is_empty();
+    if has_ops {
+        let mut ops_doc = format!(
+            "# 7. Operations, Build & CI/CD Artifacts\n\n\
+             - **Indexed Build/Container/CI Artifacts:** {}\n",
+            ops_artifacts.len()
+        );
+        for art in ops_artifacts {
+            let loc = art.source_loc.as_deref().unwrap_or("unknown");
+            let _ = writeln!(
+                ops_doc,
+                "\n## {} (`{loc}`)\n\n{}\n",
+                art.title, art.content.full
+            );
+        }
+        write_if_changed(
+            &root.join("7_OPERATIONS_AND_CI.md"),
+            &ops_doc,
+            &mut pages_updated,
+            &mut pages_unchanged,
+        )?;
+        c4_docs_written += 1;
+    }
+
+    // Emit categorized INDEX.md (Karpathy + DeepWiki-Open + Litho C4 + CodeWiki v2.0!).
     let db_nav = if has_db {
         " · [6. Database](6_DATABASE.md)"
+    } else {
+        ""
+    };
+    let ops_nav = if has_ops {
+        " · [7. Operations & CI](7_OPERATIONS_AND_CI.md)"
     } else {
         ""
     };
     let mut index = format!(
         "# AgentWiki Compiled Index\n\n\
          - **Mode:** {:?} | **Nodes:** {} | **Hyperedges:** {} | **Health:** {}%\n\
-         - **C4 Atlas:** [1. Overview](1_OVERVIEW.md) · [2. Architecture](2_ARCHITECTURE.md) · [3. Workflows & Call Flows](3_WORKFLOWS_AND_FLOWS.md) · [5. Boundaries](5_BOUNDARIES.md){db_nav}\n\
+         - **C4 Atlas:** [1. Overview](1_OVERVIEW.md) · [2. Architecture](2_ARCHITECTURE.md) · [3. Workflows & Call Flows](3_WORKFLOWS_AND_FLOWS.md) · [5. Boundaries](5_BOUNDARIES.md){db_nav}{ops_nav}\n\
          - **Operations:** [Architecture Graph](GRAPH.md) · [Operation Log](log.md) · [Lint Report](LINT_REPORT.md)\n",
         verbosity,
         store.node_count(),
@@ -511,25 +593,56 @@ pub fn compile_wiki_tree(
     write_index_section(&mut index, "Workflows", &mut cat_workflows);
     write_index_section(&mut index, "Key Bi-Temporal Facts", &mut cat_facts);
     write_index_section(&mut index, "Raw Evidence Sources", &mut cat_raw);
-    fs::write(root.join("INDEX.md"), index)?;
+    write_if_changed(
+        &root.join("INDEX.md"),
+        &index,
+        &mut pages_updated,
+        &mut pages_unchanged,
+    )?;
 
-    store.record_log(
-        now,
-        "compile-wiki",
-        format!("Compiled {:?} C4 wiki to {}", verbosity, root.display()),
-        format!(
-            "pages={pages_written}, c4_docs={c4_docs_written}, subsystems={subsystems_synthesized}, diagrams={diagrams_generated}, health={lint_health_pct}%"
-        ),
-    );
-    fs::write(root.join("log.md"), store.render_log_md())?;
+    if pages_updated > 0 {
+        store.record_log(
+            now,
+            "compile-wiki",
+            format!("Compiled {:?} C4 wiki to {}", verbosity, root.display()),
+            format!(
+                "pages={pages_written} (updated={pages_updated}, unchanged={pages_unchanged}), c4_docs={c4_docs_written}, subsystems={subsystems_synthesized}, diagrams={diagrams_generated}, health={lint_health_pct}%"
+            ),
+        );
+    }
+    write_if_changed(
+        &root.join("log.md"),
+        &store.render_log_md(),
+        &mut pages_updated,
+        &mut pages_unchanged,
+    )?;
 
     Ok(CompileWikiReport {
         pages_written,
+        pages_updated,
+        pages_unchanged,
         c4_docs_written,
         subsystems_synthesized,
         diagrams_generated,
         lint_health_pct,
     })
+}
+
+fn write_if_changed(
+    path: &Path,
+    content: &str,
+    updated: &mut usize,
+    unchanged: &mut usize,
+) -> Result<()> {
+    if let Ok(existing) = fs::read_to_string(path)
+        && existing == content
+    {
+        *unchanged += 1;
+        return Ok(());
+    }
+    fs::write(path, content)?;
+    *updated += 1;
+    Ok(())
 }
 
 fn write_index_section(

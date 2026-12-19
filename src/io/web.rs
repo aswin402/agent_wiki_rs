@@ -169,6 +169,15 @@ pub fn handle_http_request(
             HttpResponse::json(&api_research_json(wiki, &q, budget, now))
         }
         "/api/lint" => HttpResponse::json(&api_lint_json(wiki, now)),
+        "/api/shield" => {
+            let rep = wiki.shield_scan();
+            HttpResponse::json(&JsonValue::object(vec![
+                ("clean", JsonValue::Bool(rep.is_clean())),
+                ("nodes_scanned", JsonValue::Number(rep.nodes_scanned as f64)),
+                ("findings", JsonValue::Number(rep.findings.len() as f64)),
+                ("markdown", JsonValue::String(rep.to_markdown())),
+            ]))
+        }
         "/api/topology" => HttpResponse::json(&api_topology_json(wiki)),
         "/api/impact" => {
             let target = query_param(query_str, "target").unwrap_or_default();

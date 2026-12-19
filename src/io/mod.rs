@@ -2,6 +2,7 @@
 //! auto-compiled codebase wikis, local HTTP viewer, deterministic JSON, and MCP server.
 
 pub mod compile_wiki;
+pub mod hooks;
 pub mod http;
 pub mod json;
 pub mod markdown;
@@ -12,10 +13,15 @@ pub mod static_site;
 pub mod web;
 
 pub use compile_wiki::{CompileWikiReport, WikiVerbosity, compile_wiki_tree};
+pub use hooks::{
+    HarnessTarget, ObservationOutcome, PreCompactReport, PreCompactRequest, SessionEndReport,
+    ToolObservation, append_observation_jsonl, generate_harness_hooks_config, hook_observe,
+    hook_pre_compact, hook_session_end, hook_session_start,
+};
 pub use http::HttpEmbedder;
 pub use json::JsonValue;
 pub use markdown::export_markdown_wiki;
-pub use mcp::run_mcp_stdio;
+pub use mcp::{maybe_spill_to_sidechannel, run_mcp_stdio};
 pub use mermaid::{
     render_architecture_mermaid, render_belief_timeline_mermaid, render_c4_architecture_mermaid,
     render_er_mermaid, render_sequence_mermaid, render_subgraph_mermaid, render_workflow_mermaid,

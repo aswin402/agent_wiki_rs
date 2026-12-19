@@ -7,8 +7,15 @@ use std::process;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use agent_wiki_rs::AgentWiki;
-use agent_wiki_rs::evolve::{DreamConfig, FileBackRequest, LintConfig};
-use agent_wiki_rs::io::{WikiVerbosity, run_mcp_stdio, serve_web_ui};
+use agent_wiki_rs::evolve::{
+    DreamConfig, FileBackRequest, InstinctConfig, LintConfig, active_instincts_for_project,
+    parse_eval_suite_json,
+};
+use agent_wiki_rs::io::{
+    HarnessTarget, PreCompactRequest, ToolObservation, WikiVerbosity,
+    generate_harness_hooks_config, hook_observe, hook_pre_compact, hook_session_end,
+    hook_session_start, run_mcp_stdio, serve_web_ui,
+};
 use agent_wiki_rs::model::{NodeDraft, NodeKind, SourceTrust, Timestamp};
 use agent_wiki_rs::retrieval::{DeepResearchConfig, QueryRequest};
 
@@ -42,7 +49,7 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             let rep = wiki.sync_dir(dir, now_ts())?;
             wiki.save(&db_path)?;
             println!(
-                "Synced '{}': scanned={}, synced={} (code={}, symbols={}, calls={}, boundaries={}, tables={}), skipped={}, claims={}, edges={}, unresolved={}",
+                "Synced '{}': scanned={}, synced={} (code={}, symbols={}, calls={}, boundaries={}, tables={}, artifacts={}), skipped={}, claims={}, edges={}, unresolved={}",
                 dir,
                 rep.files_scanned,
                 rep.files_synced,
@@ -51,6 +58,7 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 rep.calls_wired,
                 rep.boundaries_extracted,
                 rep.sql_tables_extracted,
+                rep.artifacts_extracted,
                 rep.files_skipped,
                 rep.claims_extracted,
                 rep.edges_wired,
@@ -162,6 +170,169 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             let report = wiki.lint(now_ts(), LintConfig::default());
             println!("{}", report.to_markdown(&wiki.store));
         }
+        "shield" => {
+            let quarantine = args.iter().any(|a| a == "--quarantine");
+            let mut wiki = load_or_new(&db_path)?;
+            let rep = if quarantine {
+                let r = wiki.shield_quarantine(now_ts());
+                wiki.save(&db_path)?;
+                r
+            } else {
+                wiki.shield_scan()
+            };
+            println!("{}", rep.to_markdown());
+            if !rep.is_clean() && !quarantine {
+                process::exit(3);
+            }
+        }
+        "instinct" => {
+            let sub = args.get(1).map_or("list", String::as_str);
+            let mut wiki = load_or_new(&db_path)?;
+            match sub {
+                "observe" => {
+                    if args.len() < 6 {
+                        eprintln!(
+                            "Usage: agent-wiki instinct observe <project_id> <domain> <trigger> <action>"
+                        );
+                        process::exit(2);
+                    }
+                    let out =
+                        wiki.observe_instinct(&args[2], &args[3], &args[4], &args[5], now_ts());
+                    wiki.save(&db_path)?;
+                    println!(
+                        "Instinct `{}`: scope={}, conf={:.2}, promoted_global={}",
+                        out.instinct_id,
+                        out.scope.as_key(),
+                        out.confidence,
+                        out.promoted_to_global
+                    );
+                }
+                "evolve" => {
+                    let proj = args.get(2).map(String::as_str);
+                    let rep =
+                        wiki.evolve_instincts(proj, now_ts(), InstinctConfig::default(), false);
+                    wiki.save(&db_path)?;
+                    println!(
+                        "Evolved {} skill candidate(s) for domains {:?}",
+                        rep.created_skills.len(),
+                        rep.domains_evolved
+                    );
+                }
+                _ => {
+                    let proj = args.get(2).map(String::as_str);
+                    let list = active_instincts_for_project(&wiki.store, proj);
+                    println!("Active instincts ({}):", list.len());
+                    for i in list {
+                        println!(
+                            "  [{} | {:.2} | {} obs] {} -> {}",
+                            i.scope.as_key(),
+                            i.confidence,
+                            i.observations,
+                            i.trigger,
+                            i.action
+                        );
+                    }
+                }
+            }
+        }
+        "hook" => {
+            let phase = args.get(1).map_or("session-start", String::as_str);
+            let project = args.get(2).map_or("default", String::as_str);
+            let mut wiki = load_or_new(&db_path)?;
+            let now = now_ts();
+            match phase {
+                "session-start" => {
+                    let budget = args
+                        .get(3)
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(400);
+                    println!("{}", hook_session_start(&mut wiki, project, now, budget));
+                }
+                "observe" => {
+                    let event = args.get(3).map_or("PostToolUse", String::as_str);
+                    let tool = args.get(4).map_or("tool", String::as_str);
+                    let domain = args.get(5).map_or("general", String::as_str);
+                    let summary = args.get(6).map_or("", String::as_str);
+                    let obs_path = db_path
+                        .parent()
+                        .unwrap_or_else(|| std::path::Path::new(".agent_wiki"))
+                        .join("observations.jsonl");
+                    let out = hook_observe(
+                        &mut wiki,
+                        &ToolObservation {
+                            timestamp: now,
+                            project_id: project.to_string(),
+                            event: event.to_string(),
+                            tool_name: tool.to_string(),
+                            summary: summary.to_string(),
+                            domain: domain.to_string(),
+                            succeeded: true,
+                            error_note: None,
+                        },
+                        Some(&obs_path),
+                    )?;
+                    wiki.save(&db_path)?;
+                    println!(
+                        "Observed event (jsonl={}, instinct={:?}, promoted_global={})",
+                        out.logged_jsonl, out.instinct_id, out.promoted_to_global
+                    );
+                }
+                "pre-compact" => {
+                    let task = args.get(3).map_or("active session", String::as_str);
+                    let cp = hook_pre_compact(
+                        &mut wiki,
+                        &PreCompactRequest {
+                            project_id: project,
+                            active_task: task,
+                            decisions: &[],
+                            unresolved_errors: &[],
+                            repo_root: Some(std::path::Path::new(".")),
+                            timestamp: now,
+                            token_budget: 400,
+                        },
+                    )?;
+                    wiki.save(&db_path)?;
+                    println!("{}", cp.resume_brief);
+                }
+                "session-end" => {
+                    let rep = hook_session_end(&mut wiki, project, now);
+                    wiki.save(&db_path)?;
+                    println!(
+                        "SessionEnd: instincts_pruned={}, skills_evolved={}, merged={}, quarantined={}",
+                        rep.instincts_pruned,
+                        rep.skills_evolved,
+                        rep.duplicates_merged,
+                        rep.nodes_quarantined
+                    );
+                }
+                other => {
+                    eprintln!("Unknown hook phase: {other}");
+                    process::exit(2);
+                }
+            }
+        }
+        "install-hooks" => {
+            let target = HarnessTarget::parse(args.get(1).map_or("claude", String::as_str));
+            let project = args.get(2).map_or("default", String::as_str);
+            let bin = env::current_exe()
+                .ok()
+                .map_or_else(|| "agent-wiki".to_string(), |p| p.display().to_string());
+            println!("{}", generate_harness_hooks_config(target, &bin, project));
+        }
+        "eval" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki eval <wiki_eval.json>");
+                process::exit(2);
+            }
+            let raw = fs::read_to_string(&args[1])?;
+            let cases = parse_eval_suite_json(&raw)?;
+            let mut wiki = load_or_new(&db_path)?;
+            let rep = wiki.run_eval(&cases, now_ts());
+            println!("{}", rep.to_markdown());
+            if rep.failed > 0 {
+                process::exit(1);
+            }
+        }
         "topology" => {
             let wiki = load_or_new(&db_path)?;
             let topo = wiki.topology();
@@ -264,10 +435,12 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             let rep = wiki.compile_wiki(dir, verbosity, now)?;
             wiki.save(&db_path)?;
             println!(
-                "Compiled {:?} C4 wiki to '{}': pages={}, c4_docs={}, subsystems={}, diagrams={}, lint_health={}%",
+                "Compiled {:?} C4 wiki to '{}': pages={} (updated={}, unchanged={}), c4_docs={}, subsystems={}, diagrams={}, lint_health={}%",
                 verbosity,
                 dir,
                 rep.pages_written,
+                rep.pages_updated,
+                rep.pages_unchanged,
                 rep.c4_docs_written,
                 rep.subsystems_synthesized,
                 rep.diagrams_generated,
@@ -338,21 +511,26 @@ fn print_usage() {
         "agent-wiki: Bi-Temporal Hypergraph Knowledge & Self-Improvement Engine\n\n\
          COMMANDS:\n  \
            init                                                      Create an empty store\n  \
-           sync [dir]                                                Incrementally ingest Markdown + polyglot code + SQL + boundaries\n  \
+           sync [dir]                                                Incrementally ingest Markdown + 8-lang code + SQL + CI/Docker\n  \
            ingest-transcript <file>                                  Extract bi-temporal claims & causal links from transcript\n  \
            retain <kind> <title> <body>                              Retain a fact|wiki|entity|skill|workflow|raw node\n  \
            search <query> [top_k]                                    Run 5-stage cognitive-spectral search with confidence\n  \
            pack <query> [token_budget]                               Pack L0/L1/L2 context under strict token budget\n  \
            research <query> [--file-back] [budget]                   Run 3-pass DeepResearch with file:line citations & Mermaid\n  \
            file-back <title> <query> <synthesis>                     File a grounded synthesis back into the wiki\n  \
-           lint                                                      Run 7-check structural & architecture health linter\n  \
+           lint                                                      Run 8-check structural, architecture & security linter\n  \
+           shield [--quarantine]                                     Run AgentShield prompt-injection & secret scanner\n  \
+           instinct <observe|list|evolve> [...]                      Manage project-scoped & global atomic instincts\n  \
+           hook <session-start|observe|pre-compact|session-end>      Run deterministic harness lifecycle hooks\n  \
+           install-hooks <claude|codex|opencode> [project_id]        Generate ready-to-use harness hook JSON config\n  \
+           eval <wiki_eval.json>                                     Run declarative knowledge & skill CI eval suite\n  \
            topology                                                  Inspect Tarjan SCC cycles, entry points & C4 layers\n  \
            impact [--git [dir] | <file_or_symbol>...]                Compute reverse-dependency blast radius (code + docs + skills)\n  \
            dream                                                     Run offline Dream consolidation & MDL workflow mining\n  \
-           compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (and optional static HTML site)\n  \
+           compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (incremental diff + static HTML)\n  \
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (14 tools)\n\n\
-         Run `cargo run --release --bin agent-wiki-bench` for the 12-track benchmark suite."
+           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (16 tools + side-channel)\n\n\
+         Run `cargo run --release --bin agent-wiki-bench` for the 14-track benchmark suite."
     );
 }

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::Result;
 use crate::graph::{HypergraphStore, retain_node};
+use crate::ingest::artifacts::{is_artifact_file, parse_artifact_file};
 use crate::ingest::boundaries::{extract_boundaries, is_sql_file, parse_sql_schema};
 use crate::ingest::code_parser::{is_supported_code_file, parse_code_file};
 use crate::ingest::markdown_parser::parse_markdown_doc;
@@ -60,6 +61,8 @@ pub struct SyncReport {
     pub boundaries_extracted: usize,
     /// SQL database tables extracted from `.sql` schemas.
     pub sql_tables_extracted: usize,
+    /// DevOps, CI/CD, container, and build artifacts extracted (`Dockerfile`, workflows, `Makefile`).
+    pub artifacts_extracted: usize,
     /// Unchanged files skipped via content hash.
     pub files_skipped: usize,
     /// Inline structured claims extracted and retained via AGM.
@@ -160,6 +163,8 @@ pub fn sync_directory(
             sync_markdown_file(&mut state, &rel_path, &raw, hash);
         } else if is_sql_file(Path::new(&rel_path)) {
             sync_sql_file(&mut state, &rel_path, &raw, hash);
+        } else if let Some(parsed_art) = parse_artifact_file(&rel_path, &raw) {
+            sync_artifact_file(&mut state, &rel_path, &parsed_art, hash);
         } else if let Some(parsed_code) = parse_code_file(&rel_path, &raw) {
             sync_code_file(&mut state, &rel_path, &raw, &parsed_code, hash);
         }
@@ -758,6 +763,49 @@ fn sync_sql_file(state: &mut SyncState<'_>, rel_path: &str, raw: &str, hash: u64
     state.report.files_synced += 1;
 }
 
+fn sync_artifact_file(
+    state: &mut SyncState<'_>,
+    rel_path: &str,
+    parsed: &crate::ingest::artifacts::ParsedArtifact,
+    hash: u64,
+) {
+    let draft = NodeDraft::new(
+        NodeKind::Entity,
+        parsed.title.clone(),
+        parsed.body.clone(),
+        state.now,
+    )
+    .with_digest(parsed.digest.clone())
+    .with_tags(["ops", "artifact", parsed.kind.as_str()])
+    .with_trust(SourceTrust::HumanSpec, 0.94)
+    .with_source_loc(format!("{rel_path}:1"));
+
+    let art_id = upsert_synced_node(
+        state.store,
+        state.manifest,
+        rel_path,
+        draft,
+        SourceTrust::HumanSpec,
+        state.now,
+    );
+    state
+        .manifest
+        .entries
+        .insert(rel_path.to_string(), (hash, art_id));
+    state
+        .title_or_path_index
+        .insert(parsed.title.to_ascii_lowercase(), art_id);
+    register_path_keys(&mut state.title_or_path_index, rel_path, art_id);
+
+    if !parsed.references.is_empty() {
+        state
+            .pending_links
+            .push((art_id, EdgeKind::CodeImports, parsed.references.clone()));
+    }
+    state.report.files_synced += 1;
+    state.report.artifacts_extracted += 1;
+}
+
 fn upsert_synced_node(
     store: &mut HypergraphStore,
     manifest: &SyncManifest,
@@ -830,7 +878,10 @@ fn collect_repo_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>)
             let is_md = path
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
-            if (is_md || is_supported_code_file(&path) || is_sql_file(&path))
+            if (is_md
+                || is_supported_code_file(&path)
+                || is_sql_file(&path)
+                || is_artifact_file(&path))
                 && fs::metadata(&path).is_ok_and(|m| m.len() <= MAX_INDEXABLE_BYTES)
             {
                 let rel = path
