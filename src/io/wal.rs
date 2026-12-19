@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Result, WikiError};
 use crate::evolve::{
-    EpisodeFeedback, InstinctConfig, RejectedEdit, observe_instinct, record_episode_feedback,
+    ApprovalStatus, EpisodeFeedback, InstinctConfig, MutationRecord, MutationTarget, RejectedEdit,
+    observe_instinct, record_episode_feedback,
 };
 use crate::graph::{EpisodeOutcome, HypergraphStore, retain_node};
 use crate::ingest::SyncManifest;
@@ -93,6 +94,15 @@ pub enum WalOp {
     UpsertBlock(CoreMemoryBlock),
     /// Replaces the active domain [`OntologySchema`].
     SetOntology(OntologySchema),
+    /// Appends a chained self-improvement [`MutationRecord`] to the Evolution Ledger.
+    RecordMutation(Box<MutationRecord>),
+    /// Updates an evolved agent tool schema description.
+    SetToolDescription {
+        /// Tool name.
+        tool: String,
+        /// Refined description text.
+        description: String,
+    },
 }
 
 /// Read-only inspection summary of snapshot + WAL files on disk.
@@ -362,6 +372,12 @@ fn apply_wal_op(store: &mut HypergraphStore, op: WalOp) -> Result<()> {
         WalOp::SetOntology(ontology) => {
             store.set_ontology(ontology);
         }
+        WalOp::RecordMutation(rec) => {
+            store.evolution_ledger_mut().push_restored(*rec);
+        }
+        WalOp::SetToolDescription { tool, description } => {
+            store.set_tool_description(tool, description);
+        }
     }
     Ok(())
 }
@@ -494,6 +510,47 @@ fn encode_wal_record(op: &WalOp) -> String {
             ]),
         ),
         WalOp::SetOntology(ontology) => ("set_ontology", ontology.to_json()),
+        WalOp::RecordMutation(rec) => {
+            let mut fields = vec![
+                ("id", JsonValue::Number(rec.id as f64)),
+                ("timestamp", JsonValue::Number(rec.timestamp.raw() as f64)),
+                ("parent_hash", JsonValue::String(rec.parent_hash.clone())),
+                ("content_hash", JsonValue::String(rec.content_hash.clone())),
+                ("target", JsonValue::String(rec.target.as_canonical())),
+                ("kind", JsonValue::String(rec.kind.clone())),
+                ("rationale", JsonValue::String(rec.rationale.clone())),
+                (
+                    "before_snapshot",
+                    JsonValue::String(rec.before_snapshot.clone()),
+                ),
+                (
+                    "after_snapshot",
+                    JsonValue::String(rec.after_snapshot.clone()),
+                ),
+                (
+                    "triggering_episodes",
+                    JsonValue::Array(
+                        rec.triggering_episodes
+                            .iter()
+                            .map(|&e| JsonValue::Number(e as f64))
+                            .collect(),
+                    ),
+                ),
+                ("eval_lift", JsonValue::Number(rec.eval_lift)),
+                ("status", JsonValue::String(rec.status.as_str().to_string())),
+            ];
+            if let Some(p) = rec.mcnemar_p {
+                fields.push(("mcnemar_p", JsonValue::Number(p)));
+            }
+            ("record_mutation", JsonValue::object(fields))
+        }
+        WalOp::SetToolDescription { tool, description } => (
+            "set_tool_description",
+            JsonValue::object(vec![
+                ("tool", JsonValue::String(tool.clone())),
+                ("description", JsonValue::String(description.clone())),
+            ]),
+        ),
     };
 
     let payload_str = payload.to_json_string();
@@ -730,6 +787,82 @@ fn decode_wal_record(line: &str) -> Result<WalOp> {
             ),
         })),
         "set_ontology" => Ok(WalOp::SetOntology(OntologySchema::from_json(payload)?)),
+        "record_mutation" => {
+            let triggering_episodes = payload
+                .field("triggering_episodes")
+                .and_then(JsonValue::as_array)
+                .map(|a| a.iter().filter_map(JsonValue::as_u64).collect())
+                .unwrap_or_default();
+            Ok(WalOp::RecordMutation(Box::new(MutationRecord {
+                id: payload.field("id").and_then(JsonValue::as_u64).unwrap_or(1),
+                timestamp: Timestamp(
+                    payload
+                        .field("timestamp")
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(0),
+                ),
+                parent_hash: payload
+                    .field("parent_hash")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("genesis")
+                    .to_string(),
+                content_hash: payload
+                    .field("content_hash")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                target: MutationTarget::parse_canonical(
+                    payload
+                        .field("target")
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("retrieval_weights"),
+                ),
+                kind: payload
+                    .field("kind")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("mutation")
+                    .to_string(),
+                rationale: payload
+                    .field("rationale")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                before_snapshot: payload
+                    .field("before_snapshot")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                after_snapshot: payload
+                    .field("after_snapshot")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                triggering_episodes,
+                eval_lift: payload
+                    .field("eval_lift")
+                    .and_then(JsonValue::as_f64)
+                    .unwrap_or(0.0),
+                mcnemar_p: payload.field("mcnemar_p").and_then(JsonValue::as_f64),
+                status: ApprovalStatus::parse(
+                    payload
+                        .field("status")
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("auto_committed"),
+                ),
+            })))
+        }
+        "set_tool_description" => Ok(WalOp::SetToolDescription {
+            tool: payload
+                .field("tool")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string(),
+            description: payload
+                .field("description")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string(),
+        }),
         other => Err(WikiError::Parse(format!("unknown WAL op '{other}'"))),
     }
 }

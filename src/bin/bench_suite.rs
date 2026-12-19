@@ -1,4 +1,4 @@
-//! CLI runner for the 23-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 24-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v14 (Hardened OS-Context)",
+        "AgentWiki v15 (Self-Improvement OS)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 23-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 24-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -440,5 +440,29 @@ fn main() {
     println!(
         "  CoreBlock Tight-Budget Safety Floor: {} | WAL+v6 Round-Trip (Blocks+Ont+ACL+TTL+CrashTail): {}",
         t23.tight_block_degradation_ok, t23.wal_v6_full_roundtrip_ok
+    );
+
+    let t24 = &summary.track24_lifelong_self_improve;
+    println!(
+        "\nTRACK 24: Evo-Memory 50-Task Lifelong Self-Improvement OS (Nudge, ACE, GEPA, Sleep, Ledger)"
+    );
+    println!("{}", "-".repeat(84));
+    println!(
+        "  50-Task Stream Acc: Stateless {:.1}% | AgentWiki Wave1 {:.1}% -> Wave5 {:.1}% | Repeat-Mistake Avoided: {:.1}%",
+        t24.stateless_acc * 100.0,
+        t24.early_wave_acc * 100.0,
+        t24.late_wave_acc * 100.0,
+        t24.repeat_mistake_avoidance * 100.0
+    );
+    println!(
+        "  Steps/Task Decay: {:.2} -> {:.2} | Context Collapse Survival: Naive {:.1}% -> ACE {:.1}%",
+        t24.avg_steps_early,
+        t24.avg_steps_late,
+        t24.naive_rewrite_survival * 100.0,
+        t24.ace_collapse_survival * 100.0
+    );
+    println!(
+        "  GEPA Pareto Lift: {:+.3} | Goodhart Attacks Blocked: {} | Governance/FrozenKV/Rollback/v7: {}",
+        t24.gepa_mean_lift, t24.goodhart_attacks_blocked, t24.governance_ledger_v7_exact
     );
 }

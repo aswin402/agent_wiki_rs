@@ -2,21 +2,28 @@
 //! MDL workflow induction, offline Dream consolidation, `AgentShield` security auditing,
 //! declarative evals, and held-out Pareto validation gates.
 
+pub mod curator;
 pub mod dream;
 pub mod drift;
 pub mod eval_harness;
+pub mod evolution_archive;
 pub mod feedback;
 pub mod file_back;
 pub mod gate;
 pub mod instincts;
+pub mod ledger;
 pub mod lint;
 pub mod live_ab;
+pub mod nudge;
 pub mod scheduler;
 pub mod shield;
 pub mod skill_opt;
+pub mod sleep_cycle;
 pub mod stats;
+pub mod user_model;
 pub mod workflow_miner;
 
+pub use curator::{CurationReport, Playbook, PlaybookBullet, PlaybookDelta, curate_node_playbook};
 pub use dream::{DreamConfig, DreamReport, run_dream_cycle};
 pub use drift::{
     DriftConfig, DriftFinding, DriftKind, DriftReport, DriftSeverity, attach_drift_edges,
@@ -24,6 +31,11 @@ pub use drift::{
 };
 pub use eval_harness::{
     EvalCase, EvalCaseResult, EvalSuiteReport, parse_eval_suite_json, run_eval_suite,
+};
+pub use evolution_archive::{
+    ArchiveVariant, EvolutionArchive, EvolutionEvalCase, EvolutionTarget, GepaConfig,
+    GepaEvolutionReport, GoodhartViolation, crossover_variants, evolve_target_gepa,
+    score_candidate_on_cases, verify_anti_goodhart,
 };
 pub use feedback::{EpisodeFeedback, FeedbackSummary, record_episode_feedback};
 pub use file_back::{FileBackOutcome, FileBackRequest, file_back_synthesis};
@@ -36,6 +48,11 @@ pub use instincts::{
     InstinctObservationOutcome, InstinctScope, active_instincts_for_project, contradict_instinct,
     decay_and_prune_instincts, evolve_instincts_to_skills, observe_instinct,
 };
+pub use ledger::{
+    ApprovalStatus, EvolutionLedger, FrozenSessionSnapshot, LedgerActionOutcome, MutationRecord,
+    MutationTarget, apply_target_snapshot, approve_pending_mutation, digest_128_hex,
+    read_target_snapshot, reject_pending_mutation, rollback_mutation,
+};
 pub use lint::{
     KnowledgeGap, LintConfig, LintReport, StaleFinding, StaleReason, run_structural_lint,
 };
@@ -44,6 +61,10 @@ pub use live_ab::{
     LiveAbReport, LiveAbTask, LiveAbTaskResult, SweBenchInstance, evaluate_external_qa,
     extract_patch_files, ingest_locomo_json, ingest_longmemeval_jsonl, parse_live_ab_manifest_json,
     parse_swebench_tasks_json, run_live_ab_suite, swebench_to_live_ab_tasks,
+};
+pub use nudge::{
+    NudgeConfig, NudgeKind, ProposedNudge, SkillLifecycleReport, ToolCallTrace, TurnObservation,
+    TurnReviewReport, review_turn_and_nudge, sweep_stale_skills,
 };
 pub use scheduler::{
     PrefetchCandidate, PrefetchPlan, SchedulerConfig, predict_next_turn, prefetch_and_pin_hot_block,
@@ -56,8 +77,13 @@ pub use skill_opt::{
     RejectedEdit, SkillEditOp, SkillEvalCase, SkillOptConfig, SkillOptReport, SkillPatch,
     evaluate_skill_cases, optimize_skill_text, propose_contrastive_patches, render_unified_diff,
 };
+pub use sleep_cycle::{SleepCycleConfig, SleepCycleReport, SleepEvolutionJob, run_sleep_cycle};
 pub use stats::{
     AbEvalConfig, AbEvalReport, BootstrapCi, McNemarResult, PairedObservation, evaluate_paired_ab,
     exact_mcnemar, paired_bootstrap_ci, parse_paired_observations_json,
+};
+pub use user_model::{
+    DialecticModel, DialecticSyncReport, ENV_MODEL_CHAR_LIMIT, PreferenceEntry, PreferenceOutcome,
+    USER_MODEL_CHAR_LIMIT, sync_dialectic_blocks,
 };
 pub use workflow_miner::{InducedWorkflow, MinerConfig, mine_workflows};

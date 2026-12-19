@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use crate::error::{Result, WikiError};
-use crate::evolve::{Instinct, RejectedEdit};
+use crate::evolve::{DialecticModel, EvolutionLedger, Instinct, RejectedEdit};
 use crate::model::{
     ActrTrace, BanditStats, BiTemporal, BlockEditOp, BlockEditOutcome, CoreMemoryBlock, EdgeId,
     EdgeKind, EpisodeId, Hyperedge, Node, NodeDraft, NodeId, NodeKind, NodeStatus, OntologySchema,
@@ -112,6 +112,12 @@ pub struct HypergraphStore {
     core_blocks: BTreeMap<String, CoreMemoryBlock>,
     /// Declarative domain ontology (`Cognee`-inspired `is_a` taxonomy & relation schema).
     ontology: OntologySchema,
+    /// Chained cryptographic ledger of autonomous self-improvement mutations & approval queue.
+    evolution_ledger: EvolutionLedger,
+    /// Dialectic user & workspace environment preference model (`Honcho`-inspired Subjective Logic).
+    dialectic_model: DialecticModel,
+    /// Self-evolved tool schema descriptions (`tool_name -> refined description`).
+    tool_descriptions: BTreeMap<String, String>,
     /// Monotonic revision counter bumped on mutations (used for index invalidation).
     revision: u64,
 }
@@ -298,6 +304,59 @@ impl HypergraphStore {
     pub fn set_ontology(&mut self, ontology: OntologySchema) {
         self.ontology = ontology;
         self.revision = self.revision.saturating_add(1);
+    }
+
+    /// Returns the chained self-improvement [`EvolutionLedger`].
+    #[must_use]
+    pub const fn evolution_ledger(&self) -> &EvolutionLedger {
+        &self.evolution_ledger
+    }
+
+    /// Mutably accesses the [`EvolutionLedger`] and bumps store revision.
+    pub fn evolution_ledger_mut(&mut self) -> &mut EvolutionLedger {
+        self.revision = self.revision.saturating_add(1);
+        &mut self.evolution_ledger
+    }
+
+    /// Returns the dialectic user & environment model.
+    #[must_use]
+    pub const fn dialectic_model(&self) -> &DialecticModel {
+        &self.dialectic_model
+    }
+
+    /// Mutably accesses the dialectic model and bumps store revision.
+    pub fn dialectic_model_mut(&mut self) -> &mut DialecticModel {
+        self.revision = self.revision.saturating_add(1);
+        &mut self.dialectic_model
+    }
+
+    /// Returns all evolved tool schema descriptions (`tool_name -> description`).
+    #[must_use]
+    pub const fn tool_descriptions(&self) -> &BTreeMap<String, String> {
+        &self.tool_descriptions
+    }
+
+    /// Looks up a refined tool schema description by tool name.
+    #[must_use]
+    pub fn tool_description(&self, tool: &str) -> Option<&str> {
+        self.tool_descriptions.get(tool).map(String::as_str)
+    }
+
+    /// Sets or updates a refined tool schema description and bumps store revision.
+    pub fn set_tool_description(
+        &mut self,
+        tool: impl Into<String>,
+        description: impl Into<String>,
+    ) {
+        self.tool_descriptions
+            .insert(tool.into(), description.into());
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    /// Removes a custom tool description override and bumps store revision.
+    pub fn remove_tool_description(&mut self, tool: &str) -> Option<String> {
+        self.revision = self.revision.saturating_add(1);
+        self.tool_descriptions.remove(tool)
     }
 
     /// `MemLifecycle` TTL sweep: archives all active/candidate nodes whose `expires_at <= now`.

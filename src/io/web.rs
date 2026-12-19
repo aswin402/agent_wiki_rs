@@ -350,6 +350,68 @@ pub fn handle_http_request(
                 ),
             ]))
         }
+        "/api/ledger" => {
+            let ledger = wiki.store.evolution_ledger();
+            let rows: Vec<JsonValue> = ledger
+                .records()
+                .iter()
+                .map(|r| {
+                    JsonValue::object(vec![
+                        ("id", JsonValue::Number(r.id as f64)),
+                        ("target", JsonValue::String(r.target.as_canonical())),
+                        ("kind", JsonValue::String(r.kind.clone())),
+                        ("status", JsonValue::String(r.status.as_str().to_string())),
+                        ("eval_lift", JsonValue::Number(r.eval_lift)),
+                        ("content_hash", JsonValue::String(r.content_hash.clone())),
+                        ("rationale", JsonValue::String(r.rationale.clone())),
+                    ])
+                })
+                .collect();
+            HttpResponse::json(&JsonValue::object(vec![
+                ("chain_valid", JsonValue::Bool(ledger.verify_chain())),
+                ("total_mutations", JsonValue::Number(ledger.len() as f64)),
+                (
+                    "pending_approvals",
+                    JsonValue::Number(ledger.pending_approvals().len() as f64),
+                ),
+                ("records", JsonValue::Array(rows)),
+            ]))
+        }
+        "/api/user-model" => {
+            let entries: Vec<JsonValue> = wiki
+                .store
+                .dialectic_model()
+                .entries()
+                .map(|e| {
+                    JsonValue::object(vec![
+                        ("slot", JsonValue::String(e.slot.clone())),
+                        ("statement", JsonValue::String(e.statement.clone())),
+                        (
+                            "probability",
+                            JsonValue::Number(e.opinion.projected_probability()),
+                        ),
+                        (
+                            "evidence_count",
+                            JsonValue::Number(f64::from(e.evidence_count)),
+                        ),
+                        ("is_user_preference", JsonValue::Bool(e.is_user_preference)),
+                    ])
+                })
+                .collect();
+            HttpResponse::json(&JsonValue::object(vec![
+                ("count", JsonValue::Number(entries.len() as f64)),
+                ("entries", JsonValue::Array(entries)),
+            ]))
+        }
+        "/api/tool-descriptions" => {
+            let map: std::collections::BTreeMap<String, JsonValue> = wiki
+                .store
+                .tool_descriptions()
+                .iter()
+                .map(|(k, v)| (k.clone(), JsonValue::String(v.clone())))
+                .collect();
+            HttpResponse::json(&JsonValue::Object(map))
+        }
         "/api/impact" => {
             let target = query_param(query_str, "target").unwrap_or_default();
             let targets: Vec<String> = target

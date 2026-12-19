@@ -29,18 +29,24 @@ use std::path::Path;
 
 use crate::error::Result;
 use crate::evolve::{
-    AbEvalConfig, AbEvalReport, DreamConfig, DreamReport, DriftConfig, DriftReport,
-    EpisodeFeedback, EvalCase, EvalSuiteReport, ExternalDatasetReport, ExternalQaCase,
-    ExternalQaEvalReport, FeedbackSummary, FileBackOutcome, FileBackRequest, GateDecision,
-    InstinctConfig, InstinctDecayReport, InstinctEvolveReport, InstinctObservationOutcome,
-    LintConfig, LintReport, LiveAbConfig, LiveAbReport, LiveAbTask, MetaTuneReport,
-    PairedObservation, PrefetchPlan, ReplayCase, SchedulerConfig, ShieldReport, SkillEvalCase,
-    SkillOptConfig, SkillOptReport, SkillPatch, attach_drift_edges, decay_and_prune_instincts,
-    detect_doc_code_drift, enforce_shield_quarantine, evaluate_external_qa, evaluate_paired_ab,
-    evolve_instincts_to_skills, file_back_synthesis, ingest_locomo_json, ingest_longmemeval_jsonl,
-    meta_tune_weights, observe_instinct, optimize_skill_text, predict_next_turn,
-    prefetch_and_pin_hot_block, record_episode_feedback, run_dream_cycle, run_eval_suite,
-    run_live_ab_suite, run_structural_lint, scan_store_security, validate_and_promote_candidates,
+    AbEvalConfig, AbEvalReport, CurationReport, DialecticSyncReport, DreamConfig, DreamReport,
+    DriftConfig, DriftReport, EpisodeFeedback, EvalCase, EvalSuiteReport, EvolutionEvalCase,
+    EvolutionTarget, ExternalDatasetReport, ExternalQaCase, ExternalQaEvalReport, FeedbackSummary,
+    FileBackOutcome, FileBackRequest, FrozenSessionSnapshot, GateDecision, GepaConfig,
+    GepaEvolutionReport, InstinctConfig, InstinctDecayReport, InstinctEvolveReport,
+    InstinctObservationOutcome, LedgerActionOutcome, LintConfig, LintReport, LiveAbConfig,
+    LiveAbReport, LiveAbTask, MetaTuneReport, NudgeConfig, PairedObservation, PlaybookDelta,
+    PreferenceOutcome, PrefetchPlan, ReplayCase, SchedulerConfig, ShieldReport, SkillEvalCase,
+    SkillLifecycleReport, SkillOptConfig, SkillOptReport, SkillPatch, SleepCycleConfig,
+    SleepCycleReport, TurnObservation, TurnReviewReport, approve_pending_mutation,
+    attach_drift_edges, curate_node_playbook, decay_and_prune_instincts, detect_doc_code_drift,
+    enforce_shield_quarantine, evaluate_external_qa, evaluate_paired_ab,
+    evolve_instincts_to_skills, evolve_target_gepa, file_back_synthesis, ingest_locomo_json,
+    ingest_longmemeval_jsonl, meta_tune_weights, observe_instinct, optimize_skill_text,
+    predict_next_turn, prefetch_and_pin_hot_block, record_episode_feedback,
+    reject_pending_mutation, review_turn_and_nudge, rollback_mutation, run_dream_cycle,
+    run_eval_suite, run_live_ab_suite, run_sleep_cycle, run_structural_lint, scan_store_security,
+    sweep_stale_skills, sync_dialectic_blocks, validate_and_promote_candidates,
 };
 use crate::graph::{
     ArchitectureTopology, DEFAULT_COMPLEXITY_THRESHOLD, HypergraphStore, ImpactReport,
@@ -59,7 +65,7 @@ use crate::io::{
 };
 use crate::model::{
     BiTemporal, BlockEditOp, BlockEditOutcome, CoreMemoryBlock, EdgeId, EdgeKind, NodeDraft,
-    NodeId, OntologySchema, Opinion, Participant, ResolutionTier, Timestamp,
+    NodeId, OntologySchema, Opinion, Participant, ResolutionTier, SourceTrust, Timestamp,
 };
 use crate::retrieval::{
     AutoAskReport, CcrCache, CompressConfig, CompressedOutput, ContextPacket, DeepResearchConfig,
@@ -722,6 +728,112 @@ impl AgentWiki {
         max_chars: usize,
     ) -> Result<PrefetchPlan> {
         prefetch_and_pin_hot_block(&mut self.store, recent_nodes, agent_id, now, cfg, max_chars)
+    }
+
+    /// Reviews a completed agent turn for friction, retry workarounds, user corrections, tool
+    /// mis-selection errors, and complex unguided wins (`Hermes` + `ReMem` proactive nudges).
+    pub fn review_turn(
+        &mut self,
+        obs: &TurnObservation,
+        cfg: NudgeConfig,
+    ) -> Result<TurnReviewReport> {
+        review_turn_and_nudge(&mut self.store, obs, cfg)
+    }
+
+    /// Enforces 14-day stale / 30-day archive lifecycle on unused agent-authored skills.
+    pub fn sweep_stale_skills(&mut self, now: Timestamp, cfg: NudgeConfig) -> SkillLifecycleReport {
+        sweep_stale_skills(&mut self.store, now, cfg)
+    }
+
+    /// Applies ACE incremental bullet deltas + `Dynamic Cheatsheet` snippets to a node without
+    /// context collapse, recording the diff in the cryptographic `EvolutionLedger`.
+    pub fn curate_playbook(
+        &mut self,
+        node_id: NodeId,
+        deltas: &[PlaybookDelta],
+        rationale: impl Into<String>,
+        triggering_episodes: Vec<u64>,
+        require_approval: bool,
+        now: Timestamp,
+    ) -> Result<(CurationReport, Option<u64>)> {
+        curate_node_playbook(
+            &mut self.store,
+            node_id,
+            deltas,
+            rationale,
+            triggering_episodes,
+            require_approval,
+            now,
+        )
+    }
+
+    /// Runs GEPA + Darwinian Phylogenetic Pareto Evolution on a `SkillNode`, `ToolDescription`,
+    /// or `CoreBlock` behind the Anti-Goodhart lock and Exact `McNemar` non-regression gate.
+    pub fn evolve_gepa(
+        &mut self,
+        target: EvolutionTarget,
+        cases: &[EvolutionEvalCase],
+        cfg: &GepaConfig,
+        now: Timestamp,
+    ) -> Result<GepaEvolutionReport> {
+        evolve_target_gepa(&mut self.store, target, cases, cfg, now)
+    }
+
+    /// Selectively rolls back a single self-improvement mutation from the `EvolutionLedger`.
+    pub fn rollback_mutation(&mut self, id: u64, now: Timestamp) -> Result<LedgerActionOutcome> {
+        rollback_mutation(&mut self.store, id, now)
+    }
+
+    /// Approves and applies a `Pending` self-improvement mutation from the approval queue.
+    pub fn approve_mutation(&mut self, id: u64, now: Timestamp) -> Result<LedgerActionOutcome> {
+        approve_pending_mutation(&mut self.store, id, now)
+    }
+
+    /// Rejects a `Pending` self-improvement mutation without mutating store content.
+    pub fn reject_mutation(&mut self, id: u64, now: Timestamp) -> Result<LedgerActionOutcome> {
+        reject_pending_mutation(&mut self.store, id, now)
+    }
+
+    /// Captures a `Hermes`-style Frozen Session Snapshot preserving 100% mid-session KV-cache hits.
+    #[must_use]
+    pub fn begin_session_snapshot(
+        &self,
+        agent_id: Option<&str>,
+        now: Timestamp,
+    ) -> FrozenSessionSnapshot {
+        FrozenSessionSnapshot::capture(&self.store, agent_id, now)
+    }
+
+    /// Records a dialectic user preference signal using Subjective Logic fusion / supersession.
+    pub fn observe_user_preference(
+        &mut self,
+        slot: &str,
+        statement: &str,
+        trust: SourceTrust,
+        is_explicit_correction: bool,
+        now: Timestamp,
+    ) -> PreferenceOutcome {
+        self.store.dialectic_model_mut().observe_user_preference(
+            slot,
+            statement,
+            trust,
+            is_explicit_correction,
+            now,
+        )
+    }
+
+    /// Syncs the dialectic model into bounded pinned `user_model` (1,375c) & `env_model` (2,200c) blocks.
+    pub fn sync_dialectic_blocks(&mut self, now: Timestamp) -> Result<DialecticSyncReport> {
+        sync_dialectic_blocks(&mut self.store, now)
+    }
+
+    /// Runs the unified 6-phase offline `Sleep-Time Compute` self-improvement cycle.
+    pub fn run_sleep_cycle(
+        &mut self,
+        now: Timestamp,
+        cfg: &SleepCycleConfig,
+    ) -> Result<SleepCycleReport> {
+        run_sleep_cycle(&mut self.store, now, cfg)
     }
 
     /// Exports a Karpathy-style Markdown wiki + `SKILL.md` tree to `dir`.

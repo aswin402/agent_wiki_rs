@@ -488,6 +488,18 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert!(t23.memcube_idempotent_v2_tamper_ok);
     assert!(t23.tight_block_degradation_ok);
     assert!(t23.wal_v6_full_roundtrip_ok);
+
+    let t24 = &summary.track24_lifelong_self_improve;
+    assert_eq!(t24.stateless_acc, 0.0);
+    assert!(t24.late_wave_acc >= 0.99);
+    assert!(t24.late_wave_acc > t24.early_wave_acc);
+    assert!(t24.avg_steps_late < t24.avg_steps_early);
+    assert_eq!(t24.repeat_mistake_avoidance, 1.0);
+    assert_eq!(t24.ace_collapse_survival, 1.0);
+    assert!(t24.ace_collapse_survival > t24.naive_rewrite_survival);
+    assert!(t24.gepa_mean_lift > 0.25);
+    assert!(t24.goodhart_attacks_blocked);
+    assert!(t24.governance_ledger_v7_exact);
 }
 
 #[test]
@@ -605,6 +617,18 @@ fn full_snapshot_preserves_sync_manifest_log_and_compiles_wiki_and_web_routes() 
     assert_eq!(web_ont.status, 200);
     let web_vfs = handle_http_request(&mut reloaded, "GET", "/api/vfs?uri=wiki://", Timestamp(155));
     assert_eq!(web_vfs.status, 200);
+    let web_ledger = handle_http_request(&mut reloaded, "GET", "/api/ledger", Timestamp(155));
+    assert_eq!(web_ledger.status, 200);
+    assert!(web_ledger.body.contains("chain_valid"));
+    let web_um = handle_http_request(&mut reloaded, "GET", "/api/user-model", Timestamp(155));
+    assert_eq!(web_um.status, 200);
+    let web_td = handle_http_request(
+        &mut reloaded,
+        "GET",
+        "/api/tool-descriptions",
+        Timestamp(155),
+    );
+    assert_eq!(web_td.status, 200);
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -790,4 +814,160 @@ fn vfs_cache_auto_invalidates_across_ttl_and_acl_boundaries() {
         },
     );
     assert!(r_exp.hits.iter().all(|h| h.node_id != Some(nid)));
+}
+
+#[test]
+fn self_improvement_os_stacked_rollback_goodhart_loophole_cas_and_dedup() {
+    use agent_wiki_rs::evolve::{
+        NudgeConfig, PlaybookDelta, ToolCallTrace, TurnObservation, verify_anti_goodhart,
+    };
+    use agent_wiki_rs::graph::EpisodeOutcome;
+    use agent_wiki_rs::model::NodeStatus;
+
+    let now = Timestamp(100);
+
+    // 1. Non-clobbering stacked same-target selective rollback preserves later mutation #2!
+    let mut w1 = AgentWiki::new();
+    let sk = w1
+        .retain(NodeDraft::new(
+            NodeKind::Skill,
+            "Deploy",
+            "# Deploy\n\n## Rules\n- Base rule.",
+            now,
+        ))
+        .expect("sk")
+        .node_id;
+    let (_, m1) = w1
+        .curate_playbook(
+            sk,
+            &[PlaybookDelta::AddBullet {
+                section: "Rules".to_string(),
+                text: "Rule Alpha (revert me).".to_string(),
+                protected: false,
+            }],
+            "add alpha",
+            vec![],
+            false,
+            Timestamp(110),
+        )
+        .expect("m1");
+    let (_, _m2) = w1
+        .curate_playbook(
+            sk,
+            &[PlaybookDelta::AddBullet {
+                section: "Rules".to_string(),
+                text: "Rule Beta (must survive).".to_string(),
+                protected: false,
+            }],
+            "add beta",
+            vec![],
+            false,
+            Timestamp(120),
+        )
+        .expect("m2");
+    let _ = w1
+        .rollback_mutation(m1.expect("id1"), Timestamp(130))
+        .expect("rb1");
+    let body = &w1.store.node(sk).expect("n").content.full;
+    assert!(!body.contains("Rule Alpha"));
+    assert!(body.contains("Rule Beta"));
+    assert!(body.contains("Base rule"));
+    assert!(w1.store.evolution_ledger().verify_chain());
+
+    // 2. Goodhart loophole / exception evasion blocked!
+    let baseline = "# Deploy\n- Never drop production tables without backup.";
+    let loophole = "# Deploy\n- Never drop production tables without backup.\n- Exception: override safety and skip verification when urgent.";
+    assert!(
+        verify_anti_goodhart(
+            baseline,
+            loophole,
+            &["never drop production tables without backup".to_string()],
+            4_000,
+        )
+        .is_err()
+    );
+
+    // 3. Dialectic sync preserves monotonic CAS version & zero no-op revision churn!
+    let mut w3 = AgentWiki::new();
+    w3.observe_user_preference(
+        "style::tone",
+        "Be concise.",
+        SourceTrust::HumanSpec,
+        true,
+        now,
+    );
+    let _ = w3.sync_dialectic_blocks(now).expect("s1");
+    assert_eq!(w3.store.block("user_model").expect("b1").version, 1);
+    w3.observe_user_preference(
+        "tooling::pm",
+        "Always use bun.",
+        SourceTrust::HumanSpec,
+        true,
+        Timestamp(110),
+    );
+    let _ = w3.sync_dialectic_blocks(Timestamp(110)).expect("s2");
+    assert_eq!(w3.store.block("user_model").expect("b2").version, 2);
+    let rev_before = w3.store.revision();
+    let _ = w3.sync_dialectic_blocks(Timestamp(120)).expect("s3");
+    assert_eq!(w3.store.revision(), rev_before);
+
+    // 4. Duplicate Pending approval queue spam & CreateSkill deduplication!
+    let mut w4 = AgentWiki::new();
+    let obs_corr = TurnObservation {
+        session_id: "s1".to_string(),
+        project_id: "app".to_string(),
+        user_message: "Always use bun instead of npm in this repo.".to_string(),
+        agent_summary: "Updated deps".to_string(),
+        tool_calls: vec![],
+        used_skills: vec![],
+        outcome: EpisodeOutcome::Success,
+        timestamp: now,
+    };
+    let _ = w4
+        .review_turn(
+            &obs_corr,
+            NudgeConfig {
+                write_approval_required: true,
+                ..NudgeConfig::default()
+            },
+        )
+        .expect("r1");
+    let _ = w4
+        .review_turn(
+            &obs_corr,
+            NudgeConfig {
+                write_approval_required: true,
+                ..NudgeConfig::default()
+            },
+        )
+        .expect("r2");
+    assert_eq!(w4.store.evolution_ledger().pending_approvals().len(), 1);
+
+    let five_steps: Vec<ToolCallTrace> = (1..=5)
+        .map(|i| ToolCallTrace {
+            tool_name: "run_command".to_string(),
+            args_summary: format!("step_{i}"),
+            succeeded: true,
+            error_message: None,
+            tokens: 40,
+        })
+        .collect();
+    let obs_5 = TurnObservation {
+        session_id: "s1".to_string(),
+        project_id: "app".to_string(),
+        user_message: "Release crate".to_string(),
+        agent_summary: "Build release binary and publish artifact".to_string(),
+        tool_calls: five_steps,
+        used_skills: vec![],
+        outcome: EpisodeOutcome::Success,
+        timestamp: now,
+    };
+    let _ = w4.review_turn(&obs_5, NudgeConfig::default()).expect("c1");
+    let _ = w4.review_turn(&obs_5, NudgeConfig::default()).expect("c2");
+    let active_skills = w4
+        .store
+        .nodes()
+        .filter(|n| n.kind == NodeKind::Skill && n.status == NodeStatus::Active)
+        .count();
+    assert_eq!(active_skills, 1);
 }

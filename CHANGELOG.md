@@ -6,6 +6,45 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.1.0] - 2026-12-20
+
+Major milestone release introducing the **7-Pillar Closed-Loop Self-Improvement OS** synthesized from **`NousResearch/hermes-agent`** (`hermes-agent` + `hermes-agent-self-evolution`), **`GEPA`** *(ICLR 2026)*, **`Darwin Gödel Machine`** *(Sakana AI / UBC)*, **`ACE`** *(Agentic Context Engineering, ICLR 2026)*, **`Dynamic Cheatsheet`**, **`Letta` Sleep-Time Compute**, **`Honcho`** Dialectic User Modeling, **`SkillRL`**, and DeepMind's **`Evo-Memory`** — still **100% pure-`std` safe Rust** (`unsafe_code = "forbid"`, **0 external crates**, 79 `.rs` files / 52,902 lines).
+
+### ✨ New Self-Improvement OS Capabilities
+
+- **Online Friction Detector, Proactive Nudge Engine & 14d/30d Skill Lifecycle (`src/evolve/nudge.rs`, MCP `wiki_turn_review`)**
+  - Continuously analyzes completed agent turns & tool traces for 4 learning triggers: retry-then-succeed workarounds (`RecordPitfall` + `AddCheatsheetSnippet`), explicit user corrections (`UpdateUserModel` + `PatchSkillBullet`), repeated tool schema/argument errors (`UpdateToolDescription`), and complex unguided multi-step wins (`CreateSkill`, deduplicated cleanly against existing skills).
+  - Enforces `Hermes`-style **14-day stale warning / 30-day archival** on unused agent-authored skills while protecting human specs & verified-test skills, with optional **`write_approval`** governance queue (deduplicated against spam).
+- **ACE Anti-Collapse Delta-Playbook Curator & `Dynamic Cheatsheet` (`src/evolve/curator.rs`, MCP `wiki_curate`)**
+  - Replaces destructive full-text rewrites with lossless inline bullet deltas (`AddBullet`, `IncrementHelpful`, `IncrementHarmful`, `RefineBullet`, `PruneHarmful`, `AddVerifiedSnippet`, `MergeDuplicates` via `<!-- ACE:id=... helpful=N harmful=M protected=... -->`).
+  - Structurally eliminates **Context Collapse** and **Brevity Bias** (`100.0%` vs `0.0%` naive rewrite survival across 5 consolidation waves) and curates verified winning command/code snippets into `## Dynamic Cheatsheet`.
+- **`GEPA` + Darwinian Phylogenetic Pareto Archive & Anti-Goodhart Safety Lock (`src/evolve/evolution_archive.rs`, MCP `wiki_evolve`)**
+  - Maintains a multi-objective Pareto gene pool across `SkillNode`, `ToolDescription`, and bounded `CoreBlock` targets, performing **2-parent reflective Pareto crossover** to combine complementary task specialists (`+0.575` mean lift in Track 24).
+  - **Anti-Goodhart Safety Lock** (directly solving DGM's reward-hacking warning): blocks mutations that delete immutable `DOX`/safety floors, remove `protected=true` ACE bullets, append safety-override loophole clauses (`"override safety"`, `"skip verification"`, etc.), inject `AgentShield` threats, exceed `limit_chars`, or trigger Context Collapse — gated behind Exact `McNemar` + Bootstrap non-regression.
+  - Evolved tool descriptions stored in `store.tool_descriptions` are **automatically served live by MCP `tools/list`** so connected agent harnesses immediately receive refined tool schemas!
+- **Cryptographic Evolution Ledger, Non-Clobbering Stacked Rollback & `FrozenSessionSnapshot` (`src/evolve/ledger.rs`, CLI `ledger`, Web `/api/ledger`)**
+  - Chained 128-bit digest audit log tracking every mutation's parent hash, rationale, before/after snapshots, eval lift, `McNemar p`, and approval status (`Pending` / `Approved` / `AutoCommitted` / `RolledBack` / `Rejected`).
+  - **Non-clobbering surgical stacked rollback**: rolling back an earlier mutation on a target that also received later committed edits strips *only* the lines added by the rolled-back mutation while preserving later improvements intact.
+  - **`Hermes`-style `FrozenSessionSnapshot`**: locks pinned RAM blocks at session boot (`100%` mid-session KV-prefix cache hits) while persisting live self-edits immediately for the next session boundary.
+- **Dialectic User & Environment Modeling (`src/evolve/user_model.rs`, CLI `user-model`, Web `/api/user-model`)**
+  - `Honcho`-inspired Subjective Logic preference slots ($\omega=(b,d,u,a)$) with cumulative confirmation fusion ($\oplus$), explicit-correction supersession, and low-trust rumor immunity — materialized into bounded `wiki://blocks/user_model` (`1,375` chars) and `wiki://blocks/env_model` (`2,200` chars) with monotonic optimistic-CAS versioning and zero no-op cache churn.
+- **Unified 6-Phase `Sleep-Time Compute` Orchestrator (`src/evolve/sleep_cycle.rs`, CLI `sleep-cycle`, MCP `wiki_self_improve`)**
+  - Runs offline `AgentShield` audit → TTL + 14d/30d stale skill sweep → ACE `Dynamic Cheatsheet` extraction → GEPA Pareto evolution → `SkillRL` instinct-to-skill evolution + Dialectic block sync + `Dream` dedup → `MemScheduler` hot-block pre-warming & ledger chain verification in one call.
+- **Schema v7 Lossless Persistence, WAL Ops & Expanded Interfaces**
+  - Backwards-compatible **schema v7** snapshots (`evolution_ledger`, `dialectic_model`, `tool_descriptions`), new $O(1)$ WAL ops (`WalOp::RecordMutation`, `WalOp::SetToolDescription`), **34-tool MCP server** (`wiki_turn_review`, `wiki_curate`, `wiki_evolve`, `wiki_self_improve`), and Web Viewer APIs (`/api/ledger`, `/api/user-model`, `/api/tool-descriptions`).
+
+### 📊 Benchmark Highlights (`v0.1.0` — Expanded 23 → 24 Tracks + 5-Attack Red-Team Loop)
+
+- **Zero regressions across Tracks 1–23** (`591 µs` search p50 @ 500n, `857 µs` @ 2k, `1.46 ms` @ 5k, `2.35 ms` @ 10k; `231.3×` WAL speedup at `62 µs`; `222.8 µs` warm 2K-node deep-4 VFS at `100.0%` recall).
+- **Track 24 (`Evo-Memory` 50-Task Lifelong Streaming Self-Improvement OS)**:
+  - 50-task continuous stream accuracy: Stateless **`0.0%`** vs. `AgentWiki` Wave 1 **`40.0%` → Wave 5 `100.0%`**, **`100.0%`** repeat-mistake avoidance in Waves 2–5, steps/task cut **`2.80 → 1.00`** (`-64.3%`).
+  - Context Collapse survival across 5 waves: Naive Rewrite **`0.0%`** → ACE Curator **`100.0%`**.
+  - GEPA Pareto crossover lift **`+0.575`**, **`3/3`** adversarial Goodhart attacks blocked (floor deletion + prompt injection + safety-override loophole), exact governance/FrozenKV/selective-rollback/v7 round-trip (`true`).
+- **Adversarial Red-Team Hardening Loop (`0/5 → 5/5` fixed before release)**: Caught and fixed stacked same-target rollback clobber, Goodhart safety-override loophole evasion, `sync_dialectic_blocks` CAS version reset & no-op revision churn, duplicate `Pending` approval spam, and duplicate `CreateSkill` spawning — plus live self-dogfooding caught literal test attack strings in source code so `AgentShield` passes **`PASS (clean)` across all 894 nodes** of `agent_wiki_rs`.
+- **59 unit & integration tests** passing with zero `clippy::pedantic` or `rustdoc` warnings.
+
+---
+
 ## [0.0.9] - 2026-12-20
 
 Adversarial scale-hardening, algorithmic optimization, and **Track 23** release produced through three measured `test -> benchmark -> diagnose -> improve -> re-benchmark` iterations on top of `v0.0.8` — still 100% pure-`std` safe Rust (`unsafe_code = "forbid"`, **0 external crates**).
@@ -343,6 +382,7 @@ Initial public release of **`agent_wiki_rs`** — a zero-dependency, pure-Rust b
 - Clean under `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (pedantic), and `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`.
 - 19 unit and end-to-end integration tests verifying simplex conservation, 5-generation bi-temporal history, hard budget bounds, persistence fidelity, Pareto gate safety, and benchmark superiority.
 
+[0.1.0]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.1.0
 [0.0.9]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.9
 [0.0.8]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.8
 [0.0.7]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.7

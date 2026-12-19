@@ -9,9 +9,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use agent_wiki_rs::AgentWiki;
 use agent_wiki_rs::evolve::{
     AbEvalConfig, DreamConfig, DriftConfig, FileBackRequest, InstinctConfig, LintConfig,
-    LiveAbConfig, SchedulerConfig, SkillEvalCase, SkillOptConfig, active_instincts_for_project,
-    parse_eval_suite_json, parse_live_ab_manifest_json, parse_paired_observations_json,
-    parse_swebench_tasks_json,
+    LiveAbConfig, SchedulerConfig, SkillEvalCase, SkillOptConfig, SleepCycleConfig,
+    active_instincts_for_project, parse_eval_suite_json, parse_live_ab_manifest_json,
+    parse_paired_observations_json, parse_swebench_tasks_json,
 };
 use agent_wiki_rs::graph::git_changed_files;
 use agent_wiki_rs::io::{
@@ -1422,6 +1422,136 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             };
             println!("{}", plan.to_markdown());
         }
+        "ledger" => {
+            let sub = args.get(1).map_or("list", String::as_str);
+            let mut wiki = load_or_new(&db_path)?;
+            let now = now_ts();
+            match sub {
+                "verify" => {
+                    let valid = wiki.store.evolution_ledger().verify_chain();
+                    println!(
+                        "Evolution Ledger: {} records | chain_valid={} | pending={} | head={}",
+                        wiki.store.evolution_ledger().len(),
+                        valid,
+                        wiki.store.evolution_ledger().pending_approvals().len(),
+                        wiki.store.evolution_ledger().head_hash()
+                    );
+                    if !valid {
+                        process::exit(1);
+                    }
+                }
+                "approve" => {
+                    let id = args.get(2).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+                    let out = wiki.approve_mutation(id, now)?;
+                    let _ = wiki.compact_wal(&db_path)?;
+                    println!(
+                        "Approved mutation #{} on {}",
+                        out.mutation_id,
+                        out.target.as_canonical()
+                    );
+                }
+                "reject" => {
+                    let id = args.get(2).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+                    let out = wiki.reject_mutation(id, now)?;
+                    let _ = wiki.compact_wal(&db_path)?;
+                    println!("Rejected mutation #{}", out.mutation_id);
+                }
+                "rollback" => {
+                    let id = args.get(2).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+                    let out = wiki.rollback_mutation(id, now)?;
+                    let _ = wiki.compact_wal(&db_path)?;
+                    println!(
+                        "Rolled back mutation #{} on {} (audit={:?})",
+                        out.mutation_id,
+                        out.target.as_canonical(),
+                        out.audit_record_id
+                    );
+                }
+                _ => {
+                    let limit = flag_value(&args, "--limit")
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(20);
+                    println!("{}", wiki.store.evolution_ledger().to_markdown(limit));
+                }
+            }
+        }
+        "user-model" => {
+            let sub = args.get(1).map_or("show", String::as_str);
+            let mut wiki = load_or_new(&db_path)?;
+            let now = now_ts();
+            match sub {
+                "observe" => {
+                    if args.len() < 4 {
+                        eprintln!(
+                            "Usage: agent-wiki user-model observe <slot> <statement> [--env]"
+                        );
+                        process::exit(2);
+                    }
+                    let is_env = args.iter().any(|a| a == "--env");
+                    let outcome = if is_env {
+                        wiki.store.dialectic_model_mut().observe_env_convention(
+                            &args[2],
+                            &args[3],
+                            SourceTrust::HumanSpec,
+                            true,
+                            now,
+                        )
+                    } else {
+                        wiki.observe_user_preference(
+                            &args[2],
+                            &args[3],
+                            SourceTrust::HumanSpec,
+                            true,
+                            now,
+                        )
+                    };
+                    let sync = wiki.sync_dialectic_blocks(now)?;
+                    let _ = wiki.compact_wal(&db_path)?;
+                    println!(
+                        "Dialectic model updated ({outcome:?}): user_model={} chars, env_model={} chars (total={} slots)",
+                        sync.user_model_chars, sync.env_model_chars, sync.total_entries
+                    );
+                }
+                _ => {
+                    println!(
+                        "=== user_model ===\n{}\n\n=== env_model ===\n{}",
+                        wiki.store.dialectic_model().render_bounded(true, 1_375),
+                        wiki.store.dialectic_model().render_bounded(false, 2_200)
+                    );
+                }
+            }
+        }
+        "sleep-cycle" => {
+            let project = flag_value(&args, "--project")
+                .unwrap_or("global")
+                .to_string();
+            let agent = flag_value(&args, "--agent").map(ToString::to_string);
+            let require_approval = args.iter().any(|a| a == "--require-approval");
+            let mut wiki = load_or_new(&db_path)?;
+            let rep = wiki.run_sleep_cycle(
+                now_ts(),
+                &SleepCycleConfig {
+                    project_id: project,
+                    agent_id: agent,
+                    write_approval_required: require_approval,
+                    ..SleepCycleConfig::default()
+                },
+            )?;
+            let _ = wiki.compact_wal(&db_path)?;
+            println!(
+                "Sleep-Time Compute complete: shield_quarantined={}, ttl_swept={}, stale_archived={}, snippets={}, gepa_promoted={}, skills_evolved={}, dream_dups={}, hot_prefetched={}, ledger_valid={} (total={})",
+                rep.shield.quarantined_nodes.len(),
+                rep.ttl_expired_swept,
+                rep.skill_lifecycle.archived_skills.len(),
+                rep.cheatsheet_snippets_curated,
+                rep.gepa_reports.iter().filter(|r| r.promoted).count(),
+                rep.skills_evolved_from_instincts,
+                rep.dream.duplicates_merged,
+                rep.hot_candidates_prewarmed,
+                rep.ledger_chain_valid,
+                rep.ledger_total_mutations
+            );
+        }
         "mcp" => {
             let mut wiki = load_or_new(&db_path)?;
             run_mcp_stdio(
@@ -1480,7 +1610,10 @@ fn print_usage() {
            ontology <load|show|expand> [...]                         Load/inspect Cognee-style domain ontology (is_a closure + Lint Check #11)\n  \
            ask <query> [--budget N] [--agent <id>]                   Intent-driven Auto-Router (Direct/Temporal/Procedural/DeepResearch/Impact/VFS)\n  \
            cube <export|inspect|mount|sweep-ttl> [...]               Governed portable .memcube.json containers with RBAC ACL, TTL & checksum (MemOS)\n  \
-           prefetch <node_ids...> [--pin] [--agent <id>]             MemScheduler Markov predictive next-turn working-memory prefetch\n  \
+           prefetch <node_ids...> [--pin] [--agent <id>]             MemScheduler 2nd-order Markov predictive next-turn working-memory prefetch\n  \
+           ledger <list|verify|approve|reject|rollback> [id]         Inspect cryptographic Evolution Ledger, approve/reject queue, or selectively rollback\n  \
+           user-model <show|observe <slot> <stmt>> [--env]           Inspect or update Subjective-Logic Dialectic User & Environment Model blocks\n  \
+           sleep-cycle [--project <p>] [--require-approval]          Run unified 6-phase Sleep-Time Compute self-improvement & consolidation cycle\n  \
            search <query> [top_k]                                    Run 5-stage cognitive-spectral search with confidence\n  \
            pack <query> [token_budget] [--cache-aligned]             Pack L0/L1/L2 context (optional Headroom KV-CacheAligner)\n  \
            compress <file> [--max-tokens N] [--query <focus>]        SmartCrusher JSON/log/code compressor + reversible CCR cache\n  \
@@ -1510,7 +1643,7 @@ fn print_usage() {
            compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (drift, how-to guides, llms.txt, static HTML)\n  \
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (30 tools + WAL + side-channel)\n\n\
-         Run `cargo run --release --bin agent-wiki-bench` for the 22-track benchmark suite."
+           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (34 tools + WAL + side-channel + self-improvement)\n\n\
+         Run `cargo run --release --bin agent-wiki-bench` for the 24-track benchmark suite."
     );
 }

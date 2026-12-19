@@ -6,7 +6,10 @@ use std::fs;
 use std::path::Path;
 
 use crate::error::{Result, WikiError};
-use crate::evolve::{Instinct, InstinctScope, RejectedEdit};
+use crate::evolve::{
+    ApprovalStatus, Instinct, InstinctScope, MutationRecord, MutationTarget, PreferenceEntry,
+    RejectedEdit,
+};
 use crate::graph::{EpisodeOutcome, EpisodeRecord, HypergraphStore};
 use crate::ingest::SyncManifest;
 use crate::io::json::JsonValue;
@@ -419,8 +422,81 @@ pub fn save_full_snapshot(
         })
         .collect();
 
+    let ledger_arr: Vec<JsonValue> = store
+        .evolution_ledger()
+        .records()
+        .iter()
+        .map(|rec| {
+            let mut fields = vec![
+                ("id", JsonValue::Number(rec.id as f64)),
+                ("timestamp", JsonValue::Number(rec.timestamp.raw() as f64)),
+                ("parent_hash", JsonValue::String(rec.parent_hash.clone())),
+                ("content_hash", JsonValue::String(rec.content_hash.clone())),
+                ("target", JsonValue::String(rec.target.as_canonical())),
+                ("kind", JsonValue::String(rec.kind.clone())),
+                ("rationale", JsonValue::String(rec.rationale.clone())),
+                (
+                    "before_snapshot",
+                    JsonValue::String(rec.before_snapshot.clone()),
+                ),
+                (
+                    "after_snapshot",
+                    JsonValue::String(rec.after_snapshot.clone()),
+                ),
+                (
+                    "triggering_episodes",
+                    JsonValue::Array(
+                        rec.triggering_episodes
+                            .iter()
+                            .map(|&e| JsonValue::Number(e as f64))
+                            .collect(),
+                    ),
+                ),
+                ("eval_lift", JsonValue::Number(rec.eval_lift)),
+                ("status", JsonValue::String(rec.status.as_str().to_string())),
+            ];
+            if let Some(p) = rec.mcnemar_p {
+                fields.push(("mcnemar_p", JsonValue::Number(p)));
+            }
+            JsonValue::object(fields)
+        })
+        .collect();
+
+    let dialectic_arr: Vec<JsonValue> = store
+        .dialectic_model()
+        .entries()
+        .map(|e| {
+            JsonValue::object(vec![
+                ("slot", JsonValue::String(e.slot.clone())),
+                ("statement", JsonValue::String(e.statement.clone())),
+                ("belief", JsonValue::Number(e.opinion.belief)),
+                ("disbelief", JsonValue::Number(e.opinion.disbelief)),
+                ("uncertainty", JsonValue::Number(e.opinion.uncertainty)),
+                ("base_rate", JsonValue::Number(e.opinion.base_rate)),
+                (
+                    "evidence_count",
+                    JsonValue::Number(f64::from(e.evidence_count)),
+                ),
+                (
+                    "contradiction_count",
+                    JsonValue::Number(f64::from(e.contradiction_count)),
+                ),
+                ("is_user_preference", JsonValue::Bool(e.is_user_preference)),
+                ("updated_at", JsonValue::Number(e.updated_at.raw() as f64)),
+            ])
+        })
+        .collect();
+
+    let tool_desc_obj = JsonValue::Object(
+        store
+            .tool_descriptions()
+            .iter()
+            .map(|(k, v)| (k.clone(), JsonValue::String(v.clone())))
+            .collect(),
+    );
+
     let mut root_fields = vec![
-        ("schema_version", JsonValue::Number(6.0)),
+        ("schema_version", JsonValue::Number(7.0)),
         ("nodes", JsonValue::Array(nodes)),
         ("edges", JsonValue::Array(edges)),
         ("episodes", JsonValue::Array(episodes)),
@@ -429,6 +505,9 @@ pub fn save_full_snapshot(
         ("instincts", JsonValue::Array(instincts_arr)),
         ("rejected_edits", JsonValue::Array(rejected_arr)),
         ("core_blocks", JsonValue::Array(blocks_arr)),
+        ("evolution_ledger", JsonValue::Array(ledger_arr)),
+        ("dialectic_model", JsonValue::Array(dialectic_arr)),
+        ("tool_descriptions", tool_desc_obj),
         ("sync_manifest", manifest_obj),
     ];
     if !store.ontology().is_empty() {
@@ -954,6 +1033,134 @@ pub fn load_full_snapshot(path: impl AsRef<Path>) -> Result<(HypergraphStore, Sy
         && let Ok(ont) = OntologySchema::from_json(ont_val)
     {
         store.set_ontology(ont);
+    }
+
+    if let Some(arr) = root.field("evolution_ledger").and_then(JsonValue::as_array) {
+        for item in arr {
+            let id = item.field("id").and_then(JsonValue::as_u64).unwrap_or(0);
+            if id == 0 {
+                continue;
+            }
+            let triggering_episodes = item
+                .field("triggering_episodes")
+                .and_then(JsonValue::as_array)
+                .map(|a| a.iter().filter_map(JsonValue::as_u64).collect())
+                .unwrap_or_default();
+            store.evolution_ledger_mut().push_restored(MutationRecord {
+                id,
+                timestamp: Timestamp(
+                    item.field("timestamp")
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(0),
+                ),
+                parent_hash: item
+                    .field("parent_hash")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("genesis")
+                    .to_string(),
+                content_hash: item
+                    .field("content_hash")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                target: MutationTarget::parse_canonical(
+                    item.field("target")
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("retrieval_weights"),
+                ),
+                kind: item
+                    .field("kind")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("mutation")
+                    .to_string(),
+                rationale: item
+                    .field("rationale")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                before_snapshot: item
+                    .field("before_snapshot")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                after_snapshot: item
+                    .field("after_snapshot")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                triggering_episodes,
+                eval_lift: item
+                    .field("eval_lift")
+                    .and_then(JsonValue::as_f64)
+                    .unwrap_or(0.0),
+                mcnemar_p: item.field("mcnemar_p").and_then(JsonValue::as_f64),
+                status: ApprovalStatus::parse(
+                    item.field("status")
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("auto_committed"),
+                ),
+            });
+        }
+    }
+
+    if let Some(arr) = root.field("dialectic_model").and_then(JsonValue::as_array) {
+        for item in arr {
+            let Some(slot) = item.field("slot").and_then(JsonValue::as_str) else {
+                continue;
+            };
+            let b = item
+                .field("belief")
+                .and_then(JsonValue::as_f64)
+                .unwrap_or(0.7);
+            let d = item
+                .field("disbelief")
+                .and_then(JsonValue::as_f64)
+                .unwrap_or(0.05);
+            let u = item
+                .field("uncertainty")
+                .and_then(JsonValue::as_f64)
+                .unwrap_or(0.25);
+            let base = item
+                .field("base_rate")
+                .and_then(JsonValue::as_f64)
+                .unwrap_or(0.5);
+            store
+                .dialectic_model_mut()
+                .insert_restored(PreferenceEntry {
+                    slot: slot.to_string(),
+                    statement: item
+                        .field("statement")
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    opinion: Opinion::new(b, d, u, base),
+                    evidence_count: item
+                        .field("evidence_count")
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(1) as u32,
+                    contradiction_count: item
+                        .field("contradiction_count")
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(0) as u32,
+                    is_user_preference: item
+                        .field("is_user_preference")
+                        .and_then(JsonValue::as_bool)
+                        .unwrap_or(true),
+                    updated_at: Timestamp(
+                        item.field("updated_at")
+                            .and_then(JsonValue::as_u64)
+                            .unwrap_or(0),
+                    ),
+                });
+        }
+    }
+
+    if let Some(JsonValue::Object(td)) = root.field("tool_descriptions") {
+        for (tool, desc) in td {
+            if let Some(s) = desc.as_str() {
+                store.set_tool_description(tool.clone(), s.to_string());
+            }
+        }
     }
 
     if let Some(JsonValue::Object(map)) = root.field("sync_manifest") {

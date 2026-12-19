@@ -9,12 +9,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::Result;
 use crate::evolve::{
-    DreamConfig, DriftConfig, EpisodeFeedback, FileBackRequest, InstinctConfig, LintConfig,
-    SchedulerConfig, SkillEvalCase, SkillOptConfig, active_instincts_for_project,
-    attach_drift_edges, detect_doc_code_drift, enforce_shield_quarantine,
-    evolve_instincts_to_skills, file_back_synthesis, observe_instinct, optimize_skill_text,
-    predict_next_turn, prefetch_and_pin_hot_block, record_episode_feedback, run_dream_cycle,
-    run_structural_lint, scan_store_security,
+    DreamConfig, DriftConfig, EpisodeFeedback, EvolutionEvalCase, EvolutionTarget, FileBackRequest,
+    GepaConfig, InstinctConfig, LintConfig, NudgeConfig, PlaybookDelta, SchedulerConfig,
+    SkillEvalCase, SkillOptConfig, SleepCycleConfig, ToolCallTrace, TurnObservation,
+    active_instincts_for_project, approve_pending_mutation, attach_drift_edges,
+    curate_node_playbook, detect_doc_code_drift, enforce_shield_quarantine,
+    evolve_instincts_to_skills, evolve_target_gepa, file_back_synthesis, observe_instinct,
+    optimize_skill_text, predict_next_turn, prefetch_and_pin_hot_block, record_episode_feedback,
+    reject_pending_mutation, review_turn_and_nudge, rollback_mutation, run_dream_cycle,
+    run_sleep_cycle, run_structural_lint, scan_store_security,
 };
 use crate::graph::{
     DEFAULT_COMPLEXITY_THRESHOLD, EpisodeOutcome, HypergraphStore, analyze_impact,
@@ -132,12 +135,12 @@ pub fn run_mcp_stdio(
                         "serverInfo",
                         JsonValue::object(vec![
                             ("name", JsonValue::String("agent-wiki-rs".to_string())),
-                            ("version", JsonValue::String("0.0.9".to_string())),
+                            ("version", JsonValue::String("0.1.0".to_string())),
                         ]),
                     ),
                 ]),
             ),
-            "tools/list" => rpc_result(id, tool_manifest()),
+            "tools/list" => rpc_result(id, tool_manifest(store)),
             "tools/call" => {
                 let params = req.field("params");
                 let tool = params
@@ -1352,6 +1355,361 @@ fn handle_tool_call(
                 predict_next_turn(store, &recent, agent, now, cfg).to_markdown()
             }
         }
+        "wiki_turn_review" => {
+            let user_msg = args
+                .and_then(|a| a.field("user_message"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string();
+            let summary = args
+                .and_then(|a| a.field("agent_summary"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string();
+            let project = args
+                .and_then(|a| a.field("project_id"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("global")
+                .to_string();
+            let outcome = match args
+                .and_then(|a| a.field("outcome"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("success")
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "failure" => EpisodeOutcome::Failure,
+                "partial" => EpisodeOutcome::Partial,
+                _ => EpisodeOutcome::Success,
+            };
+            let require_approval = args
+                .and_then(|a| a.field("write_approval"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let used_skills = id_list(args.and_then(|a| a.field("used_skills")));
+            let mut tool_calls = Vec::new();
+            if let Some(arr) = args
+                .and_then(|a| a.field("tool_calls"))
+                .and_then(JsonValue::as_array)
+            {
+                for tc in arr {
+                    tool_calls.push(ToolCallTrace {
+                        tool_name: tc
+                            .field("tool")
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("tool")
+                            .to_string(),
+                        args_summary: tc
+                            .field("args")
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        succeeded: tc
+                            .field("succeeded")
+                            .and_then(JsonValue::as_bool)
+                            .unwrap_or(true),
+                        error_message: tc
+                            .field("error")
+                            .and_then(JsonValue::as_str)
+                            .map(ToString::to_string),
+                        tokens: tc.field("tokens").and_then(JsonValue::as_u64).unwrap_or(0)
+                            as usize,
+                    });
+                }
+            }
+            let obs = TurnObservation {
+                session_id: "mcp".to_string(),
+                project_id: project,
+                user_message: user_msg,
+                agent_summary: summary,
+                tool_calls,
+                used_skills,
+                outcome,
+                timestamp: now,
+            };
+            match review_turn_and_nudge(
+                store,
+                &obs,
+                NudgeConfig {
+                    write_approval_required: require_approval,
+                    ..NudgeConfig::default()
+                },
+            ) {
+                Ok(rep) => {
+                    if let Some(p) = snapshot_path {
+                        let _ = compact_wal_to_snapshot(store, manifest, p);
+                    }
+                    format!(
+                        "Turn review complete: nudges={}, auto_applied={}, pending={}, security_blocked={}",
+                        rep.nudges.len(),
+                        rep.auto_applied,
+                        rep.queued_pending,
+                        rep.security_blocked
+                    )
+                }
+                Err(err) => format!("wiki_turn_review error: {err}"),
+            }
+        }
+        "wiki_curate" => {
+            let Some(nid) = args
+                .and_then(|a| a.field("node_id"))
+                .and_then(parse_node_id)
+            else {
+                return JsonValue::object(vec![(
+                    "content",
+                    JsonValue::Array(vec![JsonValue::object(vec![
+                        ("type", JsonValue::String("text".to_string())),
+                        (
+                            "text",
+                            JsonValue::String("wiki_curate error: missing node_id".to_string()),
+                        ),
+                    ])]),
+                )]);
+            };
+            let op = args
+                .and_then(|a| a.field("op"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("add_bullet");
+            let section = args
+                .and_then(|a| a.field("section"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("Guidelines")
+                .to_string();
+            let text = args
+                .and_then(|a| a.field("text"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string();
+            let snippet = args
+                .and_then(|a| a.field("snippet"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string();
+            let protected = args
+                .and_then(|a| a.field("protected"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let require_approval = args
+                .and_then(|a| a.field("write_approval"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let delta = match op {
+                "add_snippet" => PlaybookDelta::AddVerifiedSnippet {
+                    title: text,
+                    snippet,
+                },
+                "merge" => PlaybookDelta::MergeDuplicates,
+                "prune_harmful" => PlaybookDelta::PruneHarmful {
+                    min_harmful: 2,
+                    max_utility_pct: 35,
+                },
+                _ => PlaybookDelta::AddBullet {
+                    section,
+                    text,
+                    protected,
+                },
+            };
+            match curate_node_playbook(
+                store,
+                nid,
+                &[delta],
+                "MCP ACE delta curation",
+                Vec::new(),
+                require_approval,
+                now,
+            ) {
+                Ok((rep, mid)) => {
+                    if let Some(p) = snapshot_path {
+                        let _ = compact_wal_to_snapshot(store, manifest, p);
+                    }
+                    format!(
+                        "ACE curated {nid}: added={}, snippets={}, reinforced={}, pruned={}, shields={}, blocked={}, mutation_id={:?}",
+                        rep.bullets_added,
+                        rep.snippets_added,
+                        rep.bullets_reinforced,
+                        rep.bullets_pruned,
+                        rep.collapse_shields_triggered,
+                        rep.security_blocked,
+                        mid
+                    )
+                }
+                Err(err) => format!("wiki_curate error: {err}"),
+            }
+        }
+        "wiki_evolve" => {
+            let target_str = args
+                .and_then(|a| a.field("target"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let target = if let Some(t) = target_str.strip_prefix("tool:") {
+                EvolutionTarget::ToolDescription(t.to_string())
+            } else if let Some(b) = target_str.strip_prefix("block:") {
+                EvolutionTarget::CoreBlock(b.to_string())
+            } else if let Some(nid) = target_str
+                .trim_start_matches("skill:")
+                .trim_start_matches(['n', 'N'])
+                .parse::<u64>()
+                .ok()
+                .map(crate::model::NodeId)
+            {
+                EvolutionTarget::SkillNode(nid)
+            } else {
+                return JsonValue::object(vec![(
+                    "content",
+                    JsonValue::Array(vec![JsonValue::object(vec![
+                        ("type", JsonValue::String("text".to_string())),
+                        (
+                            "text",
+                            JsonValue::String(
+                                "wiki_evolve error: target must be skill:<id>, tool:<name>, or block:<label>"
+                                    .to_string(),
+                            ),
+                        ),
+                    ])]),
+                )]);
+            };
+            let mut cases = Vec::new();
+            if let Some(arr) = args
+                .and_then(|a| a.field("cases"))
+                .and_then(JsonValue::as_array)
+            {
+                for (idx, c) in arr.iter().enumerate() {
+                    cases.push(EvolutionEvalCase::new(
+                        c.field("id")
+                            .and_then(JsonValue::as_str)
+                            .map_or_else(|| format!("c{idx}"), ToString::to_string),
+                        c.field("prompt")
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("task"),
+                        str_list(c.field("required")),
+                        str_list(c.field("forbidden")),
+                    ));
+                }
+            }
+            let floors = str_list(args.and_then(|a| a.field("immutable_floors")));
+            let require_approval = args
+                .and_then(|a| a.field("write_approval"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            match evolve_target_gepa(
+                store,
+                target,
+                &cases,
+                &GepaConfig {
+                    immutable_floors: floors,
+                    write_approval_required: require_approval,
+                    ..GepaConfig::default()
+                },
+                now,
+            ) {
+                Ok(rep) => {
+                    if rep.promoted
+                        && let Some(p) = snapshot_path
+                    {
+                        let _ = compact_wal_to_snapshot(store, manifest, p);
+                    }
+                    format!(
+                        "GEPA evolution: {:.3} -> {:.3} | variants={} frontier={} crossovers={} goodhart_blocks={} promoted={} mutation_id={:?}",
+                        rep.baseline_mean_score,
+                        rep.final_mean_score,
+                        rep.variants_explored,
+                        rep.pareto_frontier_size,
+                        rep.crossovers_attempted,
+                        rep.goodhart_blocks,
+                        rep.promoted,
+                        rep.ledger_mutation_id
+                    )
+                }
+                Err(err) => format!("wiki_evolve error: {err}"),
+            }
+        }
+        "wiki_self_improve" => {
+            let action = args
+                .and_then(|a| a.field("action"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("sleep_cycle");
+            let mid = args
+                .and_then(|a| a.field("mutation_id"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0);
+            match action {
+                "ledger" => store.evolution_ledger().to_markdown(20),
+                "approve" => match approve_pending_mutation(store, mid, now) {
+                    Ok(o) => {
+                        if let Some(p) = snapshot_path {
+                            let _ = compact_wal_to_snapshot(store, manifest, p);
+                        }
+                        format!(
+                            "Approved mutation #{} on {}",
+                            o.mutation_id,
+                            o.target.as_canonical()
+                        )
+                    }
+                    Err(e) => format!("approve error: {e}"),
+                },
+                "reject" => match reject_pending_mutation(store, mid, now) {
+                    Ok(o) => {
+                        if let Some(p) = snapshot_path {
+                            let _ = compact_wal_to_snapshot(store, manifest, p);
+                        }
+                        format!("Rejected mutation #{}", o.mutation_id)
+                    }
+                    Err(e) => format!("reject error: {e}"),
+                },
+                "rollback" => match rollback_mutation(store, mid, now) {
+                    Ok(o) => {
+                        if let Some(p) = snapshot_path {
+                            let _ = compact_wal_to_snapshot(store, manifest, p);
+                        }
+                        format!(
+                            "Rolled back mutation #{} on {} (audit={:?})",
+                            o.mutation_id,
+                            o.target.as_canonical(),
+                            o.audit_record_id
+                        )
+                    }
+                    Err(e) => format!("rollback error: {e}"),
+                },
+                _ => {
+                    let project = args
+                        .and_then(|a| a.field("project_id"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("global")
+                        .to_string();
+                    let require_approval = args
+                        .and_then(|a| a.field("write_approval"))
+                        .and_then(JsonValue::as_bool)
+                        .unwrap_or(false);
+                    match run_sleep_cycle(
+                        store,
+                        now,
+                        &SleepCycleConfig {
+                            project_id: project,
+                            write_approval_required: require_approval,
+                            ..SleepCycleConfig::default()
+                        },
+                    ) {
+                        Ok(rep) => {
+                            if let Some(p) = snapshot_path {
+                                let _ = compact_wal_to_snapshot(store, manifest, p);
+                            }
+                            format!(
+                                "Sleep-Time Compute cycle complete: snippets={}, skills_evolved={}, dream_dups={}, hot_prefetched={}, ttl_swept={}, stale_archived={}, ledger_valid={} (total={})",
+                                rep.cheatsheet_snippets_curated,
+                                rep.skills_evolved_from_instincts,
+                                rep.dream.duplicates_merged,
+                                rep.hot_candidates_prewarmed,
+                                rep.ttl_expired_swept,
+                                rep.skill_lifecycle.archived_skills.len(),
+                                rep.ledger_chain_valid,
+                                rep.ledger_total_mutations
+                            )
+                        }
+                        Err(e) => format!("wiki_self_improve error: {e}"),
+                    }
+                }
+            }
+        }
         _ => format!("unknown tool: {tool}"),
     };
 
@@ -1364,129 +1722,152 @@ fn handle_tool_call(
     )])
 }
 
-fn tool_manifest() -> JsonValue {
-    let tools = vec![
-        tool_def(
+fn tool_manifest(store: &HypergraphStore) -> JsonValue {
+    let base_tools = [
+        (
             "wiki_pack",
             "Pack optimal L0/L1/L2 knowledge, skills, and workflows under a token budget using submodular CELF knapsack.",
         ),
-        tool_def(
+        (
             "wiki_search",
             "Hybrid BM25+ / Hypergraph PPR / ACT-R / Bandit retrieval with explainable score decomposition.",
         ),
-        tool_def(
+        (
             "wiki_retain",
             "Retain a fact, wiki page, entity, skill, or workflow with bi-temporal AGM belief revision and Subjective Logic.",
         ),
-        tool_def(
+        (
             "wiki_feedback",
             "Record episode outcomes to update discounted skill bandits, ACT-R traces, Hebbian edges, and pitfalls.",
         ),
-        tool_def(
+        (
             "wiki_reflect",
             "Run offline Dream consolidation: deduplicate via Subjective Logic, prune broken skills, detect communities, and induce MDL workflows.",
         ),
-        tool_def(
+        (
             "wiki_inspect",
             "Inspect hypergraph counts, structure, and health.",
         ),
-        tool_def(
+        (
             "wiki_sync",
             "Incrementally ingest Markdown (AGENTS.md, CLAUDE.md, SKILL.md, wiki/) and source code (.rs, .ts, .py, .go) with file:line symbols.",
         ),
-        tool_def(
+        (
             "wiki_ingest_transcript",
             "Extract bi-temporal claims, entities, remedies, and pitfalls from raw multi-session transcript text.",
         ),
-        tool_def(
+        (
             "wiki_lint",
-            "Run the 7-check structural & architecture linter (orphans, broken links, gaps, cascading AGM staleness, conflicts, Tarjan SCC cycles, complexity hotspots).",
+            "Run the 11-check structural, security, drift, DOX & ontology linter.",
         ),
-        tool_def(
+        (
             "wiki_file_back",
             "File a synthesized answer or research dossier back into the wiki grounded in Evidence hyperedges.",
         ),
-        tool_def(
+        (
             "wiki_research",
             "Run 3-pass iterative hypergraph DeepResearch with file:line citations, Mermaid diagram, and optional compounding file_back.",
         ),
-        tool_def(
+        (
             "wiki_compile_wiki",
-            "Auto-compile a C4 + Bottom-Up Hierarchical wiki tree (1_OVERVIEW..6_DATABASE, 4_MODULES/, INDEX.md, GRAPH.md, log.md, LINT_REPORT.md).",
+            "Auto-compile a C4 + Bottom-Up Hierarchical wiki tree (1_OVERVIEW..9_HOW_TO_GUIDES, 4_MODULES/, INDEX.md, GRAPH.md, log.md, LINT_REPORT.md).",
         ),
-        tool_def(
+        (
             "wiki_topology",
             "Compute Tarjan SCC cycles, topological entry points, foundational leaves, and subsystem layers across indexed code modules.",
         ),
-        tool_def(
+        (
             "wiki_impact",
             "Compute reverse-dependency blast radius (downstream code modules, callers, wiki syntheses, and SKILL.md procedures) for modified files or symbols.",
         ),
-        tool_def(
+        (
             "wiki_shield",
             "Run AgentShield security scanner (prompt injection, leaked secrets, hidden Unicode, unsafe shell commands) with optional auto-quarantine.",
         ),
-        tool_def(
+        (
             "wiki_instinct",
             "Observe, list, or evolve project-scoped atomic instincts (auto-promoting to global when confirmed across >=2 projects).",
         ),
-        tool_def(
+        (
             "wiki_drift",
             "Run Three-Stream Doc-vs-Code drift detector (missing_in_docs, missing_in_code, signature_mismatch) with optional DocDriftsFrom hyperedges.",
         ),
-        tool_def(
+        (
             "wiki_skill_opt",
             "Run SkillOpt bounded text-space skill optimization with learning-rate clipping, Rejected-Edit Tabu Buffer, and Exact McNemar + Bootstrap gating.",
         ),
-        tool_def(
+        (
             "wiki_package_skills",
             "Compile drop-in multi-harness Agent Skill packages (Claude/Codex/Cursor/OpenCode/llms.txt) with auto-split Master Router Skill.",
         ),
-        tool_def(
+        (
             "wiki_compress",
             "Compress verbose raw JSON, logs, code, or prose via Headroom SmartCrusher preserving 100% of errors/anomalies and returning a reversible CCR cache key.",
         ),
-        tool_def(
+        (
             "wiki_retrieve_cached",
             "Reversibly recover the full original payload or filtered/line-sliced view from a CCR cache key (ccr_<hex>).",
         ),
-        tool_def(
+        (
             "wiki_dox_resolve",
             "Resolve the hierarchical root-to-target DOX AGENTS.md work contract for a file path and flag any child constraint-weakening violations.",
         ),
-        tool_def(
+        (
             "wiki_okf_export",
             "Export the hypergraph as a Git-native Google Cloud Open Knowledge Format (OKF v0.3) bundle with index.md hierarchy and resource URIs.",
         ),
-        tool_def(
+        (
             "wiki_wal_compact",
-            "Inspect companion append-only WAL status or atomically compact pending WAL records into a clean v5 JSON snapshot.",
+            "Inspect companion append-only WAL status or atomically compact pending WAL records into a clean v7 JSON snapshot.",
         ),
-        tool_def(
+        (
             "wiki_watch_tick",
             "Run a deterministic real-time workspace watch tick to detect added/edited/removed files, sync incrementally, and run AgentShield, Drift, and DOX checks.",
         ),
-        tool_def(
+        (
             "wiki_block_edit",
             "Create, read, list, append, replace, rethink, or pin/unpin bounded Core Memory & Shared Multi-Agent CAS Blocks (AgentShield-guarded, KV-prefix pinned).",
         ),
-        tool_def(
+        (
             "wiki_vfs",
             "Navigate the wiki:// virtual context filesystem (ls, tree, cat L0/L1/L2, grep) or run priority-queue Directory Recursive Retrieval (find) with an auditable RetrievalTrajectory.",
         ),
-        tool_def(
+        (
             "wiki_ask",
             "Intent-driven Auto-Router (FEELING_LUCKY): automatically classifies the query and executes DirectLookup, TemporalHistory, ProceduralSkill, DeepResearch, BlastRadiusImpact, or VfsRecursive.",
         ),
-        tool_def(
+        (
             "wiki_cube",
             "Export, inspect, or mount checksum-verified, ACL/TTL-governed portable .memcube.json containers (or sweep expired TTL nodes).",
         ),
-        tool_def(
+        (
             "wiki_prefetch",
             "Run MemScheduler recency-discounted 2nd-order Markov predictive next-turn working-memory prefetch with optional hot Core Memory Block pinning.",
         ),
+        (
+            "wiki_turn_review",
+            "Run online friction detector & proactive nudge engine on a completed turn (retry pitfalls, user corrections, tool schema refinements, novel multi-step skill proposals).",
+        ),
+        (
+            "wiki_curate",
+            "Apply ACE incremental delta-playbook mutations (AddBullet, AddVerifiedSnippet Dynamic Cheatsheet, MergeDuplicates, PruneHarmful) without context collapse.",
+        ),
+        (
+            "wiki_evolve",
+            "Run GEPA + Darwinian Pareto Archive evolution over a skill:<id>, tool:<name>, or block:<label> behind the Anti-Goodhart lock and McNemar non-regression gate.",
+        ),
+        (
+            "wiki_self_improve",
+            "Run the unified 6-phase Sleep-Time Compute cycle or inspect/approve/reject/rollback mutations in the cryptographic Evolution Ledger.",
+        ),
     ];
+    let tools: Vec<JsonValue> = base_tools
+        .into_iter()
+        .map(|(name, default_desc)| {
+            let desc = store.tool_description(name).unwrap_or(default_desc);
+            tool_def(name, desc)
+        })
+        .collect();
     JsonValue::object(vec![("tools", JsonValue::Array(tools))])
 }
 
