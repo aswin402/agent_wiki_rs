@@ -1,0 +1,7 @@
+/target
+**/*.rs.bk
+.agent_wiki/
+wiki_export/
+.DS_Store
+*.swp
+*.swo

@@ -1,0 +1,398 @@
+//! Indexed in-memory store for the bi-temporal attributed hypergraph.
+
+use std::collections::BTreeMap;
+
+use crate::error::{Result, WikiError};
+use crate::model::{
+    ActrTrace, BanditStats, BiTemporal, EdgeId, EdgeKind, EpisodeId, Hyperedge, Node, NodeDraft,
+    NodeId, NodeKind, NodeStatus, Opinion, Participant, ParticipantRole, TemporalQuery,
+    TierContent, Timestamp,
+};
+
+/// Outcome classification for an executed agent episode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EpisodeOutcome {
+    /// Task succeeded completely and passed checks.
+    Success,
+    /// Task partially succeeded or needed recovery.
+    Partial,
+    /// Task failed or hit an error.
+    Failure,
+}
+
+impl EpisodeOutcome {
+    /// Numeric reward mapped into `[0.0, 1.0]` for Bayesian bandit updates.
+    #[must_use]
+    pub const fn reward(self) -> f64 {
+        match self {
+            Self::Success => 1.0,
+            Self::Partial => 0.45,
+            Self::Failure => 0.0,
+        }
+    }
+
+    /// Canonical string label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Partial => "partial",
+            Self::Failure => "failure",
+        }
+    }
+}
+
+/// Recorded execution episode used for credit assignment, workflow mining, and replay gates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EpisodeRecord {
+    /// Unique episode identifier.
+    pub id: EpisodeId,
+    /// Episode timestamp.
+    pub timestamp: Timestamp,
+    /// Original agent task or query string.
+    pub query: String,
+    /// Context/domain tags extracted from the task.
+    pub context_tags: Vec<String>,
+    /// Nodes retrieved into working context.
+    pub retrieved_nodes: Vec<NodeId>,
+    /// Subset of nodes actually cited or used by the agent.
+    pub useful_nodes: Vec<NodeId>,
+    /// Ordered sequence of skills/actions executed during the episode.
+    pub action_sequence: Vec<String>,
+    /// Procedural `Skill` or `Workflow` nodes invoked.
+    pub invoked_procedures: Vec<NodeId>,
+    /// Observed task outcome.
+    pub outcome: EpisodeOutcome,
+    /// Normalized efficiency score in `(0, 1]` (higher = fewer tokens/steps wasted).
+    pub efficiency: f64,
+    /// Optional pitfall note or error signature observed on failure.
+    pub error_note: Option<String>,
+}
+
+/// Core bi-temporal attributed hypergraph database with deterministic `BTreeMap` indices.
+#[derive(Debug, Clone, Default)]
+pub struct HypergraphStore {
+    next_node_id: u64,
+    next_edge_id: u64,
+    next_episode_id: u64,
+    /// Deterministic map of all nodes by [`NodeId`].
+    nodes: BTreeMap<NodeId, Node>,
+    /// Deterministic map of all hyperedges by [`EdgeId`].
+    edges: BTreeMap<EdgeId, Hyperedge>,
+    /// Incidence list: `node_id -> sorted list of incident edge_ids`.
+    incidence: BTreeMap<NodeId, Vec<EdgeId>>,
+    /// Claim-slot index: `subject::predicate::scope -> list of fact node IDs`.
+    claim_slots: BTreeMap<String, Vec<NodeId>>,
+    /// Chronological episode log.
+    episodes: Vec<EpisodeRecord>,
+    /// Monotonic revision counter bumped on mutations (used for index invalidation).
+    revision: u64,
+}
+
+impl HypergraphStore {
+    /// Creates an empty hypergraph store.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the total number of nodes (all statuses).
+    #[must_use]
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Returns the total number of hyperedges.
+    #[must_use]
+    pub fn edge_count(&self) -> usize {
+        self.edges.len()
+    }
+
+    /// Returns the current monotonic mutation revision.
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Returns a node by ID.
+    #[must_use]
+    pub fn node(&self, id: NodeId) -> Option<&Node> {
+        self.nodes.get(&id)
+    }
+
+    /// Returns a mutable reference to a node by ID and bumps revision.
+    pub fn node_mut(&mut self, id: NodeId) -> Option<&mut Node> {
+        self.revision = self.revision.saturating_add(1);
+        self.nodes.get_mut(&id)
+    }
+
+    /// Returns a hyperedge by ID.
+    #[must_use]
+    pub fn edge(&self, id: EdgeId) -> Option<&Hyperedge> {
+        self.edges.get(&id)
+    }
+
+    /// Returns a mutable reference to a hyperedge by ID and bumps revision.
+    pub fn edge_mut(&mut self, id: EdgeId) -> Option<&mut Hyperedge> {
+        self.revision = self.revision.saturating_add(1);
+        self.edges.get_mut(&id)
+    }
+
+    /// Iterates over all nodes in deterministic `NodeId` order.
+    pub fn nodes(&self) -> impl Iterator<Item = &Node> {
+        self.nodes.values()
+    }
+
+    /// Iterates over all hyperedges in deterministic `EdgeId` order.
+    pub fn edges(&self) -> impl Iterator<Item = &Hyperedge> {
+        self.edges.values()
+    }
+
+    /// Returns all incident [`EdgeId`]s attached to `node`.
+    #[must_use]
+    pub fn incident_edges(&self, node: NodeId) -> &[EdgeId] {
+        self.incidence.get(&node).map_or(&[], Vec::as_slice)
+    }
+
+    /// Returns all recorded episodes.
+    #[must_use]
+    pub fn episodes(&self) -> &[EpisodeRecord] {
+        &self.episodes
+    }
+
+    /// Looks up all fact nodes indexed under the given canonical claim slot ID.
+    #[must_use]
+    pub fn facts_in_slot(&self, slot_id: &str) -> &[NodeId] {
+        self.claim_slots.get(slot_id).map_or(&[], Vec::as_slice)
+    }
+
+    /// Low-level insertion of a node without AGM belief revision (used internally and for raw/entity/skill nodes).
+    pub fn insert_raw_node(&mut self, draft: NodeDraft) -> NodeId {
+        self.next_node_id += 1;
+        let id = NodeId(self.next_node_id);
+        let tags: Vec<String> = draft
+            .tags
+            .into_iter()
+            .map(|t| t.trim().to_ascii_lowercase())
+            .filter(|t| !t.is_empty())
+            .collect();
+        let content = TierContent::new(draft.kind, &draft.title, &tags, draft.digest, draft.body);
+        let opinion = Opinion::from_source(draft.source_trust, draft.confidence);
+        let temporal = BiTemporal::new(draft.valid_from, draft.tx_time);
+
+        if let Some(ref claim) = draft.claim_key {
+            self.claim_slots
+                .entry(claim.slot_id())
+                .or_default()
+                .push(id);
+        }
+
+        let node = Node {
+            id,
+            kind: draft.kind,
+            status: draft.status,
+            title: draft.title,
+            tags,
+            triggers: draft.triggers,
+            content,
+            temporal,
+            opinion,
+            source_trust: draft.source_trust,
+            claim_key: draft.claim_key,
+            actr: ActrTrace::new(draft.tx_time),
+            bandit: BanditStats::default(),
+            embedding: draft.embedding,
+            workflow_steps: draft.workflow_steps,
+            community_id: None,
+            version: 1,
+        };
+        self.nodes.insert(id, node);
+        self.incidence.entry(id).or_default();
+        self.revision = self.revision.saturating_add(1);
+        id
+    }
+
+    /// Adds a typed n-ary hyperedge connecting `participants` (`len >= 2`).
+    pub fn add_hyperedge(
+        &mut self,
+        kind: EdgeKind,
+        label: impl Into<String>,
+        participants: Vec<Participant>,
+        base_weight: f64,
+        opinion: Opinion,
+        temporal: BiTemporal,
+    ) -> Result<EdgeId> {
+        if participants.len() < 2 {
+            return Err(WikiError::InvalidInput(
+                "hyperedge requires at least 2 participants".to_string(),
+            ));
+        }
+        for p in &participants {
+            if !self.nodes.contains_key(&p.node) {
+                return Err(WikiError::NodeNotFound(p.node));
+            }
+        }
+        self.next_edge_id += 1;
+        let id = EdgeId(self.next_edge_id);
+        for p in &participants {
+            let list = self.incidence.entry(p.node).or_default();
+            if !list.contains(&id) {
+                list.push(id);
+            }
+        }
+        let edge = Hyperedge {
+            id,
+            kind,
+            label: label.into(),
+            participants,
+            base_weight: base_weight.max(0.05),
+            hebbian_weight: 1.0,
+            temporal,
+            opinion,
+        };
+        self.edges.insert(id, edge);
+        self.revision = self.revision.saturating_add(1);
+        Ok(id)
+    }
+
+    /// Convenience helper for adding a directed binary hyperedge `(from -> to)`.
+    pub fn add_directed_edge(
+        &mut self,
+        kind: EdgeKind,
+        label: impl Into<String>,
+        from: Participant,
+        to: Participant,
+        base_weight: f64,
+        now: Timestamp,
+    ) -> Result<EdgeId> {
+        self.add_hyperedge(
+            kind,
+            label,
+            vec![from, to],
+            base_weight,
+            Opinion::default(),
+            BiTemporal::at(now),
+        )
+    }
+
+    /// Appends an [`EpisodeRecord`] and returns its assigned [`EpisodeId`].
+    pub fn push_episode(&mut self, mut record: EpisodeRecord) -> EpisodeId {
+        self.next_episode_id += 1;
+        let id = EpisodeId(self.next_episode_id);
+        record.id = id;
+        self.episodes.push(record);
+        self.revision = self.revision.saturating_add(1);
+        id
+    }
+
+    /// Returns all nodes active and valid under the given [`TemporalQuery`].
+    #[must_use]
+    pub fn valid_nodes(&self, query: TemporalQuery, include_candidates: bool) -> Vec<NodeId> {
+        self.nodes
+            .values()
+            .filter(|n| {
+                let status_ok = match query {
+                    TemporalQuery::Current(_) => {
+                        n.status == NodeStatus::Active
+                            || (include_candidates && n.status == NodeStatus::Candidate)
+                    }
+                    TemporalQuery::PointInTime { .. } => {
+                        !matches!(n.status, NodeStatus::Disputed | NodeStatus::Archived)
+                            && (n.status != NodeStatus::Candidate || include_candidates)
+                    }
+                    TemporalQuery::AllHistory => true,
+                };
+                status_ok && n.temporal.matches(query)
+            })
+            .map(|n| n.id)
+            .collect()
+    }
+
+    /// Finds the active `Newer` replacement chain for a superseded node via `Supersedes` hyperedges.
+    #[must_use]
+    pub fn supersession_targets(&self, older: NodeId) -> Vec<NodeId> {
+        let mut targets = Vec::new();
+        for &eid in self.incident_edges(older) {
+            if let Some(edge) = self.edges.get(&eid)
+                && edge.kind == EdgeKind::Supersedes
+            {
+                let is_older = edge
+                    .participants
+                    .iter()
+                    .any(|p| p.node == older && p.role == ParticipantRole::Older);
+                if is_older {
+                    for p in &edge.participants {
+                        if p.role == ParticipantRole::Newer && !targets.contains(&p.node) {
+                            targets.push(p.node);
+                        }
+                    }
+                }
+            }
+        }
+        targets
+    }
+
+    /// Returns prerequisite `NodeId`s connected via `SkillRequires` or `WorkflowStep` (`Precondition`).
+    #[must_use]
+    pub fn prerequisites_of(&self, procedure: NodeId) -> Vec<NodeId> {
+        let mut reqs = Vec::new();
+        for &eid in self.incident_edges(procedure) {
+            if let Some(edge) = self.edges.get(&eid)
+                && matches!(edge.kind, EdgeKind::SkillRequires | EdgeKind::WorkflowStep)
+            {
+                let is_proc = edge
+                    .participants
+                    .iter()
+                    .any(|p| p.node == procedure && p.role == ParticipantRole::Procedure);
+                if is_proc {
+                    for p in &edge.participants {
+                        if p.node != procedure
+                            && matches!(
+                                p.role,
+                                ParticipantRole::Precondition | ParticipantRole::Context
+                            )
+                            && !reqs.contains(&p.node)
+                        {
+                            reqs.push(p.node);
+                        }
+                    }
+                }
+            }
+        }
+        reqs
+    }
+
+    /// Returns pitfall nodes connected via `SkillFailsUnder` for the given procedure.
+    #[must_use]
+    pub fn pitfalls_of(&self, procedure: NodeId) -> Vec<NodeId> {
+        let mut pitfalls = Vec::new();
+        for &eid in self.incident_edges(procedure) {
+            if let Some(edge) = self.edges.get(&eid)
+                && edge.kind == EdgeKind::SkillFailsUnder
+            {
+                let is_proc = edge
+                    .participants
+                    .iter()
+                    .any(|p| p.node == procedure && p.role == ParticipantRole::Procedure);
+                if is_proc {
+                    for p in &edge.participants {
+                        if p.node != procedure && !pitfalls.contains(&p.node) {
+                            pitfalls.push(p.node);
+                        }
+                    }
+                }
+            }
+        }
+        pitfalls
+    }
+
+    /// Counts nodes broken down by [`NodeKind`].
+    #[must_use]
+    pub fn kind_counts(&self) -> BTreeMap<NodeKind, usize> {
+        let mut map = BTreeMap::new();
+        for node in self.nodes.values() {
+            *map.entry(node.kind).or_insert(0) += 1;
+        }
+        map
+    }
+}

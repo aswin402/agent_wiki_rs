@@ -1,0 +1,13 @@
+//! Five-stage cognitive-spectral hybrid retrieval and submodular context packing.
+
+pub mod cognitive;
+pub mod hypergraph_ppr;
+pub mod lexical;
+pub mod packer;
+pub mod semantic;
+pub mod tokenizer;
+
+pub use cognitive::{QueryRequest, RetrievalEngine, RetrievalResult, RetrievalWeights, ScoredNode};
+pub use lexical::{Embedder, LexicalIndex, NoopEmbedder};
+pub use packer::{ContextPacket, PackedEntry, PackerConfig, pack_context};
+pub use semantic::{LocalSemanticIndex, SEMANTIC_DIM};

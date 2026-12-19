@@ -1,0 +1,542 @@
+//! Unified 5-stage Cognitive-Spectral Retrieval Engine combining:
+//! 1. Multi-signal inverted BM25+ / subword trigram / dense RRF seeding
+//! 2. Bi-temporal Role-Weighted Heat Kernel Hypergraph Diffusion (cached CSR + sparse frontier)
+//! 3. ACT-R Base-Level Cognitive Activation & Query-Intent Procedural Affinity
+//! 4. Subjective Logic Epistemic Certainty & Bi-Temporal Filtering
+//! 5. Bayesian Decision-Theoretic Expected Utility Routing (`rel^eta * bandit^kappa`) + Pitfalls
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::graph::{ConflictAlert, HypergraphStore};
+use crate::model::{NodeId, NodeKind, NodeStatus, RoutingMode, TemporalQuery};
+use crate::retrieval::hypergraph_ppr::{
+    HypergraphCache, HypergraphPprConfig, run_hypergraph_diffusion_cached,
+};
+use crate::retrieval::lexical::{Embedder, LexicalIndex, NoopEmbedder};
+use crate::retrieval::packer::{ContextPacket, PackerConfig, pack_context};
+use crate::retrieval::semantic::LocalSemanticIndex;
+
+/// Tunable fusion weights (also evolved by the `MemEvolve` bilevel meta-optimizer).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RetrievalWeights {
+    /// Direct multi-signal lexical/subword/dense seed weight.
+    pub w_lexical: f64,
+    /// Heat Kernel Hypergraph Diffusion multi-hop associative weight.
+    pub w_ppr: f64,
+    /// ACT-R base-level recency & frequency activation weight.
+    pub w_actr: f64,
+    /// Subjective Logic epistemic confidence weight.
+    pub w_belief: f64,
+    /// Exponent controlling sharpness of empirical Bayesian bandit utility (`bandit^kappa`).
+    pub w_bandit: f64,
+    /// Penalty multiplier applied when a skill has an active `SkillFailsUnder` pitfall match.
+    pub pitfall_penalty: f64,
+    /// Heat Kernel Hypergraph Diffusion configuration.
+    pub ppr: HypergraphPprConfig,
+}
+
+impl Default for RetrievalWeights {
+    fn default() -> Self {
+        Self {
+            w_lexical: 0.36,
+            w_ppr: 0.44,
+            w_actr: 0.07,
+            w_belief: 0.13,
+            w_bandit: 1.85,
+            pitfall_penalty: 0.55,
+            ppr: HypergraphPprConfig::default(),
+        }
+    }
+}
+
+/// Request specification for querying and/or packing knowledge from the engine.
+#[derive(Debug, Clone)]
+pub struct QueryRequest {
+    /// Natural-language or structured agent query.
+    pub query: String,
+    /// Active context/domain tags (used for contextual skill routing & lexical hints).
+    pub context_tags: Vec<String>,
+    /// Optional restriction to specific node kinds (empty = all kinds).
+    pub kind_filter: Vec<NodeKind>,
+    /// Temporal lens (`Current(now)` or `PointInTime`).
+    pub temporal: TemporalQuery,
+    /// Skill/workflow bandit routing mode (`Exploit`, `Explore`, `ThompsonSeeded`).
+    pub routing_mode: RoutingMode,
+    /// Whether `Candidate` (staged) skills/workflows should be considered.
+    pub include_candidates: bool,
+    /// Maximum ranked results returned by `search`.
+    pub top_k: usize,
+}
+
+impl QueryRequest {
+    /// Creates a standard current-time query with exploit routing.
+    #[must_use]
+    pub fn current(query: impl Into<String>, now: crate::model::Timestamp) -> Self {
+        Self {
+            query: query.into(),
+            context_tags: Vec::new(),
+            kind_filter: Vec::new(),
+            temporal: TemporalQuery::Current(now),
+            routing_mode: RoutingMode::Exploit,
+            include_candidates: false,
+            top_k: 12,
+        }
+    }
+
+    /// Attaches context/domain tags.
+    #[must_use]
+    pub fn with_tags<I, S>(mut self, tags: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.context_tags = tags.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Filters results to specific node kinds.
+    #[must_use]
+    pub fn with_kinds(mut self, kinds: Vec<NodeKind>) -> Self {
+        self.kind_filter = kinds;
+        self
+    }
+
+    /// Sets a custom temporal query lens.
+    #[must_use]
+    pub const fn with_temporal(mut self, temporal: TemporalQuery) -> Self {
+        self.temporal = temporal;
+        self
+    }
+
+    /// Sets the empirical skill routing mode.
+    #[must_use]
+    pub const fn with_routing(mut self, mode: RoutingMode) -> Self {
+        self.routing_mode = mode;
+        self
+    }
+
+    /// Includes `Candidate` nodes (e.g., during exploration or held-out validation).
+    #[must_use]
+    pub const fn include_candidates(mut self) -> Self {
+        self.include_candidates = true;
+        self
+    }
+
+    /// Sets the number of top ranked items to return.
+    #[must_use]
+    pub const fn with_top_k(mut self, top_k: usize) -> Self {
+        self.top_k = top_k;
+        self
+    }
+}
+
+/// Detailed score decomposition for a retrieved node (full explainability for agents & debugging).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScoredNode {
+    /// Retrieved node ID.
+    pub node_id: NodeId,
+    /// Node kind.
+    pub kind: NodeKind,
+    /// Final fused cognitive-spectral score.
+    pub score: f64,
+    /// Lexical/subword/dense seed score.
+    pub lexical_score: f64,
+    /// Heat Kernel Hypergraph Diffusion score.
+    pub ppr_score: f64,
+    /// ACT-R base-level cognitive activation.
+    pub actr_score: f64,
+    /// Subjective Logic epistemic projection.
+    pub belief_score: f64,
+    /// Empirical bandit reliability score (`1.0` for non-procedural nodes).
+    pub bandit_score: f64,
+    /// Any active pitfall warnings attached to this skill/workflow.
+    pub pitfall_warnings: Vec<String>,
+}
+
+/// Output returned by [`RetrievalEngine::search`].
+#[derive(Debug, Clone)]
+pub struct RetrievalResult {
+    /// Ranked scored nodes in descending score order.
+    pub ranked: Vec<ScoredNode>,
+    /// Relevant unresolved epistemic conflicts detected among strongly matched facts.
+    pub conflict_alerts: Vec<ConflictAlert>,
+    /// Calibrated grounding confidence in `[0, 1]`.
+    pub confidence: f64,
+    /// `true` when no candidate carries sufficient lexical/semantic grounding (safe abstention).
+    pub abstained: bool,
+}
+
+/// Stateful retrieval engine wrapping cached lexical, semantic & hypergraph indices and tunable weights.
+#[derive(Debug, Clone)]
+pub struct RetrievalEngine {
+    /// Tunable retrieval fusion weights.
+    pub weights: RetrievalWeights,
+    /// Cached inverted lexical/subword index synced with hypergraph revision.
+    pub lexical: LexicalIndex,
+    /// Cached corpus-adaptive PPMI + Random-Indexing local dense semantic index.
+    pub semantic: LocalSemanticIndex,
+    /// Cached CSR-style Current-mode hypergraph topology.
+    pub graph_cache: HypergraphCache,
+}
+
+impl Default for RetrievalEngine {
+    fn default() -> Self {
+        Self::new(RetrievalWeights::default())
+    }
+}
+
+impl RetrievalEngine {
+    /// Constructs a retrieval engine with the given weights.
+    #[must_use]
+    pub fn new(weights: RetrievalWeights) -> Self {
+        Self {
+            weights,
+            lexical: LexicalIndex::new(),
+            semantic: LocalSemanticIndex::new(),
+            graph_cache: HypergraphCache::new(),
+        }
+    }
+
+    /// Runs the 5-stage retrieval pipeline using the default zero-dependency embedder.
+    pub fn search(&mut self, store: &HypergraphStore, req: &QueryRequest) -> RetrievalResult {
+        self.search_with_embedder(store, req, &NoopEmbedder)
+    }
+
+    /// Runs the 5-stage retrieval pipeline with an optional external [`Embedder`].
+    pub fn search_with_embedder(
+        &mut self,
+        store: &HypergraphStore,
+        req: &QueryRequest,
+        embedder: &dyn Embedder,
+    ) -> RetrievalResult {
+        self.lexical.sync(store);
+        let q_emb = embedder.embed(&req.query);
+
+        // Stage 1: Zero-allocation O(touched) inverted lexical/subword/dense seeding.
+        let mut seed_signals =
+            self.lexical
+                .score_query_fast(store, &req.query, &req.context_tags, q_emb.as_deref());
+
+        // Stage 1B: Adaptive ColBERT-MaxSim Local PPMI Semantic Channel
+        // (zero-dependency pure synonym & paraphrase recall; skipped on >2k corpora when lexical already hits!).
+        let max_lex_cov = seed_signals
+            .values()
+            .map(|s| s.term_coverage)
+            .fold(0.0_f64, f64::max);
+        let run_local_sem = q_emb.is_none()
+            && (store.node_count() <= 1200 || (store.node_count() <= 2500 && max_lex_cov < 0.35));
+        if run_local_sem {
+            self.semantic.sync(store);
+            let q_text = if req.context_tags.is_empty() {
+                req.query.clone()
+            } else {
+                format!("{} {}", req.query, req.context_tags.join(" "))
+            };
+            let sem_hits = self.semantic.score_maxsim(&q_text, 0.26);
+            let mut sem_pairs: Vec<(NodeId, f64)> = sem_hits.into_iter().collect();
+            sem_pairs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            sem_pairs.truncate(24);
+            for (nid, sim) in sem_pairs {
+                let entry = seed_signals.entry(nid).or_default();
+                entry.dense = entry.dense.max(sim);
+                let sem_boost = if entry.bm25 < 0.10 {
+                    (sim * 0.88).clamp(0.0, 0.90)
+                } else {
+                    (0.76 * entry.fused + 0.24 * sim).clamp(0.0, 1.0)
+                };
+                entry.fused = entry.fused.max(sem_boost);
+            }
+        }
+
+        let raw_seed_map: BTreeMap<NodeId, f64> =
+            seed_signals.iter().map(|(&id, s)| (id, s.fused)).collect();
+
+        // Stage 2: Sparse-frontier Heat Kernel Hypergraph Diffusion (k >= 1).
+        let ppr_scores = run_hypergraph_diffusion_cached(
+            store,
+            &mut self.graph_cache,
+            &raw_seed_map,
+            req.temporal,
+            self.weights.ppr,
+        );
+
+        let activated_context: BTreeSet<NodeId> = seed_signals
+            .iter()
+            .filter(|(_, s)| s.fused >= 0.25)
+            .map(|(&id, _)| id)
+            .chain(
+                ppr_scores
+                    .iter()
+                    .filter(|(_, s)| **s >= 0.30)
+                    .map(|(&id, _)| id),
+            )
+            .collect();
+
+        // Union of candidate IDs that have non-zero lexical OR hypergraph activation (avoids scanning O(N)!).
+        let mut active_candidates: Vec<NodeId> = seed_signals
+            .keys()
+            .chain(ppr_scores.keys())
+            .copied()
+            .collect();
+        active_candidates.sort_unstable();
+        active_candidates.dedup();
+
+        let ref_time = req.temporal.reference_time();
+        let procedural_intent = detect_procedural_intent(&req.query);
+        let procedural_only =
+            !req.kind_filter.is_empty() && req.kind_filter.iter().all(|k| k.is_procedural());
+
+        let mut scored = Vec::with_capacity(active_candidates.len());
+        let w = self.weights;
+        let base_norm = (w.w_lexical + w.w_ppr + w.w_actr + w.w_belief).max(1e-9);
+
+        for nid in active_candidates {
+            let Some(node) = store.node(nid) else {
+                continue;
+            };
+            // Bi-temporal & lifecycle validity gate.
+            let status_ok = match req.temporal {
+                TemporalQuery::Current(_) => {
+                    node.status == NodeStatus::Active
+                        || (req.include_candidates && node.status == NodeStatus::Candidate)
+                }
+                TemporalQuery::PointInTime { .. } => {
+                    !matches!(node.status, NodeStatus::Disputed | NodeStatus::Archived)
+                        && (node.status != NodeStatus::Candidate || req.include_candidates)
+                }
+                TemporalQuery::AllHistory => true,
+            };
+            if !status_ok || !node.temporal.matches(req.temporal) {
+                continue;
+            }
+            if !req.kind_filter.is_empty() && !req.kind_filter.contains(&node.kind) {
+                continue;
+            }
+            if node.kind == NodeKind::Episode && req.kind_filter.is_empty() {
+                continue;
+            }
+
+            let lex = seed_signals.get(&nid).map_or(0.0, |s| s.fused);
+            let ppr = ppr_scores.get(&nid).copied().unwrap_or(0.0);
+            if lex <= 1e-5 && ppr <= 1e-5 {
+                continue;
+            }
+
+            let actr = node.actr.normalized_activation(ref_time);
+            let belief = node.opinion.projected_probability();
+
+            let mut base_score =
+                (w.w_lexical * lex + w.w_ppr * ppr + w.w_actr * actr + w.w_belief * belief)
+                    / base_norm;
+
+            // Relevance gate: ensure ACT-R / belief never lift noise nodes.
+            let relevance_mass = lex.max(ppr).sqrt().clamp(0.05, 1.0);
+            base_score *= 0.30 + 0.70 * relevance_mass;
+
+            // Intent-aware Anchor-to-Answer structural lift:
+            // When troubleshooting or requesting procedures, prioritize actionable destinations
+            // (Skills, Workflows, WikiPages) reached via multi-hop diffusion over echoing raw seed symptoms!
+            if procedural_intent {
+                match node.kind {
+                    NodeKind::Workflow if node.status == NodeStatus::Active => base_score *= 1.40,
+                    NodeKind::Skill => base_score *= if ppr > 0.25 { 1.48 } else { 1.25 },
+                    NodeKind::WikiPage => base_score *= if ppr > 0.25 { 1.30 } else { 1.12 },
+                    NodeKind::Fact | NodeKind::Entity
+                        if lex > 0.55 && !store.incident_edges(nid).is_empty() =>
+                    {
+                        // Pure lexical seed anchor: dampen slightly so the discovered remedy/bridge leads!
+                        base_score *= 0.70;
+                    }
+                    _ => {}
+                }
+            } else if node.kind == NodeKind::Workflow && node.status == NodeStatus::Active {
+                base_score *= 1.06;
+            }
+
+            // Stage 5: Bayesian Decision-Theoretic Expected Utility Routing for procedural nodes!
+            let mut bandit_score = 1.0;
+            let mut pitfall_warnings = Vec::new();
+            if node.kind.is_procedural() {
+                bandit_score =
+                    node.bandit
+                        .routing_score(&req.context_tags, req.routing_mode, nid.raw());
+
+                if procedural_only {
+                    // Pure procedural routing: E[U(skill | q)] = P(Relevant)^eta * P(Succeeds)^kappa.
+                    // Sublinear relevance prevents keyword-stuffed broken trap skills from beating
+                    // resilient domain skills once empirical failure evidence arrives!
+                    let rel_term = base_score.clamp(1e-4, 1.0).powf(0.42);
+                    let util_term = bandit_score
+                        .clamp(0.02, 1.0)
+                        .powf(w.w_bandit.clamp(0.8, 3.0));
+                    base_score = rel_term * util_term;
+                } else if node.bandit.trials > 0 {
+                    // Mixed-knowledge query: modulate strongly by empirical reliability once trials exist.
+                    let util_factor = (0.08 + 1.35 * bandit_score.powf(1.45)).clamp(0.08, 1.45);
+                    base_score *= util_factor;
+                }
+
+                for pf_id in store.pitfalls_of(nid) {
+                    if activated_context.contains(&pf_id)
+                        && let Some(pf_node) = store.node(pf_id)
+                    {
+                        base_score *= 1.0 - w.pitfall_penalty.clamp(0.0, 0.90);
+                        pitfall_warnings
+                            .push(format!("Pitfall ({pf_id}): {}", pf_node.content.digest));
+                    }
+                }
+            }
+
+            scored.push(ScoredNode {
+                node_id: nid,
+                kind: node.kind,
+                score: base_score,
+                lexical_score: lex,
+                ppr_score: ppr,
+                actr_score: actr,
+                belief_score: belief,
+                bandit_score,
+                pitfall_warnings,
+            });
+        }
+
+        scored.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.node_id.cmp(&b.node_id))
+        });
+        scored.truncate(req.top_k);
+
+        // O(1) slot-indexed conflict check ONLY on strongly matched top facts (zero O(N) full scan!).
+        let top1_score = scored.first().map_or(0.0, |s| s.score);
+        let conflict_alerts = match req.temporal {
+            TemporalQuery::Current(now) => {
+                let mut alerts = Vec::new();
+                let mut seen_slots = BTreeSet::new();
+                for item in scored
+                    .iter()
+                    .filter(|s| s.score >= 0.55 * top1_score && s.lexical_score >= 0.25)
+                {
+                    let Some(node) = store.node(item.node_id) else {
+                        continue;
+                    };
+                    let Some(ref claim) = node.claim_key else {
+                        continue;
+                    };
+                    let slot = claim.slot_id();
+                    if !seen_slots.insert(slot.clone()) {
+                        continue;
+                    }
+                    let peers: Vec<NodeId> = store
+                        .facts_in_slot(&slot)
+                        .iter()
+                        .copied()
+                        .filter(|&pid| {
+                            store.node(pid).is_some_and(|p| {
+                                p.status == NodeStatus::Active
+                                    && p.temporal.is_valid_at(now)
+                                    && p.temporal.tx_to.is_none()
+                            })
+                        })
+                        .collect();
+                    for i in 0..peers.len() {
+                        for j in (i + 1)..peers.len() {
+                            if let (Some(a), Some(b)) = (store.node(peers[i]), store.node(peers[j]))
+                                && let (Some(ca), Some(cb)) = (&a.claim_key, &b.claim_key)
+                                && ca.conflicts_with(cb)
+                            {
+                                alerts.push(ConflictAlert {
+                                    slot_id: slot.clone(),
+                                    existing_node: a.id,
+                                    incoming_node: b.id,
+                                    conflict_score: a.opinion.opposition_conflict(b.opinion),
+                                    summary: format!("{slot}: '{}' vs '{}'", ca.value, cb.value),
+                                });
+                            }
+                        }
+                    }
+                }
+                alerts
+            }
+            _ => Vec::new(),
+        };
+
+        // Calibrated grounding confidence & safe abstention detection:
+        // Requires either meaningful raw BM25+term coverage OR genuine ColBERT MaxSim/trigram similarity.
+        let max_seed_grounding = seed_signals
+            .values()
+            .map(|sig| {
+                let lex_strength = if sig.raw_bm25 >= 2.2 {
+                    (0.55 * sig.term_coverage + 0.45 * (sig.raw_bm25 / 8.0).min(1.0)).min(1.0)
+                } else {
+                    0.35 * sig.term_coverage
+                };
+                lex_strength
+                    .max(if sig.dense >= 0.30 { sig.dense } else { 0.0 })
+                    .max(if sig.trigram >= 0.38 {
+                        sig.trigram
+                    } else {
+                        0.0
+                    })
+            })
+            .fold(0.0_f64, f64::max);
+
+        let confidence = (0.50 * top1_score + 0.50 * max_seed_grounding).clamp(0.0, 1.0);
+        let abstained = scored.is_empty() || max_seed_grounding < 0.28 || top1_score < 0.16;
+
+        RetrievalResult {
+            ranked: scored,
+            conflict_alerts,
+            confidence,
+            abstained,
+        }
+    }
+
+    /// Runs retrieval and packs the optimal multi-resolution subset under `packer_cfg.token_budget`.
+    pub fn pack(
+        &mut self,
+        store: &HypergraphStore,
+        req: &QueryRequest,
+        packer_cfg: PackerConfig,
+    ) -> ContextPacket {
+        let mut pool_req = req.clone();
+        pool_req.top_k = req.top_k.max(32);
+        let result = self.search(store, &pool_req);
+        pack_context(store, &self.lexical, &result, packer_cfg)
+    }
+}
+
+/// Lightweight deterministic detector for troubleshooting / procedural / action queries.
+fn detect_procedural_intent(query: &str) -> bool {
+    const CUES: &[&str] = &[
+        "err_",
+        "sigbus",
+        "oom",
+        "deadlock",
+        "crash",
+        "fail",
+        "abort",
+        "spike",
+        "stall",
+        "mismatch",
+        "goaway",
+        "busy",
+        "throw",
+        "seeing",
+        "getting",
+        "hit ",
+        "build",
+        "config",
+        "need ",
+        "running ",
+        "how ",
+        "fix",
+        "debug",
+        "deploy",
+        "migrate",
+        "procedure",
+        "guide",
+    ];
+    let q = query.to_ascii_lowercase();
+    CUES.iter().any(|cue| q.contains(cue))
+}

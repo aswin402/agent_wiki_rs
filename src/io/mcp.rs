@@ -1,0 +1,442 @@
+//! Stdio Model Context Protocol (MCP) JSON-RPC 2.0 server for AI agent harnesses
+//! (Claude Code, Codex CLI, `OpenCode`, Hermes Agent, Oh My Pi, Mercury Agent, Prime Agent).
+
+use std::io::{self, BufRead, Write};
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::error::Result;
+use crate::evolve::{DreamConfig, EpisodeFeedback, record_episode_feedback, run_dream_cycle};
+use crate::graph::{EpisodeOutcome, HypergraphStore, retain_node};
+use crate::ingest::{SyncManifest, ingest_transcript_text, sync_directory};
+use crate::io::json::JsonValue;
+use crate::io::persistence::{parse_kind, parse_node_id, parse_trust, save_snapshot};
+use crate::model::{ClaimKey, NodeDraft, Timestamp};
+use crate::retrieval::{PackerConfig, QueryRequest, RetrievalEngine};
+
+/// Runs a line-delimited JSON-RPC 2.0 MCP server over `stdin`/`stdout`.
+pub fn run_mcp_stdio(
+    store: &mut HypergraphStore,
+    engine: &mut RetrievalEngine,
+    snapshot_path: Option<&Path>,
+) -> Result<()> {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+
+    for line_res in stdin.lock().lines() {
+        let line = line_res?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(req) = JsonValue::parse(trimmed) else {
+            let err = rpc_error(JsonValue::Null, -32700, "parse error");
+            writeln!(out, "{}", err.to_json_string())?;
+            out.flush()?;
+            continue;
+        };
+
+        let id = req.field("id").cloned().unwrap_or(JsonValue::Null);
+        let method = req
+            .field("method")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("");
+
+        // Notifications without an id do not expect a response.
+        if method.starts_with("notifications/") {
+            continue;
+        }
+
+        let response = match method {
+            "initialize" => rpc_result(
+                id,
+                JsonValue::object(vec![
+                    (
+                        "protocolVersion",
+                        JsonValue::String("2024-11-05".to_string()),
+                    ),
+                    (
+                        "capabilities",
+                        JsonValue::object(vec![("tools", JsonValue::object(vec![]))]),
+                    ),
+                    (
+                        "serverInfo",
+                        JsonValue::object(vec![
+                            ("name", JsonValue::String("agent-wiki-rs".to_string())),
+                            ("version", JsonValue::String("0.0.1".to_string())),
+                        ]),
+                    ),
+                ]),
+            ),
+            "tools/list" => rpc_result(id, tool_manifest()),
+            "tools/call" => {
+                let params = req.field("params");
+                let tool = params
+                    .and_then(|p| p.field("name"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("");
+                let args = params.and_then(|p| p.field("arguments"));
+                let resp = handle_tool_call(store, engine, snapshot_path, tool, args);
+                rpc_result(id, resp)
+            }
+            _ => rpc_error(id, -32601, "method not found"),
+        };
+
+        writeln!(out, "{}", response.to_json_string())?;
+        out.flush()?;
+    }
+
+    Ok(())
+}
+
+fn handle_tool_call(
+    store: &mut HypergraphStore,
+    engine: &mut RetrievalEngine,
+    snapshot_path: Option<&Path>,
+    tool: &str,
+    args: Option<&JsonValue>,
+) -> JsonValue {
+    let now = current_timestamp();
+    let result_text = match tool {
+        "wiki_pack" => {
+            let query = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let budget = args
+                .and_then(|a| a.field("token_budget"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(1200) as usize;
+            let tags = str_list(args.and_then(|a| a.field("tags")));
+            let req = QueryRequest::current(query, now).with_tags(tags);
+            let packet = engine.pack(store, &req, PackerConfig::with_budget(budget));
+            packet.rendered
+        }
+        "wiki_search" => {
+            let query = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let top_k = args
+                .and_then(|a| a.field("top_k"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(8) as usize;
+            let tags = str_list(args.and_then(|a| a.field("tags")));
+            let req = QueryRequest::current(query, now)
+                .with_tags(tags)
+                .with_top_k(top_k);
+            let res = engine.search(store, &req);
+            let rows: Vec<JsonValue> = res
+                .ranked
+                .iter()
+                .filter_map(|s| {
+                    let node = store.node(s.node_id)?;
+                    Some(JsonValue::object(vec![
+                        ("id", JsonValue::String(s.node_id.to_string())),
+                        ("kind", JsonValue::String(node.kind.as_str().to_string())),
+                        ("title", JsonValue::String(node.title.clone())),
+                        ("digest", JsonValue::String(node.content.digest.clone())),
+                        ("score", JsonValue::Number(s.score)),
+                        ("ppr", JsonValue::Number(s.ppr_score)),
+                        ("bandit", JsonValue::Number(s.bandit_score)),
+                    ]))
+                })
+                .collect();
+            JsonValue::object(vec![
+                ("confidence", JsonValue::Number(res.confidence)),
+                ("abstained", JsonValue::Bool(res.abstained)),
+                ("results", JsonValue::Array(rows)),
+            ])
+            .to_json_string()
+        }
+        "wiki_sync" => {
+            let dir = args
+                .and_then(|a| a.field("dir"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or(".");
+            let mut manifest = SyncManifest::default();
+            match sync_directory(store, &mut manifest, dir, now) {
+                Ok(rep) => {
+                    if let Some(p) = snapshot_path {
+                        let _ = save_snapshot(store, p);
+                    }
+                    format!(
+                        "synced dir='{}': scanned={}, synced={}, skipped={}, claims={}, edges={}",
+                        dir,
+                        rep.files_scanned,
+                        rep.files_synced,
+                        rep.files_skipped,
+                        rep.claims_extracted,
+                        rep.edges_wired
+                    )
+                }
+                Err(e) => format!("error: {e}"),
+            }
+        }
+        "wiki_ingest_transcript" => {
+            let raw = args
+                .and_then(|a| a.field("transcript"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            match ingest_transcript_text(store, raw, now) {
+                Ok(rep) => {
+                    if let Some(p) = snapshot_path {
+                        let _ = save_snapshot(store, p);
+                    }
+                    format!(
+                        "ingested turns={}, claims={}, beliefs_updated={}, quarantined={}, edges={}",
+                        rep.turns_processed,
+                        rep.claims_extracted,
+                        rep.beliefs_updated,
+                        rep.claims_quarantined,
+                        rep.hyperedges_wired
+                    )
+                }
+                Err(e) => format!("error: {e}"),
+            }
+        }
+        "wiki_retain" => {
+            let kind = parse_kind(
+                args.and_then(|a| a.field("kind"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("fact"),
+            );
+            let title = args
+                .and_then(|a| a.field("title"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("Untitled");
+            let body = args
+                .and_then(|a| a.field("body"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let trust = parse_trust(
+                args.and_then(|a| a.field("trust"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("agent_observed"),
+            );
+            let mut draft = NodeDraft::new(kind, title, body, now)
+                .with_trust(trust, 0.85)
+                .with_tags(str_list(args.and_then(|a| a.field("tags"))))
+                .with_triggers(str_list(args.and_then(|a| a.field("triggers"))));
+
+            if let (Some(sub), Some(pred), Some(val)) = (
+                args.and_then(|a| a.field("subject"))
+                    .and_then(JsonValue::as_str),
+                args.and_then(|a| a.field("predicate"))
+                    .and_then(JsonValue::as_str),
+                args.and_then(|a| a.field("value"))
+                    .and_then(JsonValue::as_str),
+            ) {
+                let scope = args
+                    .and_then(|a| a.field("scope"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("global");
+                draft = draft.with_claim(ClaimKey::new(sub, pred, scope, val));
+            }
+
+            match retain_node(store, draft) {
+                Ok(outcome) => {
+                    if let Some(p) = snapshot_path {
+                        let _ = save_snapshot(store, p);
+                    }
+                    format!(
+                        "retained {} (action={:?}, superseded={:?}, conflict={})",
+                        outcome.node_id,
+                        outcome.action,
+                        outcome.superseded_nodes,
+                        outcome.conflict.is_some()
+                    )
+                }
+                Err(e) => format!("error: {e}"),
+            }
+        }
+        "wiki_feedback" => {
+            let outcome_str = args
+                .and_then(|a| a.field("outcome"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("success");
+            let outcome = match outcome_str {
+                "failure" => EpisodeOutcome::Failure,
+                "partial" => EpisodeOutcome::Partial,
+                _ => EpisodeOutcome::Success,
+            };
+            let fb = EpisodeFeedback {
+                timestamp: now,
+                query: args
+                    .and_then(|a| a.field("query"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                context_tags: str_list(args.and_then(|a| a.field("tags"))),
+                retrieved_nodes: id_list(args.and_then(|a| a.field("retrieved_nodes"))),
+                useful_nodes: id_list(args.and_then(|a| a.field("useful_nodes"))),
+                action_sequence: str_list(args.and_then(|a| a.field("action_sequence"))),
+                invoked_procedures: id_list(args.and_then(|a| a.field("invoked_procedures"))),
+                outcome,
+                efficiency: args
+                    .and_then(|a| a.field("efficiency"))
+                    .and_then(JsonValue::as_f64)
+                    .unwrap_or(0.8),
+                error_note: args
+                    .and_then(|a| a.field("error_note"))
+                    .and_then(JsonValue::as_str)
+                    .map(ToString::to_string),
+                failure_context_nodes: id_list(args.and_then(|a| a.field("failure_context_nodes"))),
+            };
+            match record_episode_feedback(store, fb) {
+                Ok(sum) => {
+                    if let Some(p) = snapshot_path {
+                        let _ = save_snapshot(store, p);
+                    }
+                    format!(
+                        "recorded {} (procedures={}, reinforced={}, edges={})",
+                        sum.episode_id,
+                        sum.procedures_updated,
+                        sum.nodes_reinforced,
+                        sum.edges_adjusted
+                    )
+                }
+                Err(e) => format!("error: {e}"),
+            }
+        }
+        "wiki_reflect" => {
+            let report = run_dream_cycle(store, now, DreamConfig::default());
+            if let Some(p) = snapshot_path {
+                let _ = save_snapshot(store, p);
+            }
+            format!(
+                "dream complete: merged={} ({}t freed), archived_skills={}, communities={}, wiki_hubs={}, induced_workflows={}, conflicts={}",
+                report.duplicates_merged,
+                report.tokens_compacted,
+                report.archived_procedures.len(),
+                report.communities_detected,
+                report.synthesized_wiki_pages.len(),
+                report.induced_workflows.len(),
+                report.unresolved_conflicts.len()
+            )
+        }
+        "wiki_inspect" => {
+            let kinds: Vec<JsonValue> = store
+                .kind_counts()
+                .into_iter()
+                .map(|(k, c)| {
+                    JsonValue::object(vec![
+                        ("kind", JsonValue::String(k.as_str().to_string())),
+                        ("count", JsonValue::Number(c as f64)),
+                    ])
+                })
+                .collect();
+            JsonValue::object(vec![
+                ("nodes", JsonValue::Number(store.node_count() as f64)),
+                ("edges", JsonValue::Number(store.edge_count() as f64)),
+                ("episodes", JsonValue::Number(store.episodes().len() as f64)),
+                ("breakdown", JsonValue::Array(kinds)),
+            ])
+            .to_json_string()
+        }
+        _ => format!("unknown tool: {tool}"),
+    };
+
+    JsonValue::object(vec![(
+        "content",
+        JsonValue::Array(vec![JsonValue::object(vec![
+            ("type", JsonValue::String("text".to_string())),
+            ("text", JsonValue::String(result_text)),
+        ])]),
+    )])
+}
+
+fn tool_manifest() -> JsonValue {
+    let tools = vec![
+        tool_def(
+            "wiki_pack",
+            "Pack optimal L0/L1/L2 knowledge, skills, and workflows under a token budget using submodular CELF knapsack.",
+        ),
+        tool_def(
+            "wiki_search",
+            "Hybrid BM25+ / Hypergraph PPR / ACT-R / Bandit retrieval with explainable score decomposition.",
+        ),
+        tool_def(
+            "wiki_retain",
+            "Retain a fact, wiki page, entity, skill, or workflow with bi-temporal AGM belief revision and Subjective Logic.",
+        ),
+        tool_def(
+            "wiki_feedback",
+            "Record episode outcomes to update discounted skill bandits, ACT-R traces, Hebbian edges, and pitfalls.",
+        ),
+        tool_def(
+            "wiki_reflect",
+            "Run offline Dream consolidation: deduplicate via Subjective Logic, prune broken skills, detect communities, and induce MDL workflows.",
+        ),
+        tool_def(
+            "wiki_inspect",
+            "Inspect hypergraph counts, structure, and health.",
+        ),
+        tool_def(
+            "wiki_sync",
+            "Incrementally ingest Markdown, AGENTS.md, CLAUDE.md, SKILL.md, and workflows/ from a directory.",
+        ),
+        tool_def(
+            "wiki_ingest_transcript",
+            "Extract bi-temporal claims, entities, remedies, and pitfalls from raw multi-session transcript text.",
+        ),
+    ];
+    JsonValue::object(vec![("tools", JsonValue::Array(tools))])
+}
+
+fn tool_def(name: &str, desc: &str) -> JsonValue {
+    JsonValue::object(vec![
+        ("name", JsonValue::String(name.to_string())),
+        ("description", JsonValue::String(desc.to_string())),
+        (
+            "inputSchema",
+            JsonValue::object(vec![("type", JsonValue::String("object".to_string()))]),
+        ),
+    ])
+}
+
+fn rpc_result(id: JsonValue, result: JsonValue) -> JsonValue {
+    JsonValue::object(vec![
+        ("jsonrpc", JsonValue::String("2.0".to_string())),
+        ("id", id),
+        ("result", result),
+    ])
+}
+
+fn rpc_error(id: JsonValue, code: i64, msg: &str) -> JsonValue {
+    JsonValue::object(vec![
+        ("jsonrpc", JsonValue::String("2.0".to_string())),
+        ("id", id),
+        (
+            "error",
+            JsonValue::object(vec![
+                ("code", JsonValue::Number(code as f64)),
+                ("message", JsonValue::String(msg.to_string())),
+            ]),
+        ),
+    ])
+}
+
+fn str_list(v: Option<&JsonValue>) -> Vec<String> {
+    v.and_then(JsonValue::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(ToString::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn id_list(v: Option<&JsonValue>) -> Vec<crate::model::NodeId> {
+    v.and_then(JsonValue::as_array)
+        .map(|arr| arr.iter().filter_map(parse_node_id).collect())
+        .unwrap_or_default()
+}
+
+fn current_timestamp() -> Timestamp {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    Timestamp(secs)
+}

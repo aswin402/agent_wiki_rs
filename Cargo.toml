@@ -1,0 +1,42 @@
+[package]
+name = "agent_wiki_rs"
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/aswin402/agent_wiki_rs"
+homepage = "https://github.com/aswin402/agent_wiki_rs"
+keywords = ["ai-agents", "knowledge-graph", "hypergraph", "mcp", "rust"]
+categories = ["algorithms", "command-line-utilities", "data-structures"]
+description = "Bi-temporal attributed hypergraph knowledge, skill, workflow, and self-improvement engine for AI agents"
+
+[lib]
+name = "agent_wiki_rs"
+path = "src/lib.rs"
+
+[[bin]]
+name = "agent-wiki"
+path = "src/main.rs"
+
+[[bin]]
+name = "agent-wiki-bench"
+path = "src/bin/bench_suite.rs"
+
+[dependencies]
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+cast_precision_loss = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+too_many_lines = "allow"
+similar_names = "allow"
+struct_excessive_bools = "allow"

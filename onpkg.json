@@ -1,0 +1,47 @@
+{
+  "agent_instructions": {
+    "active_skills": [
+      "rust.md"
+    ],
+    "docs_directory": "onpkg_docs/"
+  },
+  "architecture": {
+    "entrypoint": "src/main.rs",
+    "library": "src/lib.rs",
+    "benchmarks": "src/bin/bench_suite.rs"
+  },
+  "packages": {
+    "added_by_agent": [],
+    "core": []
+  },
+  "project": {
+    "name": "agent_wiki_rs",
+    "package_manager": "cargo",
+    "runtime": "rust",
+    "stack": "rust-cli"
+  },
+  "scripts": {
+    "build": "cargo build --release",
+    "dev": "cargo run --bin agent-wiki",
+    "test": "cargo test",
+    "bench": "cargo run --release --bin agent-wiki-bench"
+  },
+  "sources": {
+    "directories": [
+      "src",
+      "docs"
+    ],
+    "file_patterns": [
+      "*.md",
+      "*.rs",
+      "*.toml"
+    ],
+    "files": [
+      "Cargo.toml",
+      "README.md",
+      "src/lib.rs",
+      "src/main.rs",
+      "src/bin/bench_suite.rs"
+    ]
+  }
+}
