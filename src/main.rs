@@ -42,12 +42,15 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             let rep = wiki.sync_dir(dir, now_ts())?;
             wiki.save(&db_path)?;
             println!(
-                "Synced '{}': scanned={}, synced={} (code={}, symbols={}), skipped={}, claims={}, edges={}, unresolved={}",
+                "Synced '{}': scanned={}, synced={} (code={}, symbols={}, calls={}, boundaries={}, tables={}), skipped={}, claims={}, edges={}, unresolved={}",
                 dir,
                 rep.files_scanned,
                 rep.files_synced,
                 rep.code_files_synced,
                 rep.symbols_extracted,
+                rep.calls_wired,
+                rep.boundaries_extracted,
+                rep.sql_tables_extracted,
                 rep.files_skipped,
                 rep.claims_extracted,
                 rep.edges_wired,
@@ -159,6 +162,44 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             let report = wiki.lint(now_ts(), LintConfig::default());
             println!("{}", report.to_markdown(&wiki.store));
         }
+        "topology" => {
+            let wiki = load_or_new(&db_path)?;
+            let topo = wiki.topology();
+            println!(
+                "Architecture Topology: modules={}, subsystems={}, entry_points={}, leaves={}, dep_cycles={}, high_complexity={}",
+                topo.modules.len(),
+                topo.subsystems.len(),
+                topo.entry_points.len(),
+                topo.leaf_primitives.len(),
+                topo.dependency_cycles.len(),
+                topo.high_complexity_modules.len()
+            );
+            for &eid in &topo.entry_points {
+                if let Some(n) = wiki.store.node(eid) {
+                    println!("  [entry] {eid} {}", n.title);
+                }
+            }
+            for cyc in &topo.dependency_cycles {
+                let names: Vec<String> = cyc
+                    .iter()
+                    .filter_map(|&id| wiki.store.node(id).map(|n| n.title.clone()))
+                    .collect();
+                println!("  [cycle] {}", names.join(" <-> "));
+            }
+        }
+        "impact" => {
+            let wiki = load_or_new(&db_path)?;
+            let report = if args.get(1).is_some_and(|a| a == "--git") {
+                let root = args.get(2).map_or(".", String::as_str);
+                wiki.impact_from_git(root, 6)
+            } else if args.len() >= 2 {
+                wiki.impact(&args[1..], 6)
+            } else {
+                eprintln!("Usage: agent-wiki impact [--git [repo_dir] | <file_or_symbol>...]");
+                process::exit(2);
+            };
+            println!("{}", report.to_markdown(&wiki.store));
+        }
         "file-back" => {
             if args.len() < 4 {
                 eprintln!("Usage: agent-wiki file-back <title> <query> <synthesis>");
@@ -208,18 +249,41 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             }
         }
         "compile-wiki" => {
-            let dir = args.get(1).map_or("./wiki_compiled", String::as_str);
-            let verbosity = match args.get(2).map(String::as_str) {
-                Some("concise") => WikiVerbosity::Concise,
-                _ => WikiVerbosity::Comprehensive,
+            let dir = args
+                .get(1)
+                .filter(|a| !a.starts_with("--"))
+                .map_or("./wiki_compiled", String::as_str);
+            let static_site = args.iter().any(|a| a == "--static-site");
+            let verbosity = if args.iter().any(|a| a == "concise") {
+                WikiVerbosity::Concise
+            } else {
+                WikiVerbosity::Comprehensive
             };
+            let now = now_ts();
             let mut wiki = load_or_new(&db_path)?;
-            let rep = wiki.compile_wiki(dir, verbosity, now_ts())?;
+            let rep = wiki.compile_wiki(dir, verbosity, now)?;
             wiki.save(&db_path)?;
             println!(
-                "Compiled {:?} wiki to '{}': pages={}, diagrams={}, lint_health={}%",
-                verbosity, dir, rep.pages_written, rep.diagrams_generated, rep.lint_health_pct
+                "Compiled {:?} C4 wiki to '{}': pages={}, c4_docs={}, subsystems={}, diagrams={}, lint_health={}%",
+                verbosity,
+                dir,
+                rep.pages_written,
+                rep.c4_docs_written,
+                rep.subsystems_synthesized,
+                rep.diagrams_generated,
+                rep.lint_health_pct
             );
+            if static_site {
+                let site_dir = PathBuf::from(dir).join("site");
+                let site = wiki.export_static_site(&site_dir, now)?;
+                println!(
+                    "Exported zero-server static HTML site to '{}': {} entries, {} subsystems ({} bytes)",
+                    site_dir.display(),
+                    site.entries_indexed,
+                    site.subsystems,
+                    site.html_bytes
+                );
+            }
         }
         "serve" => {
             let port = args
@@ -273,20 +337,22 @@ fn print_usage() {
     println!(
         "agent-wiki: Bi-Temporal Hypergraph Knowledge & Self-Improvement Engine\n\n\
          COMMANDS:\n  \
-           init                                          Create an empty store\n  \
-           sync [dir]                                    Incrementally ingest Markdown + source code (.rs,.ts,.py,.go)\n  \
-           ingest-transcript <file>                      Extract bi-temporal claims & causal links from transcript\n  \
-           retain <kind> <title> <body>                  Retain a fact|wiki|entity|skill|workflow|raw node\n  \
-           search <query> [top_k]                        Run 5-stage cognitive-spectral search with confidence\n  \
-           pack <query> [token_budget]                   Pack L0/L1/L2 context under strict token budget\n  \
-           research <query> [--file-back] [budget]       Run 3-pass DeepResearch with file:line citations & Mermaid\n  \
-           file-back <title> <query> <synthesis>         File a grounded synthesis back into the wiki\n  \
-           lint                                          Run 5-check structural knowledge health linter\n  \
-           dream                                         Run offline Dream consolidation & MDL workflow mining\n  \
-           compile-wiki [dir] [concise|comprehensive]    Compile DeepWiki + Karpathy + Obsidian tree\n  \
-           serve [port]                                  Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
-           export-wiki [dir]                             Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp                                           Run stdio MCP JSON-RPC 2.0 server (12 tools)\n\n\
-         Run `cargo run --release --bin agent-wiki-bench` for the 10-track benchmark suite."
+           init                                                      Create an empty store\n  \
+           sync [dir]                                                Incrementally ingest Markdown + polyglot code + SQL + boundaries\n  \
+           ingest-transcript <file>                                  Extract bi-temporal claims & causal links from transcript\n  \
+           retain <kind> <title> <body>                              Retain a fact|wiki|entity|skill|workflow|raw node\n  \
+           search <query> [top_k]                                    Run 5-stage cognitive-spectral search with confidence\n  \
+           pack <query> [token_budget]                               Pack L0/L1/L2 context under strict token budget\n  \
+           research <query> [--file-back] [budget]                   Run 3-pass DeepResearch with file:line citations & Mermaid\n  \
+           file-back <title> <query> <synthesis>                     File a grounded synthesis back into the wiki\n  \
+           lint                                                      Run 7-check structural & architecture health linter\n  \
+           topology                                                  Inspect Tarjan SCC cycles, entry points & C4 layers\n  \
+           impact [--git [dir] | <file_or_symbol>...]                Compute reverse-dependency blast radius (code + docs + skills)\n  \
+           dream                                                     Run offline Dream consolidation & MDL workflow mining\n  \
+           compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (and optional static HTML site)\n  \
+           serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
+           export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
+           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (14 tools)\n\n\
+         Run `cargo run --release --bin agent-wiki-bench` for the 12-track benchmark suite."
     );
 }

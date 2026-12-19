@@ -285,6 +285,7 @@ impl HypergraphStore {
             workflow_steps: draft.workflow_steps,
             community_id: None,
             source_loc: draft.source_loc,
+            complexity: draft.complexity,
             version: 1,
         };
         self.nodes.insert(id, node);

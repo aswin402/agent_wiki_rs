@@ -1,13 +1,14 @@
 //! Deterministic, syntax-guaranteed Mermaid diagram generator derived directly from the hypergraph.
 //!
-//! Eliminates LLM Mermaid hallucinations by emitting exact `flowchart` diagrams straight from
-//! verified `CodeImports`, `CodeDefines`, `WikiLink`, `SkillAppliesTo`, `SkillRequires`,
+//! Eliminates LLM Mermaid hallucinations by emitting exact `flowchart`, C4-layered `subgraph`,
+//! `sequenceDiagram`, and `erDiagram` visuals straight from verified `CodeImports`, `CodeDefines`,
+//! `CodeCalls`, `CodeExtends`, `SchemaReferences`, `WikiLink`, `SkillAppliesTo`, `SkillRequires`,
 //! `SkillFailsUnder`, `WorkflowStep`, and `Supersedes` hyperedges.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use crate::graph::HypergraphStore;
+use crate::graph::{CodeLayer, DEFAULT_COMPLEXITY_THRESHOLD, HypergraphStore, analyze_topology};
 use crate::model::{EdgeKind, Node, NodeId, NodeKind, NodeStatus, ParticipantRole};
 
 /// Generates a high-level Mermaid `flowchart TD` architecture map of the most central active nodes,
@@ -121,6 +122,320 @@ pub fn render_workflow_mermaid(node: &Node) -> String {
     out
 }
 
+/// Generates a C4-layered Mermaid `flowchart TD` grouping modules into Entry Points,
+/// Core Orchestrators, and Foundational Primitives derived from topological layering.
+#[must_use]
+pub fn render_c4_architecture_mermaid(store: &HypergraphStore, max_per_layer: usize) -> String {
+    let topo = analyze_topology(store, DEFAULT_COMPLEXITY_THRESHOLD);
+    if topo.modules.is_empty() {
+        return render_architecture_mermaid(store, 20);
+    }
+
+    let cap = max_per_layer.clamp(3, 14);
+    let mut entry_nodes = Vec::new();
+    let mut orch_nodes = Vec::new();
+    let mut leaf_nodes = Vec::new();
+
+    for m in &topo.modules {
+        match m.layer {
+            CodeLayer::EntryPoint | CodeLayer::Standalone if entry_nodes.len() < cap => {
+                entry_nodes.push(m.node_id);
+            }
+            CodeLayer::Orchestrator if orch_nodes.len() < cap => orch_nodes.push(m.node_id),
+            CodeLayer::LeafPrimitive if leaf_nodes.len() < cap => leaf_nodes.push(m.node_id),
+            _ => {}
+        }
+    }
+
+    let mut focus = BTreeSet::new();
+    let mut out = String::from("flowchart TD\n");
+
+    let emit_layer = |buf: &mut String,
+                      sub_id: &str,
+                      title: &str,
+                      nodes: &[NodeId],
+                      focus: &mut BTreeSet<NodeId>| {
+        if nodes.is_empty() {
+            return;
+        }
+        let _ = writeln!(buf, "    subgraph {sub_id}[\"{title}\"]");
+        for &nid in nodes {
+            if let Some(node) = store.node(nid) {
+                focus.insert(nid);
+                let short = sanitize_label(
+                    node.title.strip_prefix("Module ").unwrap_or(&node.title),
+                    32,
+                );
+                let _ = writeln!(buf, "        N{}[\"{short}\"]", nid.raw());
+            }
+        }
+        buf.push_str("    end\n");
+    };
+
+    emit_layer(
+        &mut out,
+        "EntryLayer",
+        "Entry Points & Interfaces",
+        &entry_nodes,
+        &mut focus,
+    );
+    emit_layer(
+        &mut out,
+        "CoreLayer",
+        "Core Subsystems & Orchestrators",
+        &orch_nodes,
+        &mut focus,
+    );
+    emit_layer(
+        &mut out,
+        "LeafLayer",
+        "Foundational Primitives & Data",
+        &leaf_nodes,
+        &mut focus,
+    );
+
+    let mut emitted = BTreeSet::new();
+    let mut edges = 0_usize;
+    for edge in store.edges() {
+        if edges >= 48 || !matches!(edge.kind, EdgeKind::CodeImports | EdgeKind::CodeCalls) {
+            continue;
+        }
+        let src = edge
+            .participants
+            .iter()
+            .find(|p| p.role == ParticipantRole::Subject)
+            .map(|p| p.node);
+        let dst = edge
+            .participants
+            .iter()
+            .find(|p| p.role == ParticipantRole::Object)
+            .map(|p| p.node);
+        if let (Some(u), Some(v)) = (src, dst)
+            && u != v
+            && focus.contains(&u)
+            && focus.contains(&v)
+            && emitted.insert((u, v))
+        {
+            let _ = writeln!(
+                out,
+                "    N{} -->|\"{}\"| N{}",
+                u.raw(),
+                edge.kind.as_str(),
+                v.raw()
+            );
+            edges += 1;
+        }
+    }
+
+    out
+}
+
+/// Generates a deterministic Mermaid `sequenceDiagram` tracing real cross-module call flows
+/// (`CodeCalls` and `CodeImports`) starting from topological entry points.
+#[must_use]
+pub fn render_sequence_mermaid(store: &HypergraphStore, max_steps: usize) -> String {
+    let topo = analyze_topology(store, DEFAULT_COMPLEXITY_THRESHOLD);
+    let mut out = String::from("sequenceDiagram\n");
+    let limit = max_steps.clamp(4, 24);
+
+    // Map symbols back to their owning module so sequence participants stay readable at component level.
+    let mut sym_to_mod: BTreeMap<NodeId, NodeId> = BTreeMap::new();
+    for edge in store.edges() {
+        if edge.kind == EdgeKind::CodeDefines {
+            let sub = edge
+                .participants
+                .iter()
+                .find(|p| p.role == ParticipantRole::Subject)
+                .map(|p| p.node);
+            let obj = edge
+                .participants
+                .iter()
+                .find(|p| p.role == ParticipantRole::Object)
+                .map(|p| p.node);
+            if let (Some(m), Some(s)) = (sub, obj) {
+                sym_to_mod.insert(s, m);
+            }
+        }
+    }
+
+    let mut steps: Vec<(NodeId, NodeId, String)> = Vec::new();
+    let mut seen = BTreeSet::new();
+
+    // Prioritize cross-module `CodeCalls` first (most informative execution traces!).
+    for edge in store.edges() {
+        if steps.len() >= limit {
+            break;
+        }
+        if edge.kind != EdgeKind::CodeCalls {
+            continue;
+        }
+        let raw_src = edge
+            .participants
+            .iter()
+            .find(|p| p.role == ParticipantRole::Subject)
+            .map(|p| p.node);
+        let raw_dst = edge
+            .participants
+            .iter()
+            .find(|p| p.role == ParticipantRole::Object)
+            .map(|p| p.node);
+        if let (Some(rs), Some(rd)) = (raw_src, raw_dst) {
+            let src_mod = sym_to_mod.get(&rs).copied().unwrap_or(rs);
+            let dst_mod = sym_to_mod.get(&rd).copied().unwrap_or(rd);
+            if src_mod != dst_mod && seen.insert((src_mod, dst_mod)) {
+                let callee = store.node(rd).map_or("call", |n| n.title.as_str());
+                steps.push((src_mod, dst_mod, sanitize_label(callee, 32)));
+            }
+        }
+    }
+
+    // Backfill with EntryPoint -> Dependency `CodeImports` flows if few cross-module calls exist.
+    if steps.len() < limit {
+        let priority_sources: BTreeSet<NodeId> = topo
+            .entry_points
+            .iter()
+            .copied()
+            .chain(topo.modules.iter().take(6).map(|m| m.node_id))
+            .collect();
+        for edge in store.edges() {
+            if steps.len() >= limit {
+                break;
+            }
+            if edge.kind != EdgeKind::CodeImports {
+                continue;
+            }
+            let src = edge
+                .participants
+                .iter()
+                .find(|p| p.role == ParticipantRole::Subject)
+                .map(|p| p.node);
+            let dst = edge
+                .participants
+                .iter()
+                .find(|p| p.role == ParticipantRole::Object)
+                .map(|p| p.node);
+            if let (Some(u), Some(v)) = (src, dst)
+                && u != v
+                && priority_sources.contains(&u)
+                && seen.insert((u, v))
+            {
+                steps.push((u, v, "uses".to_string()));
+            }
+        }
+    }
+
+    if steps.is_empty() {
+        out.push_str("    participant System as System\n    Note over System: No cross-module call flows indexed\n");
+        return out;
+    }
+
+    let mut participants = BTreeSet::new();
+    for &(u, v, _) in &steps {
+        participants.insert(u);
+        participants.insert(v);
+    }
+    for pid in participants {
+        let name = store.node(pid).map_or("Module", |n| {
+            n.title.strip_prefix("Module ").unwrap_or(&n.title)
+        });
+        let clean = sanitize_label(name, 28);
+        let _ = writeln!(out, "    participant N{} as {clean}", pid.raw());
+    }
+    for (u, v, label) in steps {
+        let _ = writeln!(out, "    N{}->>N{}: {label}", u.raw(), v.raw());
+    }
+
+    out
+}
+
+/// Generates a deterministic Mermaid `erDiagram` from indexed SQL tables (`sql-table`)
+/// and foreign-key `SchemaReferences` hyperedges.
+#[must_use]
+pub fn render_er_mermaid(store: &HypergraphStore) -> String {
+    let tables: Vec<&Node> = store
+        .nodes()
+        .filter(|n| n.status == NodeStatus::Active && n.tags.iter().any(|t| t == "sql-table"))
+        .collect();
+
+    let mut out = String::from("erDiagram\n");
+    if tables.is_empty() {
+        out.push_str("    NO_SCHEMA_INDEXED {\n        string status\n    }\n");
+        return out;
+    }
+
+    let mut id_to_ident: BTreeMap<NodeId, String> = BTreeMap::new();
+    for tbl in &tables {
+        let raw_name = tbl.title.strip_prefix("Table ").unwrap_or(&tbl.title);
+        let ident = sanitize_er_ident(raw_name);
+        id_to_ident.insert(tbl.id, ident.clone());
+        let _ = writeln!(out, "    {ident} {{");
+        let mut col_count = 0_usize;
+        for line in tbl.content.full.lines() {
+            let t = line.trim();
+            if let Some(rest) = t.strip_prefix("- `")
+                && let Some((col_name, after)) = rest.split_once('`')
+            {
+                let mut parts = after.split_whitespace();
+                let col_type = parts
+                    .next()
+                    .map_or_else(|| "TEXT".to_string(), sanitize_er_ident);
+                let pk = if after.contains("PK") { " PK" } else { "" };
+                let clean_col = sanitize_er_ident(col_name);
+                if !clean_col.is_empty() && !after.contains("->") {
+                    let _ = writeln!(out, "        {col_type} {clean_col}{pk}");
+                    col_count += 1;
+                }
+            }
+        }
+        if col_count == 0 {
+            out.push_str("        string id PK\n");
+        }
+        out.push_str("    }\n");
+    }
+
+    for edge in store.edges() {
+        if edge.kind != EdgeKind::SchemaReferences {
+            continue;
+        }
+        let src = edge
+            .participants
+            .iter()
+            .find(|p| p.role == ParticipantRole::Subject)
+            .map(|p| p.node);
+        let dst = edge
+            .participants
+            .iter()
+            .find(|p| p.role == ParticipantRole::Object)
+            .map(|p| p.node);
+        if let (Some(s), Some(d)) = (src, dst)
+            && let (Some(sn), Some(dn)) = (id_to_ident.get(&s), id_to_ident.get(&d))
+        {
+            let lbl = sanitize_label(edge.label.strip_prefix("fk:").unwrap_or(&edge.label), 24);
+            let _ = writeln!(out, "    {dn} ||--o{{ {sn} : \"{lbl}\"");
+        }
+    }
+
+    out
+}
+
+fn sanitize_er_ident(raw: &str) -> String {
+    let clean: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if clean.is_empty() {
+        "TABLE".to_string()
+    } else {
+        clean
+    }
+}
+
 /// Generates a bi-temporal belief evolution timeline (`flowchart LR`) for a canonical claim slot.
 #[must_use]
 pub fn render_belief_timeline_mermaid(store: &HypergraphStore, slot_id: &str) -> String {
@@ -231,6 +546,21 @@ fn choose_mermaid_edge(
             let src = find_role(ParticipantRole::Subject).unwrap_or(members[0].0);
             let dst = find_role(ParticipantRole::Object).unwrap_or(members[1].0);
             (src, dst, "-->", "defines")
+        }
+        EdgeKind::CodeCalls => {
+            let src = find_role(ParticipantRole::Subject).unwrap_or(members[0].0);
+            let dst = find_role(ParticipantRole::Object).unwrap_or(members[1].0);
+            (src, dst, "-->", "calls")
+        }
+        EdgeKind::CodeExtends => {
+            let src = find_role(ParticipantRole::Subject).unwrap_or(members[0].0);
+            let dst = find_role(ParticipantRole::Object).unwrap_or(members[1].0);
+            (src, dst, "-->", "extends")
+        }
+        EdgeKind::SchemaReferences => {
+            let src = find_role(ParticipantRole::Subject).unwrap_or(members[0].0);
+            let dst = find_role(ParticipantRole::Object).unwrap_or(members[1].0);
+            (src, dst, "-->", "references")
         }
         _ => (members[0].0, members[1].0, "-->", kind.as_str()),
     }

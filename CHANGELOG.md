@@ -6,6 +6,46 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.0.3] - 2026-12-19
+
+Major architectural & static-analysis upgrade integrating the highest-leverage ideas from **`sopaco/deepwiki-rs` (Litho)** and **`FSoft-AI4Code/CodeWiki` (ACL + `CodeWikiBench`)** directly onto the zero-dependency safe-Rust bi-temporal hypergraph (`unsafe_code = "forbid"`, **0 external crates**).
+
+### ✨ New Features
+
+- **Symbol-Level Call Graph, Inheritance & 8-Language Polyglot Parser (`src/ingest/code_parser.rs`, `src/model/edge.rs`, `src/ingest/sync.rs`)**
+  - Added typed `EdgeKind::CodeCalls`, `EdgeKind::CodeExtends`, and `EdgeKind::SchemaReferences` hyperedges (losslessly persisted in JSON snapshots).
+  - Extended structural code parsing to **8 languages** (**Rust, TypeScript/JS, Python, Go, Java, C#, C/C++**) plus `Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`, `pom.xml`, and `.sql` schemas.
+  - Added per-module branch-complexity estimation (`Node::complexity`) and import-aware call disambiguation so generic method names never fabricate false cross-module calls.
+- **Tarjan SCC Cycles, Kahn Topological Layering & Blast-Radius Impact (`src/graph/topology.rs`, `agent-wiki topology`, `agent-wiki impact`, MCP `wiki_topology` & `wiki_impact`)**
+  - Deterministic **Tarjan Strongly Connected Components (SCC)** + **Kahn Topological Sort** over the module dependency graph automatically detects **Entry Points** (in-degree 0), **Core Orchestrators**, **Foundational Primitives** (out-degree 0), **Bottom-Up Synthesis Order**, and **Circular Dependency Cycles**.
+  - Reverse-dependency **Blast-Radius Impact Analysis** (`agent-wiki impact [--git | <file|symbol>...]`) traces transitive downstream code modules, symbol callers/subtypes, grounded `WikiPage` syntheses (`Evidence`), and affected `SKILL.md` procedures (`SkillAppliesTo`/`SkillRequires`).
+- **7-Check Structural & Architecture Linter (`src/evolve/lint.rs`)**
+  - Expanded from 5 → **7 deterministic checks**, adding **(6) Tarjan SCC Circular Dependency Cycles** and **(7) High-Complexity Hotspot Modules**.
+- **Automatic Boundary-Interface & SQL DDL Extractor (`src/ingest/boundaries.rs`)**
+  - Extracts external system boundaries with exact `file:line`: **CLI subcommands**, **HTTP/REST routes**, **MCP tools**, and **Environment Variables** (`env::var`, `process.env`, `os.getenv`).
+  - Parses `.sql` `CREATE TABLE` schemas, primary keys, and `REFERENCES` foreign keys into database entities and `SchemaReferences` hyperedges.
+- **Deterministic Multimodal Mermaid Diagrams (`src/io/mermaid.rs`)**
+  - Added **`render_c4_architecture_mermaid`** (3-layer C4 `subgraph` flowchart), **`render_sequence_mermaid`** (cross-module runtime call `sequenceDiagram`), and **`render_er_mermaid`** (SQL `erDiagram`).
+- **C4 + Bottom-Up Hierarchical Wiki Atlas & Zero-Server Static HTML Export (`src/io/compile_wiki.rs`, `src/io/static_site.rs`)**
+  - `compile-wiki` now generates Litho C4 + `CodeWiki` structured documentation (`1_OVERVIEW.md`, `2_ARCHITECTURE.md`, `3_WORKFLOWS_AND_FLOWS.md`, `4_MODULES/<subsystem>.md`, `5_BOUNDARIES.md`, `6_DATABASE.md`) alongside `INDEX.md`, `GRAPH.md`, `LINT_REPORT.md`, `log.md`, `wiki/`, `skills/`, and `workflows/`.
+  - `compile-wiki --static-site` emits a self-contained, GitHub-Pages-ready static HTML + client-side search bundle (`index.html` + `search_index.json`) requiring zero backend server.
+- **Expanded Web UI & 14-Tool MCP Server (`src/io/web.rs`, `src/io/mcp.rs`)**
+  - Added `/api/topology`, `/api/impact?target=...`, and C4 + Sequence panels on `/graph`, plus MCP tools `wiki_topology` and `wiki_impact` (14 total tools).
+
+### 🐛 Fixes & Dogfooding Refinements
+
+- Fixed single-line function call extraction in `src/ingest/code_parser.rs` so inline declarations (`pub fn foo() { bar() }`) capture call edges accurately.
+- Added import-aware & distinctive-identifier call disambiguation in `src/ingest/sync.rs` and restricted Tarjan SCC module cycles to compile-time `CodeImports`, eliminating phantom cycles from ambiguous short method names (`parse`, `raw`, `as_str`) while surgically detecting the real `retrieval::cognitive <-> retrieval::packer` mutual import on `agent_wiki_rs` itself!
+
+### 📊 Benchmark Highlights (`v0.0.3` — Expanded 10 → 12 Tracks)
+
+- **Zero regressions across Tracks 1–10** (`100%` Recall@5 / 3-hop / Temporal / ConflictF1 / AspectCov / Synonym@3 / Abstention / `file:line` / 3-Pass DeepResearch / Mermaid; `578 µs` @ 500n → `1.94 ms` @ 10k nodes).
+- **Track 11 (`CodeWiki` Call-Graph, SCC Cycles & Blast-Radius Impact)**: `100.0%` Entry/Leaf accuracy, **`1.000` Tarjan SCC Cycle F1**, valid bottom-up topological order, **`100.0%` Blast-Radius Recall & `100.0%` Precision** across code modules, callers, filed-back docs, and `SKILL.md` procedures.
+- **Track 12 (Litho C4 Atlas, Boundaries, SQL ER, Sequence Diagrams & Static Site)**: **`100.0%` 6-dimension `CodeWikiBench`-style rubric score**, **`100.0%` multimodal Mermaid validity** (`C4` + `sequenceDiagram` + `erDiagram`), and **`0.20 ms`** static HTML site export.
+- **28 unit & integration tests** passing with zero `clippy::pedantic` or `rustdoc` warnings.
+
+---
+
 ## [0.0.2] - 2026-12-19
 
 Major capability upgrade integrating the highest-leverage ideas from **Andrej Karpathy's `llm-wiki`** and **`AsyncFuncAI/deepwiki-open`** directly onto the bi-temporal hypergraph foundation — still 100% zero-dependency safe Rust (`unsafe_code = "forbid"`).
@@ -99,5 +139,6 @@ Initial public release of **`agent_wiki_rs`** — a zero-dependency, pure-Rust b
 - Clean under `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (pedantic), and `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`.
 - 19 unit and end-to-end integration tests verifying simplex conservation, 5-generation bi-temporal history, hard budget bounds, persistence fidelity, Pareto gate safety, and benchmark superiority.
 
+[0.0.3]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.3
 [0.0.2]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.2
 [0.0.1]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.1

@@ -122,6 +122,9 @@ pub fn save_full_snapshot(
             if let Some(ref loc) = n.source_loc {
                 fields.push(("source_loc", JsonValue::String(loc.clone())));
             }
+            if n.complexity > 0 {
+                fields.push(("complexity", JsonValue::Number(f64::from(n.complexity))));
+            }
             if let Some(ref c) = n.claim_key {
                 fields.push((
                     "claim",
@@ -367,6 +370,9 @@ pub fn load_full_snapshot(path: impl AsRef<Path>) -> Result<(HypergraphStore, Sy
 
             if let Some(loc) = item.field("source_loc").and_then(JsonValue::as_str) {
                 draft = draft.with_source_loc(loc);
+            }
+            if let Some(comp) = item.field("complexity").and_then(JsonValue::as_u64) {
+                draft = draft.with_complexity(comp as u32);
             }
             if let Some(claim) = item.field("claim") {
                 draft = draft.with_claim(ClaimKey::new(
@@ -679,6 +685,9 @@ fn parse_edge_kind(s: &str) -> EdgeKind {
         "community" => EdgeKind::Community,
         "code_imports" => EdgeKind::CodeImports,
         "code_defines" => EdgeKind::CodeDefines,
+        "code_calls" => EdgeKind::CodeCalls,
+        "code_extends" => EdgeKind::CodeExtends,
+        "schema_references" => EdgeKind::SchemaReferences,
         _ => EdgeKind::WikiLink,
     }
 }

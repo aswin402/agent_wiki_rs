@@ -551,6 +551,8 @@ pub struct Node {
     pub community_id: Option<u64>,
     /// Optional grounded source file/line citation (e.g., `"src/retrieval/packer.rs:42"`).
     pub source_loc: Option<String>,
+    /// Optional structural complexity metric (branch complexity proxy for code modules).
+    pub complexity: u32,
     /// Monotonic version counter incremented on revision/refinement.
     pub version: u32,
 }
@@ -588,6 +590,8 @@ pub struct NodeDraft {
     pub embedding: Option<Vec<f32>>,
     /// Optional grounded source file/line citation.
     pub source_loc: Option<String>,
+    /// Optional structural complexity metric for code modules.
+    pub complexity: u32,
 }
 
 impl NodeDraft {
@@ -615,6 +619,7 @@ impl NodeDraft {
             workflow_steps: Vec::new(),
             embedding: None,
             source_loc: None,
+            complexity: 0,
         }
     }
 
@@ -698,6 +703,13 @@ impl NodeDraft {
     #[must_use]
     pub fn with_source_loc(mut self, loc: impl Into<String>) -> Self {
         self.source_loc = Some(loc.into());
+        self
+    }
+
+    /// Attaches a structural branch complexity score (used on synced code modules).
+    #[must_use]
+    pub const fn with_complexity(mut self, complexity: u32) -> Self {
+        self.complexity = complexity;
         self
     }
 }

@@ -33,6 +33,12 @@ pub enum EdgeKind {
     CodeImports,
     /// Structural code ownership: source file/module defines a symbol (`file:line`).
     CodeDefines,
+    /// Symbol-level call graph edge: caller symbol/module invokes callee symbol.
+    CodeCalls,
+    /// Inheritance / trait implementation edge: subtype/struct implements or extends base type.
+    CodeExtends,
+    /// Database schema foreign-key relationship: child table references parent table.
+    SchemaReferences,
 }
 
 impl EdgeKind {
@@ -42,10 +48,10 @@ impl EdgeKind {
         match self {
             Self::FactRelation => 1.25,
             Self::SkillAppliesTo => 1.35,
-            Self::SkillRequires => 1.20,
+            Self::SkillRequires | Self::CodeCalls => 1.20,
             Self::WorkflowStep => 1.30,
-            Self::WikiLink => 1.10,
-            Self::CodeImports => 1.15,
+            Self::WikiLink | Self::SchemaReferences => 1.10,
+            Self::CodeImports | Self::CodeExtends => 1.15,
             Self::CodeDefines => 1.05,
             Self::Supports => 1.00,
             Self::Evidence => 0.85,
@@ -75,6 +81,9 @@ impl EdgeKind {
             Self::Community => "community",
             Self::CodeImports => "code_imports",
             Self::CodeDefines => "code_defines",
+            Self::CodeCalls => "code_calls",
+            Self::CodeExtends => "code_extends",
+            Self::SchemaReferences => "schema_references",
         }
     }
 }

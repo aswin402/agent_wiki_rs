@@ -1,11 +1,16 @@
 //! Autonomous ingestion and structured extraction for Markdown docs, `SKILL.md` / `AGENTS.md`
-//! workspaces, and multi-session conversational/agent transcripts.
+//! workspaces, polyglot source code, external boundaries/SQL schemas, and multi-session transcripts.
 
+pub mod boundaries;
 pub mod code_parser;
 pub mod markdown_parser;
 pub mod sync;
 pub mod transcript;
 
+pub use boundaries::{
+    BoundaryInterface, BoundaryKind, SqlColumn, SqlForeignKey, SqlTable, extract_boundaries,
+    is_sql_file, parse_sql_schema,
+};
 pub use code_parser::{CodeSymbol, ParsedCodeFile, is_supported_code_file, parse_code_file};
 pub use markdown_parser::{ParsedDoc, parse_markdown_doc};
 pub use sync::{SyncManifest, SyncReport, sync_directory};

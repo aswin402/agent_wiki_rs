@@ -1,16 +1,13 @@
-//! CLI runner for the 10-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 12-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
 
 fn main() {
-    let summary = run_all_benchmarks(
-        RetrievalWeights::default(),
-        "AgentWiki v7 (Code+Lint+Research)",
-    );
+    let summary = run_all_benchmarks(RetrievalWeights::default(), "AgentWiki v8 (C4+SCC+Impact)");
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 10-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 12-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -205,5 +202,42 @@ fn main() {
         t10.compile_concise_ms,
         t10.compile_comprehensive_ms,
         t10.compiled_pages
+    );
+
+    let t11 = &summary.track11_topology_impact;
+    println!(
+        "\nTRACK 11: CodeWiki Call-Graph, Tarjan SCC Cycles, Entry Points & Blast-Radius Impact"
+    );
+    println!("{}", "-".repeat(84));
+    println!(
+        "  Calls/Extends wired: {} | Entry/Leaf Acc: {:.1}% | SCC Cycle F1: {:.3} | Bottom-Up Valid: {}",
+        t11.calls_and_extends_wired,
+        t11.entry_leaf_acc * 100.0,
+        t11.cycle_detection_f1,
+        t11.bottom_up_order_valid
+    );
+    println!(
+        "  Blast-Radius Impact (code + wiki + SKILL.md): Recall {:.1}% | Precision {:.1}%",
+        t11.blast_radius_recall * 100.0,
+        t11.blast_radius_precision * 100.0
+    );
+
+    let t12 = &summary.track12_c4_codewiki;
+    println!(
+        "\nTRACK 12: Litho C4 Atlas, Boundaries, SQL ER, Sequence Diagrams & Static HTML Site"
+    );
+    println!("{}", "-".repeat(84));
+    println!(
+        "  Boundaries detected: {} | SQL tables: {} | Subsystems synthesized: {} | 6-Dim Rubric: {:.1}%",
+        t12.boundaries_detected,
+        t12.sql_tables_extracted,
+        t12.subsystems_synthesized,
+        t12.rubric_score * 100.0
+    );
+    println!(
+        "  Multimodal Mermaid Valid (C4 + Sequence + ER): {:.1}% | Static HTML site: {:.2}ms ({} entries)",
+        t12.multimodal_mermaid_valid_rate * 100.0,
+        t12.static_site_ms,
+        t12.static_site_entries
     );
 }

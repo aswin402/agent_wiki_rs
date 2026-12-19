@@ -16,7 +16,8 @@ use crate::error::Result;
 use crate::evolve::LintConfig;
 use crate::io::json::JsonValue;
 use crate::io::mermaid::{
-    render_architecture_mermaid, render_subgraph_mermaid, render_workflow_mermaid,
+    render_architecture_mermaid, render_c4_architecture_mermaid, render_sequence_mermaid,
+    render_subgraph_mermaid, render_workflow_mermaid,
 };
 use crate::model::{NodeId, NodeKind, NodeStatus, ResolutionTier, Timestamp};
 use crate::retrieval::{DeepResearchConfig, QueryRequest};
@@ -168,12 +169,42 @@ pub fn handle_http_request(
             HttpResponse::json(&api_research_json(wiki, &q, budget, now))
         }
         "/api/lint" => HttpResponse::json(&api_lint_json(wiki, now)),
+        "/api/topology" => HttpResponse::json(&api_topology_json(wiki)),
+        "/api/impact" => {
+            let target = query_param(query_str, "target").unwrap_or_default();
+            let targets: Vec<String> = target
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let rep = wiki.impact(&targets, 6);
+            HttpResponse::json(&JsonValue::object(vec![
+                ("seeds", JsonValue::Number(rep.seed_nodes.len() as f64)),
+                (
+                    "total_impacted",
+                    JsonValue::Number(rep.total_impacted() as f64),
+                ),
+                (
+                    "impacted_modules",
+                    JsonValue::Number(rep.impacted_modules.len() as f64),
+                ),
+                (
+                    "impacted_skills",
+                    JsonValue::Number(rep.impacted_skills.len() as f64),
+                ),
+                ("markdown", JsonValue::String(rep.to_markdown(&wiki.store))),
+            ]))
+        }
         "/api/graph" => {
             let mermaid = render_architecture_mermaid(&wiki.store, 32);
+            let c4 = render_c4_architecture_mermaid(&wiki.store, 10);
+            let sequence = render_sequence_mermaid(&wiki.store, 16);
             HttpResponse::json(&JsonValue::object(vec![
                 ("nodes", JsonValue::Number(wiki.store.node_count() as f64)),
                 ("edges", JsonValue::Number(wiki.store.edge_count() as f64)),
                 ("mermaid", JsonValue::String(mermaid)),
+                ("c4_mermaid", JsonValue::String(c4)),
+                ("sequence_mermaid", JsonValue::String(sequence)),
             ]))
         }
         p if p.starts_with("/node/") => {
@@ -338,7 +369,38 @@ fn api_lint_json(wiki: &AgentWiki, now: Timestamp) -> JsonValue {
             "disputed",
             JsonValue::Number(rep.disputed_nodes.len() as f64),
         ),
+        (
+            "dependency_cycles",
+            JsonValue::Number(rep.dependency_cycles.len() as f64),
+        ),
+        (
+            "complex_modules",
+            JsonValue::Number(rep.complex_modules.len() as f64),
+        ),
         ("markdown", JsonValue::String(rep.to_markdown(&wiki.store))),
+    ])
+}
+
+fn api_topology_json(wiki: &AgentWiki) -> JsonValue {
+    let topo = wiki.topology();
+    JsonValue::object(vec![
+        ("modules", JsonValue::Number(topo.modules.len() as f64)),
+        (
+            "entry_points",
+            JsonValue::Number(topo.entry_points.len() as f64),
+        ),
+        (
+            "leaf_primitives",
+            JsonValue::Number(topo.leaf_primitives.len() as f64),
+        ),
+        (
+            "dependency_cycles",
+            JsonValue::Number(topo.dependency_cycles.len() as f64),
+        ),
+        (
+            "subsystems",
+            JsonValue::Number(topo.subsystems.len() as f64),
+        ),
     ])
 }
 
@@ -514,15 +576,27 @@ fn render_node_page_html(wiki: &AgentWiki, nid: NodeId, now: Timestamp) -> Strin
 }
 
 fn render_graph_page_html(wiki: &AgentWiki) -> String {
+    let c4 = render_c4_architecture_mermaid(&wiki.store, 10);
+    let seq = render_sequence_mermaid(&wiki.store, 16);
     let diagram = render_architecture_mermaid(&wiki.store, 32);
     let body = format!(
         r#"<div class="panel">
-  <h2>Global Hypergraph Architecture</h2>
-  <p class="muted">Deterministic Mermaid diagram derived directly from verified hyperedges ({} nodes, {} edges).</p>
+  <h2>C4 Layered Architecture</h2>
+  <p class="muted">Topological Entry Points &rarr; Core Subsystems &rarr; Foundational Primitives ({} nodes, {} edges).</p>
+  <pre class="mermaid">{}</pre>
+</div>
+<div class="panel">
+  <h2>Cross-Module Call Sequence</h2>
+  <pre class="mermaid">{}</pre>
+</div>
+<div class="panel">
+  <h2>Global Hypergraph Hub Map</h2>
   <pre class="mermaid">{}</pre>
 </div>"#,
         wiki.store.node_count(),
         wiki.store.edge_count(),
+        escape_html(&c4),
+        escape_html(&seq),
         escape_html(&diagram)
     );
     wrap_layout("Architecture Graph", &body)

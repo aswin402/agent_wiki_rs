@@ -1,13 +1,14 @@
-//! Auto-Compiled Codebase Wiki Generator (`DeepWiki-Open` + Karpathy `llm-wiki` + Obsidian/Dataview).
+//! Auto-Compiled C4 + Bottom-Up Hierarchical Codebase Wiki Generator
+//! (`DeepWiki-Open` + `deepwiki-rs` / Litho C4 + `CodeWiki` Bottom-Up Module Tree + Karpathy `llm-wiki`).
 //!
-//! Compiles the bi-temporal hypergraph into a structured, importance-ranked wiki tree supporting
-//! `Concise` (`L1`) and `Comprehensive` (`L2`) verbosity modes:
-//! - Categorized `INDEX.md` with importance tiers (`High` / `Medium` / `Standard`)
-//! - Chronological append-only `log.md`
-//! - Auto-generated Mermaid `GRAPH.md` architecture map
-//! - Live 5-check `LINT_REPORT.md`
-//! - Obsidian/Dataview-ready `wiki/*.md` pages with embedded local Mermaid neighborhood diagrams
-//! - `skills/*/SKILL.md` and `workflows/*.md` (with `flowchart LR` step diagrams)
+//! Compiles the bi-temporal hypergraph into a structured, importance-ranked architectural atlas:
+//! - `1_OVERVIEW.md` (Project summary, tech stack, entry points, C4 diagram)
+//! - `2_ARCHITECTURE.md` (Topological layers, Tarjan SCC cycle audit, C4 subgraph diagram)
+//! - `3_WORKFLOWS_AND_FLOWS.md` (Cross-module `sequenceDiagram` + procedural workflow diagrams)
+//! - `4_MODULES/<subsystem>.md` (Bottom-up hierarchical subsystem synthesis pages)
+//! - `5_BOUNDARIES.md` (CLI / HTTP / MCP / Env external interfaces with `file:line`)
+//! - `6_DATABASE.md` (SQL schema catalog + deterministic Mermaid `erDiagram`, when schemas exist)
+//! - Plus `INDEX.md`, `log.md`, `GRAPH.md`, `LINT_REPORT.md`, `wiki/*.md`, `skills/*/SKILL.md`, `workflows/*.md`
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -16,9 +17,10 @@ use std::path::Path;
 
 use crate::error::Result;
 use crate::evolve::{LintConfig, run_structural_lint};
-use crate::graph::HypergraphStore;
+use crate::graph::{DEFAULT_COMPLEXITY_THRESHOLD, HypergraphStore, analyze_topology};
 use crate::io::mermaid::{
-    render_architecture_mermaid, render_subgraph_mermaid, render_workflow_mermaid,
+    render_architecture_mermaid, render_c4_architecture_mermaid, render_er_mermaid,
+    render_sequence_mermaid, render_subgraph_mermaid, render_workflow_mermaid,
 };
 use crate::model::{NodeId, NodeKind, NodeStatus, ResolutionTier, Timestamp};
 
@@ -34,15 +36,19 @@ pub enum WikiVerbosity {
 /// Summary returned by [`compile_wiki_tree`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CompileWikiReport {
-    /// Total Markdown pages emitted (`wiki/`, `skills/`, `workflows/`, `raw/`).
+    /// Total Markdown pages emitted (`wiki/`, `skills/`, `workflows/`, `raw/`, `4_MODULES/`).
     pub pages_written: usize,
+    /// Number of top-level C4 architectural atlas documents generated (`1_OVERVIEW.md`..`6_DATABASE.md`).
+    pub c4_docs_written: usize,
+    /// Number of bottom-up subsystem synthesis pages generated under `4_MODULES/`.
+    pub subsystems_synthesized: usize,
     /// Number of embedded Mermaid diagrams generated.
     pub diagrams_generated: usize,
     /// Structural lint health score percentage (`0..=100`).
     pub lint_health_pct: u8,
 }
 
-/// Compiles `store` into an Obsidian/`DeepWiki-Open`/Karpathy-ready wiki directory at `out_dir`.
+/// Compiles `store` into an Obsidian/`DeepWiki-Open`/Litho-C4/`CodeWiki` wiki directory at `out_dir`.
 pub fn compile_wiki_tree(
     store: &mut HypergraphStore,
     out_dir: impl AsRef<Path>,
@@ -54,6 +60,7 @@ pub fn compile_wiki_tree(
     fs::create_dir_all(root.join("wiki"))?;
     fs::create_dir_all(root.join("skills"))?;
     fs::create_dir_all(root.join("workflows"))?;
+    fs::create_dir_all(root.join("4_MODULES"))?;
 
     // Compute simple structural centrality (degree + kind priority) for DeepWiki-style importance tiers.
     let mut degrees: BTreeMap<NodeId, usize> = BTreeMap::new();
@@ -260,29 +267,244 @@ pub fn compile_wiki_tree(
         pages_written += 1;
     }
 
-    // Emit GRAPH.md (global Mermaid architecture map).
+    // Emit GRAPH.md (C4 layered + global Mermaid architecture map).
     let arch_mermaid = render_architecture_mermaid(store, 28);
-    diagrams_generated += 1;
+    let c4_mermaid = render_c4_architecture_mermaid(store, 10);
+    let seq_mermaid = render_sequence_mermaid(store, 16);
+    diagrams_generated += 3;
     fs::write(
         root.join("GRAPH.md"),
-        format!("# AgentWiki Architecture Graph\n\n```mermaid\n{arch_mermaid}```\n"),
+        format!(
+            "# AgentWiki Architecture Graph\n\n## C4 Layered Architecture\n\n```mermaid\n{c4_mermaid}```\n\n## Global Hypergraph Hub Map\n\n```mermaid\n{arch_mermaid}```\n"
+        ),
     )?;
 
-    // Emit LINT_REPORT.md (5-check structural health report).
+    // Emit LINT_REPORT.md (7-check structural health report).
     let lint_report = run_structural_lint(store, now, LintConfig::default());
     let lint_health_pct = (lint_report.health_score() * 100.0).round() as u8;
     fs::write(root.join("LINT_REPORT.md"), lint_report.to_markdown(store))?;
 
-    // Emit categorized INDEX.md (Karpathy + DeepWiki-Open + Obsidian-ready!).
+    // Emit Litho C4 + CodeWiki Bottom-Up Hierarchical Atlas (`1_OVERVIEW.md`..`6_DATABASE.md` + `4_MODULES/`).
+    let topo = analyze_topology(store, DEFAULT_COMPLEXITY_THRESHOLD);
+    let mut c4_docs_written = 0_usize;
+    let mut subsystems_synthesized = 0_usize;
+
+    // 1_OVERVIEW.md
+    let mut overview = format!(
+        "# 1. Project Overview\n\n\
+         - **Active Nodes:** {} | **Hyperedges:** {} | **Code Modules:** {} | **Subsystems:** {} | **Health:** {}%\n\
+         - **Entry Points:** {} | **Leaf Primitives:** {} | **Dependency Cycles:** {}\n\n\
+         ## Entry Points (Zero-In-Degree Topological Roots)\n",
+        store.node_count(),
+        store.edge_count(),
+        topo.modules.len(),
+        topo.subsystems.len(),
+        lint_health_pct,
+        topo.entry_points.len(),
+        topo.leaf_primitives.len(),
+        topo.dependency_cycles.len(),
+    );
+    if topo.entry_points.is_empty() {
+        overview.push_str("- _(No source-code entry points indexed yet)_\n");
+    } else {
+        for &eid in &topo.entry_points {
+            if let Some(n) = store.node(eid) {
+                let loc = n
+                    .source_loc
+                    .as_deref()
+                    .map_or(String::new(), |l| format!(" (`{l}`)"));
+                let _ = writeln!(overview, "- **{}**{loc} — {}", n.title, n.content.digest);
+            }
+        }
+    }
+    let _ = writeln!(
+        overview,
+        "\n## System Context & C4 Layer Map\n\n```mermaid\n{c4_mermaid}```\n"
+    );
+    fs::write(root.join("1_OVERVIEW.md"), overview)?;
+    c4_docs_written += 1;
+
+    // 2_ARCHITECTURE.md
+    let mut arch_doc = format!(
+        "# 2. Architecture Overview (C4 & Topological Layers)\n\n\
+         ```mermaid\n{c4_mermaid}```\n\n\
+         ## Module Dependency Layer Matrix\n\n\
+         | Module | Subsystem | Layer | Fan-In | Fan-Out | Depth | Complexity |\n\
+         |---|---|---|---:|---:|---:|---:|\n"
+    );
+    for m in &topo.modules {
+        let _ = writeln!(
+            arch_doc,
+            "| {} | `{}` | `{}` | {} | {} | {} | {} |",
+            m.title,
+            m.subsystem,
+            m.layer.as_str(),
+            m.fan_in,
+            m.fan_out,
+            m.bottom_up_depth,
+            m.complexity
+        );
+    }
+    if !topo.dependency_cycles.is_empty() {
+        arch_doc.push_str("\n## Circular Dependency Cycles (Tarjan SCC)\n");
+        for cyc in &topo.dependency_cycles {
+            let names: Vec<String> = cyc
+                .iter()
+                .filter_map(|&id| store.node(id).map(|n| n.title.clone()))
+                .collect();
+            let _ = writeln!(arch_doc, "- Cycle: {}", names.join(" <-> "));
+        }
+    }
+    fs::write(root.join("2_ARCHITECTURE.md"), arch_doc)?;
+    c4_docs_written += 1;
+
+    // 3_WORKFLOWS_AND_FLOWS.md
+    let mut flows_doc = format!(
+        "# 3. Workflows & Cross-Module Call Flows\n\n\
+         ## Runtime Call Sequence (`CodeCalls` & `CodeImports`)\n\n\
+         ```mermaid\n{seq_mermaid}```\n"
+    );
+    let wf_nodes: Vec<_> = store
+        .nodes()
+        .filter(|n| n.status == NodeStatus::Active && n.kind == NodeKind::Workflow)
+        .collect();
+    if !wf_nodes.is_empty() {
+        flows_doc.push_str("\n## Procedural Workflows\n");
+        for wf in wf_nodes {
+            let d = render_workflow_mermaid(wf);
+            diagrams_generated += 1;
+            let _ = writeln!(flows_doc, "\n### {}\n\n```mermaid\n{d}```\n", wf.title);
+        }
+    }
+    fs::write(root.join("3_WORKFLOWS_AND_FLOWS.md"), flows_doc)?;
+    c4_docs_written += 1;
+
+    // 4_MODULES/<subsystem>.md (CodeWiki-style Bottom-Up Hierarchical Subsystem Pages!)
+    let mut subsystem_links = Vec::new();
+    for (sub_name, mod_ids) in &topo.subsystems {
+        let sub_slug = slugify(sub_name);
+        let rel = format!("4_MODULES/{sub_slug}.md");
+        let sub_diagram = render_subgraph_mermaid(store, mod_ids, 24);
+        diagrams_generated += 1;
+        let mut sub_md = format!(
+            "# Subsystem Deep Dive: `{sub_name}`\n\n\
+             - **Modules:** {}\n\n\
+             ## Subsystem Dependency Graph\n\n```mermaid\n{sub_diagram}```\n\n\
+             ## Constituent Modules (Bottom-Up Order)\n",
+            mod_ids.len()
+        );
+        let mut ordered = mod_ids.clone();
+        ordered.sort_by_key(|id| {
+            topo.bottom_up_order
+                .iter()
+                .position(|x| x == id)
+                .unwrap_or(usize::MAX)
+        });
+        for mid in ordered {
+            if let Some(mnode) = store.node(mid) {
+                let loc = mnode
+                    .source_loc
+                    .as_deref()
+                    .map_or(String::new(), |l| format!(" (`{l}`)"));
+                let _ = writeln!(
+                    sub_md,
+                    "\n### {}{loc}\n\n{}\n",
+                    mnode.title,
+                    mnode.content.text(tier)
+                );
+            }
+        }
+        fs::write(root.join(&rel), sub_md)?;
+        subsystem_links.push((sub_name.clone(), rel, mod_ids.len()));
+        subsystems_synthesized += 1;
+        pages_written += 1;
+    }
+
+    // 5_BOUNDARIES.md (Litho Boundary-Interfaces: CLI / HTTP / MCP / Env)
+    let boundaries: Vec<_> = store
+        .nodes()
+        .filter(|n| n.status == NodeStatus::Active && n.tags.iter().any(|t| t == "boundary"))
+        .collect();
+    let mut b_doc = format!(
+        "# 5. Boundary Interfaces (CLI, HTTP, MCP & Environment)\n\n\
+         - **Detected External Interfaces:** {}\n",
+        boundaries.len()
+    );
+    for (kind_tag, heading) in [
+        ("cli", "CLI Subcommands"),
+        ("http", "HTTP / REST Routes"),
+        ("mcp", "MCP JSON-RPC Tools"),
+        ("env", "Environment Variables"),
+    ] {
+        let items: Vec<_> = boundaries
+            .iter()
+            .filter(|n| n.tags.iter().any(|t| t == kind_tag))
+            .collect();
+        if !items.is_empty() {
+            let _ = writeln!(b_doc, "\n## {heading}\n");
+            for item in items {
+                let loc = item.source_loc.as_deref().unwrap_or("unknown");
+                let _ = writeln!(
+                    b_doc,
+                    "- **{}** (`{loc}`) — {}",
+                    item.title, item.content.digest
+                );
+            }
+        }
+    }
+    fs::write(root.join("5_BOUNDARIES.md"), b_doc)?;
+    c4_docs_written += 1;
+
+    // 6_DATABASE.md (SQL tables + deterministic Mermaid `erDiagram`)
+    let sql_tables: Vec<_> = store
+        .nodes()
+        .filter(|n| n.status == NodeStatus::Active && n.tags.iter().any(|t| t == "sql-table"))
+        .collect();
+    let has_db = !sql_tables.is_empty();
+    if has_db {
+        let er = render_er_mermaid(store);
+        diagrams_generated += 1;
+        let mut db_doc = format!(
+            "# 6. Database Overview & Entity-Relationship Schema\n\n\
+             - **Indexed SQL Tables:** {}\n\n\
+             ## Entity-Relationship Diagram\n\n```mermaid\n{er}```\n\n\
+             ## Table Catalog\n",
+            sql_tables.len()
+        );
+        for tbl in sql_tables {
+            let loc = tbl.source_loc.as_deref().unwrap_or("unknown");
+            let _ = writeln!(
+                db_doc,
+                "\n### {} (`{loc}`)\n\n{}\n",
+                tbl.title, tbl.content.full
+            );
+        }
+        fs::write(root.join("6_DATABASE.md"), db_doc)?;
+        c4_docs_written += 1;
+    }
+
+    // Emit categorized INDEX.md (Karpathy + DeepWiki-Open + Litho C4 + CodeWiki!).
+    let db_nav = if has_db {
+        " · [6. Database](6_DATABASE.md)"
+    } else {
+        ""
+    };
     let mut index = format!(
         "# AgentWiki Compiled Index\n\n\
          - **Mode:** {:?} | **Nodes:** {} | **Hyperedges:** {} | **Health:** {}%\n\
-         - **Navigation:** [Architecture Graph](GRAPH.md) · [Operation Log](log.md) · [Lint Report](LINT_REPORT.md)\n",
+         - **C4 Atlas:** [1. Overview](1_OVERVIEW.md) · [2. Architecture](2_ARCHITECTURE.md) · [3. Workflows & Call Flows](3_WORKFLOWS_AND_FLOWS.md) · [5. Boundaries](5_BOUNDARIES.md){db_nav}\n\
+         - **Operations:** [Architecture Graph](GRAPH.md) · [Operation Log](log.md) · [Lint Report](LINT_REPORT.md)\n",
         verbosity,
         store.node_count(),
         store.edge_count(),
         lint_health_pct
     );
+    if !subsystem_links.is_empty() {
+        index.push_str("\n## 4. Subsystem Deep Dives (Bottom-Up Module Tree)\n\n");
+        for (name, path, count) in &subsystem_links {
+            let _ = writeln!(index, "- **[{name}]({path})** — {count} code modules");
+        }
+    }
     write_index_section(&mut index, "Wiki Synthesis Pages", &mut cat_wiki);
     write_index_section(&mut index, "Codebase Modules", &mut cat_modules);
     write_index_section(&mut index, "Procedural Skills", &mut cat_skills);
@@ -294,13 +516,17 @@ pub fn compile_wiki_tree(
     store.record_log(
         now,
         "compile-wiki",
-        format!("Compiled {:?} wiki to {}", verbosity, root.display()),
-        format!("pages={pages_written}, diagrams={diagrams_generated}, health={lint_health_pct}%"),
+        format!("Compiled {:?} C4 wiki to {}", verbosity, root.display()),
+        format!(
+            "pages={pages_written}, c4_docs={c4_docs_written}, subsystems={subsystems_synthesized}, diagrams={diagrams_generated}, health={lint_health_pct}%"
+        ),
     );
     fs::write(root.join("log.md"), store.render_log_md())?;
 
     Ok(CompileWikiReport {
         pages_written,
+        c4_docs_written,
+        subsystems_synthesized,
         diagrams_generated,
         lint_health_pct,
     })

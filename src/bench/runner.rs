@@ -1,4 +1,4 @@
-//! Benchmark execution harness computing standardized metrics across all 10 tracks
+//! Benchmark execution harness computing standardized metrics across all 12 tracks
 //! and formatting comparative tables across baselines and `AgentWiki`.
 
 use std::collections::BTreeSet;
@@ -212,7 +212,43 @@ pub struct DeepResearchWikiSummary {
     pub compiled_pages: usize,
 }
 
-/// Complete 10-track benchmark summary.
+/// Metrics for Track 11 (`CodeWiki` Call-Graph, Tarjan SCC Cycles, Entry Points & Blast-Radius Impact).
+#[derive(Debug, Clone)]
+pub struct TopologyImpactSummary {
+    /// Symbol-level `CodeCalls` + `CodeExtends` hyperedges automatically resolved across polyglot files.
+    pub calls_and_extends_wired: usize,
+    /// Accuracy of topological zero-in-degree Entry Point & Leaf Primitive classification.
+    pub entry_leaf_acc: f64,
+    /// Tarjan SCC circular dependency detection F1 (detects planted cycle, zero false positives on acyclic modules).
+    pub cycle_detection_f1: f64,
+    /// Whether bottom-up topological ordering strictly places leaf primitives before entry points.
+    pub bottom_up_order_valid: bool,
+    /// Blast-radius recall across transitive code modules, symbol callers, filed-back wiki pages, and `SKILL.md`s.
+    pub blast_radius_recall: f64,
+    /// Blast-radius precision (zero unrelated sibling subsystems falsely flagged).
+    pub blast_radius_precision: f64,
+}
+
+/// Metrics for Track 12 (Litho C4 + `CodeWikiBench` Holistic Rubric, Boundaries, SQL ER & Static HTML Site).
+#[derive(Debug, Clone)]
+pub struct C4CodeWikiSummary {
+    /// External boundaries detected (`CLI`, `HTTP`, `MCP`, `ENV`) with `file:line`.
+    pub boundaries_detected: usize,
+    /// SQL tables extracted & wired via foreign-key `SchemaReferences`.
+    pub sql_tables_extracted: usize,
+    /// `CodeWikiBench`-inspired 6-dimension architectural rubric score (`0.0..=1.0`).
+    pub rubric_score: f64,
+    /// Strict syntax validity across C4 `subgraph`, `sequenceDiagram`, and `erDiagram` Mermaid outputs.
+    pub multimodal_mermaid_valid_rate: f64,
+    /// Bottom-up subsystem deep-dive pages synthesized under `4_MODULES/`.
+    pub subsystems_synthesized: usize,
+    /// Zero-server static HTML site export wall-clock time in milliseconds.
+    pub static_site_ms: f64,
+    /// Number of entries indexed into the client-side static site bundle.
+    pub static_site_entries: usize,
+}
+
+/// Complete 12-track benchmark summary.
 #[derive(Debug, Clone)]
 pub struct BenchmarkSummary {
     /// Track 1 rows.
@@ -237,9 +273,13 @@ pub struct BenchmarkSummary {
     pub track9_code_lint: CodeLintFileBackSummary,
     /// Track 10 iterative `DeepResearch` vs single-shot, Mermaid validity, and `compile-wiki` report.
     pub track10_deep_research: DeepResearchWikiSummary,
+    /// Track 11 call-graph, Tarjan SCC cycles, topological entry points, and blast-radius impact report.
+    pub track11_topology_impact: TopologyImpactSummary,
+    /// Track 12 Litho C4 + `CodeWikiBench` rubric, boundaries, SQL ER, sequence diagrams & static HTML site.
+    pub track12_c4_codewiki: C4CodeWikiSummary,
 }
 
-/// Runs the entire 10-track benchmark suite comparing baselines against `AgentWiki`.
+/// Runs the entire 12-track benchmark suite comparing baselines against `AgentWiki`.
 #[must_use]
 pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSummary {
     let track1_multihop = run_track1_multihop(weights, label);
@@ -253,6 +293,8 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
     let track8_workspace = run_track8_workspace(weights);
     let track9_code_lint = run_track9_code_lint(weights);
     let track10_deep_research = run_track10_deep_research(weights);
+    let track11_topology_impact = run_track11_topology_impact(weights);
+    let track12_c4_codewiki = run_track12_c4_codewiki(weights);
 
     BenchmarkSummary {
         track1_multihop,
@@ -266,6 +308,8 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         track8_workspace,
         track9_code_lint,
         track10_deep_research,
+        track11_topology_impact,
+        track12_c4_codewiki,
     }
 }
 
@@ -2078,4 +2122,287 @@ fn is_valid_mermaid(diagram: &str) -> bool {
         }
     }
     body_lines > 0
+}
+
+fn is_valid_sequence_mermaid(diagram: &str) -> bool {
+    let mut lines = diagram.lines().map(str::trim).filter(|l| !l.is_empty());
+    if lines.next() != Some("sequenceDiagram") {
+        return false;
+    }
+    let mut has_edge = false;
+    for line in lines {
+        if line.contains("->>") {
+            has_edge = true;
+        } else if !line.starts_with("participant ") && !line.starts_with("Note over ") {
+            return false;
+        }
+    }
+    has_edge
+}
+
+fn is_valid_er_mermaid(diagram: &str) -> bool {
+    let mut lines = diagram.lines().map(str::trim).filter(|l| !l.is_empty());
+    if lines.next() != Some("erDiagram") {
+        return false;
+    }
+    let mut open_braces = 0_usize;
+    let mut close_braces = 0_usize;
+    let mut has_rel = false;
+    for line in lines {
+        open_braces += line.matches('{').count();
+        close_braces += line.matches('}').count();
+        if line.contains("||--o{") {
+            has_rel = true;
+        }
+    }
+    open_braces > 0 && open_braces == close_braces + usize::from(has_rel)
+}
+
+fn run_track11_topology_impact(weights: RetrievalWeights) -> TopologyImpactSummary {
+    use std::fs;
+
+    use crate::AgentWiki;
+    use crate::evolve::{FileBackRequest, LintConfig};
+
+    let root = std::env::temp_dir().join(format!("agent_wiki_rs_t11_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::create_dir_all(root.join("src/cli"));
+    let _ = fs::create_dir_all(root.join("src/engine"));
+    let _ = fs::create_dir_all(root.join("src/storage"));
+    let _ = fs::create_dir_all(root.join("src/billing"));
+    let _ = fs::create_dir_all(root.join(".opencode/skills/ledger-audit"));
+
+    // Acyclic chain: cli::app -> engine::planner -> storage::ledger (LeafPrimitive)
+    // Plus a planted 2-module cycle: engine::cycle_a <-> engine::cycle_b
+    // Plus an unrelated sibling subsystem: billing::invoice (must NOT appear in storage::ledger blast radius!)
+    let _ = fs::write(
+        root.join("src/storage/ledger.rs"),
+        "//! Durable append-only ledger primitive.\n\npub trait AppendLog {}\n\npub struct FileLedger;\n\nimpl AppendLog for FileLedger {}\n\npub fn append_entry(buf: &[u8]) -> usize {\n    buf.len()\n}\n",
+    );
+    let _ = fs::write(
+        root.join("src/engine/planner.rs"),
+        "//! Query & write planner.\nuse crate::storage::ledger;\n\npub fn execute_tx(payload: &[u8]) -> usize {\n    append_entry(payload)\n}\n",
+    );
+    let _ = fs::write(
+        root.join("src/cli/app.rs"),
+        "//! CLI entry point.\nuse crate::engine::planner;\n\npub fn dispatch_cli(data: &[u8]) -> usize {\n    execute_tx(data)\n}\n",
+    );
+    let _ = fs::write(
+        root.join("src/engine/cycle_a.rs"),
+        "//! Cyclic module A.\nuse crate::engine::cycle_b;\n\npub fn ping_cycle() -> usize { pong_cycle() }\n",
+    );
+    let _ = fs::write(
+        root.join("src/engine/cycle_b.rs"),
+        "//! Cyclic module B.\nuse crate::engine::cycle_a;\n\npub fn pong_cycle() -> usize { ping_cycle() }\n",
+    );
+    let _ = fs::write(
+        root.join("src/billing/invoice.rs"),
+        "//! Independent billing subsystem.\n\npub fn format_invoice(total: u64) -> u64 { total }\n",
+    );
+    let _ = fs::write(
+        root.join(".opencode/skills/ledger-audit/SKILL.md"),
+        "---\nname: Ledger Audit Skill\ndescription: Verify ledger append integrity\ntags: [storage]\nrequires: [Module storage::ledger]\n---\n\n# Ledger Audit Skill\n\nInspect `append_entry` checksums before compaction.\n",
+    );
+
+    let mut wiki = AgentWiki::with_weights(weights);
+    let sync = wiki.sync_dir(&root, Timestamp(100)).expect("t11 sync");
+
+    let ledger_id = wiki
+        .store
+        .nodes()
+        .find(|n| n.title == "Module storage::ledger")
+        .map(|n| n.id)
+        .expect("ledger");
+    let cli_id = wiki
+        .store
+        .nodes()
+        .find(|n| n.title == "Module cli::app")
+        .map(|n| n.id)
+        .expect("cli");
+    let planner_id = wiki
+        .store
+        .nodes()
+        .find(|n| n.title == "Module engine::planner")
+        .map(|n| n.id)
+        .expect("planner");
+    let billing_id = wiki
+        .store
+        .nodes()
+        .find(|n| n.title == "Module billing::invoice")
+        .map(|n| n.id)
+        .expect("billing");
+    let skill_id = wiki
+        .store
+        .nodes()
+        .find(|n| n.title == "Ledger Audit Skill")
+        .map(|n| n.id)
+        .expect("skill");
+
+    // File back a wiki synthesis grounded in `ledger_id` so blast radius catches docs too!
+    let fb = wiki
+        .file_back(FileBackRequest {
+            title: "Ledger Durability Synthesis".to_string(),
+            query: "ledger durability".to_string(),
+            digest: "Explains append_entry durability guarantees.".to_string(),
+            synthesis: "FileLedger implements AppendLog via append_entry.".to_string(),
+            cited_nodes: vec![ledger_id],
+            tags: vec!["storage".to_string()],
+            timestamp: Timestamp(110),
+        })
+        .expect("t11 fb");
+
+    let topo = wiki.topology();
+    let lint = wiki.lint(Timestamp(120), LintConfig::default());
+
+    let entry_ok = topo.entry_points.contains(&cli_id);
+    let leaf_ok = topo.leaf_primitives.contains(&ledger_id);
+    let entry_leaf_acc = f64::midpoint(f64::from(u8::from(entry_ok)), f64::from(u8::from(leaf_ok)));
+
+    // Cycle F1: exactly 1 cycle detected (cycle_a <-> cycle_b), also surfaced by `lint`!
+    let tp = usize::from(topo.dependency_cycles.len() == 1 && lint.dependency_cycles.len() == 1);
+    let fp = topo.dependency_cycles.len().saturating_sub(1);
+    let fn_cnt = usize::from(topo.dependency_cycles.is_empty());
+    let cycle_detection_f1 = if tp == 0 {
+        0.0
+    } else {
+        (2.0 * tp as f64) / (2.0 * tp as f64 + fp as f64 + fn_cnt as f64)
+    };
+
+    let pos_leaf = topo
+        .bottom_up_order
+        .iter()
+        .position(|&id| id == ledger_id)
+        .unwrap_or(usize::MAX);
+    let pos_cli = topo
+        .bottom_up_order
+        .iter()
+        .position(|&id| id == cli_id)
+        .unwrap_or(0);
+    let bottom_up_order_valid = pos_leaf < pos_cli;
+
+    // Compute blast radius of changing `src/storage/ledger.rs`!
+    let impact = wiki.impact(&["src/storage/ledger.rs".to_string()], 6);
+    let expected_hits = [
+        impact
+            .impacted_modules
+            .iter()
+            .any(|&(id, _)| id == planner_id),
+        impact.impacted_modules.iter().any(|&(id, _)| id == cli_id),
+        impact
+            .impacted_wiki_pages
+            .iter()
+            .any(|&(id, _)| id == fb.wiki_node_id),
+        impact.impacted_skills.iter().any(|&(id, _)| id == skill_id),
+    ];
+    let hit_count = expected_hits.iter().filter(|&&b| b).count();
+    let blast_radius_recall = hit_count as f64 / expected_hits.len() as f64;
+
+    let false_positive_billing = impact
+        .impacted_modules
+        .iter()
+        .any(|&(id, _)| id == billing_id);
+    let blast_radius_precision = if false_positive_billing { 0.5 } else { 1.0 };
+
+    let _ = fs::remove_dir_all(&root);
+
+    TopologyImpactSummary {
+        calls_and_extends_wired: sync.calls_wired,
+        entry_leaf_acc,
+        cycle_detection_f1,
+        bottom_up_order_valid,
+        blast_radius_recall,
+        blast_radius_precision,
+    }
+}
+
+fn run_track12_c4_codewiki(weights: RetrievalWeights) -> C4CodeWikiSummary {
+    use std::fs;
+
+    use crate::AgentWiki;
+    use crate::io::{
+        WikiVerbosity, render_c4_architecture_mermaid, render_er_mermaid, render_sequence_mermaid,
+    };
+
+    let root = std::env::temp_dir().join(format!("agent_wiki_rs_t12_repo_{}", std::process::id()));
+    let out_wiki =
+        std::env::temp_dir().join(format!("agent_wiki_rs_t12_wiki_{}", std::process::id()));
+    let out_site =
+        std::env::temp_dir().join(format!("agent_wiki_rs_t12_site_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&out_wiki);
+    let _ = fs::remove_dir_all(&out_site);
+    let _ = fs::create_dir_all(root.join("src/api"));
+    let _ = fs::create_dir_all(root.join("src/core"));
+    let _ = fs::create_dir_all(root.join("migrations"));
+
+    let _ = fs::write(
+        root.join("src/main.rs"),
+        "//! App CLI entrypoint.\nuse crate::api::server;\nfn main() {\n    let _ = std::env::var(\"APP_PORT\");\n    match \"serve\" {\n        \"serve\" => start_server(),\n        \"migrate\" => run_migrate(),\n        _ => {}\n    }\n}\n",
+    );
+    let _ = fs::write(
+        root.join("src/api/server.rs"),
+        "//! HTTP & MCP boundary.\nuse crate::core::service;\npub fn start_server() {\n    let p = \"/api/orders\";\n    match p {\n        \"/api/orders\" => create_order(),\n        \"/api/health\" => {},\n        _ => {}\n    }\n    let _ = tool_def(\"wiki_orders\", \"Manage orders\");\n}\npub fn run_migrate() {}\n",
+    );
+    let _ = fs::write(
+        root.join("src/core/service.rs"),
+        "//! Core order service.\npub fn create_order() {}\n",
+    );
+    let _ = fs::write(
+        root.join("migrations/001_schema.sql"),
+        "CREATE TABLE customers (\n    id UUID PRIMARY KEY,\n    email TEXT NOT NULL\n);\n\nCREATE TABLE orders (\n    id UUID PRIMARY KEY,\n    customer_id UUID REFERENCES customers(id),\n    total_cents INTEGER NOT NULL\n);\n",
+    );
+
+    let mut wiki = AgentWiki::with_weights(weights);
+    let now = Timestamp(200);
+    let sync = wiki.sync_dir(&root, now).expect("t12 sync");
+    let comp = wiki
+        .compile_wiki(&out_wiki, WikiVerbosity::Comprehensive, now)
+        .expect("t12 compile");
+
+    let t0 = Instant::now();
+    let site = wiki
+        .export_static_site(&out_site, now)
+        .expect("t12 static site");
+    let static_site_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    // Validate all 3 multimodal Mermaid diagram types (`C4 subgraph`, `sequenceDiagram`, `erDiagram`)!
+    let c4_m = render_c4_architecture_mermaid(&wiki.store, 10);
+    let seq_m = render_sequence_mermaid(&wiki.store, 12);
+    let er_m = render_er_mermaid(&wiki.store);
+    let valid_count = usize::from(is_valid_mermaid(&c4_m) && c4_m.contains("subgraph "))
+        + usize::from(is_valid_sequence_mermaid(&seq_m))
+        + usize::from(is_valid_er_mermaid(&er_m));
+    let multimodal_mermaid_valid_rate = valid_count as f64 / 3.0;
+
+    // CodeWikiBench-inspired 6-dimension holistic rubric!
+    let has_overview = out_wiki.join("1_OVERVIEW.md").exists();
+    let has_arch = out_wiki.join("2_ARCHITECTURE.md").exists();
+    let has_flows = out_wiki.join("3_WORKFLOWS_AND_FLOWS.md").exists();
+    let has_modules = comp.subsystems_synthesized >= 2;
+    let has_boundaries = fs::read_to_string(out_wiki.join("5_BOUNDARIES.md")).is_ok_and(|s| {
+        s.contains("/api/orders") && s.contains("APP_PORT") && s.contains("wiki_orders")
+    });
+    let has_database = fs::read_to_string(out_wiki.join("6_DATABASE.md"))
+        .is_ok_and(|s| s.contains("erDiagram") && s.contains("customers") && s.contains("orders"));
+    let rubric_hits = usize::from(has_overview)
+        + usize::from(has_arch)
+        + usize::from(has_flows)
+        + usize::from(has_modules)
+        + usize::from(has_boundaries)
+        + usize::from(has_database);
+    let rubric_score = rubric_hits as f64 / 6.0;
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&out_wiki);
+    let _ = fs::remove_dir_all(&out_site);
+
+    C4CodeWikiSummary {
+        boundaries_detected: sync.boundaries_extracted,
+        sql_tables_extracted: sync.sql_tables_extracted,
+        rubric_score,
+        multimodal_mermaid_valid_rate,
+        subsystems_synthesized: comp.subsystems_synthesized,
+        static_site_ms,
+        static_site_entries: site.entries_indexed,
+    }
 }

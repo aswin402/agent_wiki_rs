@@ -27,7 +27,7 @@
     <br />
     <a href="docs/BENCHMARK_LOG.md">View Benchmarks</a>
     &middot;
-    <a href="CHANGELOG.md">Changelog (v0.0.2)</a>
+    <a href="CHANGELOG.md">Changelog (v0.0.3)</a>
     &middot;
     <a href="https://github.com/aswin402/agent_wiki_rs/issues/new">Report Bug</a>
     &middot;
@@ -123,8 +123,9 @@ flowchart TD
 | **Skill Routing** | **Expected-Utility Bandits + Page-Hinkley Drift Detection** | Scores procedural skills by $\text{rel}^\eta \cdot \text{bandit}^\kappa$ with context-conditioned Beta shrinkage and ~1-episode drift recovery |
 | **Context Packing** | **Novelty-Discounted CELF Submodular Knapsack** | Picks both *which* nodes and *which zoom tier* (`L0`/`L1`/`L2`) to maximize coverage under a hard token budget with zero redundancy |
 | **Self-Improvement** | **MDL Workflow Induction + Dream + Held-Out Pareto Gate** | Compiles repeated multi-step traces into workflows via Minimum Description Length and blocks any regressive candidate (`0` regressions) |
-| **DeepResearch & Code** | **3-Pass Hypergraph Expansion + Polyglot `file:line` Parser** | Indexes `.rs`/`.ts`/`.py`/`.go` symbols, surfaces zero-overlap prerequisites & pitfalls, emits syntax-valid Mermaid diagrams, and compounds answers via `--file-back` |
-| **Structural Health** | **5-Check Deterministic `lint` + AGM Cascade Invalidation** | Catches orphans, broken links, knowledge gaps, conflicts, and filed-back pages citing superseded facts automatically |
+| **DeepResearch & Code** | **3-Pass Hypergraph Expansion + 8-Language Call/Boundary/SQL Parser** | Indexes `.rs/.ts/.py/.go/.java/.cs/.cpp/.sql` symbols, `CodeCalls`/`CodeExtends`, CLI/HTTP/MCP/ENV boundaries, surfaces zero-overlap prerequisites & pitfalls, and compounds answers via `--file-back` |
+| **Topology & Impact** | **Tarjan SCC + Kahn Layering + Reverse-Dependency Blast Radius** | Auto-detects zero-in-degree entry points, circular dependency cycles, C4 layers, bottom-up subsystem trees, and exact downstream code + doc + `SKILL.md` blast radius |
+| **Structural Health** | **7-Check Deterministic `lint` + AGM Cascade Invalidation** | Catches orphans, broken links, knowledge gaps, conflicts, filed-back pages citing superseded facts, SCC dependency cycles, and complexity hotspots automatically |
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -142,9 +143,9 @@ flowchart TD
 <!-- BENCHMARKS -->
 ## Benchmarks
 
-Measured deterministically across **10 adversarial evaluation tracks** (`cargo run --release --bin agent-wiki-bench`) against standard harness baselines (`FlatBM25`, `HybridRRF`, `BinaryGraphPPR`). See the full `v1 → v7` iteration log in [docs/BENCHMARK_LOG.md](docs/BENCHMARK_LOG.md).
+Measured deterministically across **12 adversarial evaluation tracks** (`cargo run --release --bin agent-wiki-bench`) against standard harness baselines (`FlatBM25`, `HybridRRF`, `BinaryGraphPPR`). See the full `v1 → v8` iteration log in [docs/BENCHMARK_LOG.md](docs/BENCHMARK_LOG.md).
 
-| Track & Metric | FlatBM25 (FTS5-like) | HybridRRF (QMD-like) | BinaryGraphPPR (GraphRAG-like) | **`agent_wiki_rs` v0.0.2** |
+| Track & Metric | FlatBM25 (FTS5-like) | HybridRRF (QMD-like) | BinaryGraphPPR (GraphRAG-like) | **`agent_wiki_rs` v0.0.3** |
 |---|---:|---:|---:|---:|
 | **T1 — Multi-Hop Recall@5 / MRR / NDCG@10** | 44.4% / 0.173 / 0.275 | 47.2% / 0.179 / 0.272 | 80.6% / 0.319 / 0.516 | **100.0% / 0.944 / 0.961** |
 | **T1 — 3-Hop Hit@5 / Hub-Clean%** | 50.0% / 77.8% | 60.0% / 77.8% | 40.0% / 44.4% | **100.0% / 100.0%** |
@@ -156,13 +157,15 @@ Measured deterministically across **10 adversarial evaluation tracks** (`cargo r
 | **T4 — Cumulative Regret (↓) / Adapt Lag (↓)** | 84.40 / 20.0ep | 84.40 / 20.0ep | 84.40 / 20.0ep | **5.62 / 0.7ep** |
 | **T4B — Context Split (PG / SQLite) + Pitfall** | — | — | — | **100% / 100% / Blocked** |
 | **T5 — Held-Out Lift / Harmful Candidate Gate** | — | — | — | **0.930 → 1.000 / Rejected 1/1** |
-| **T6 — Search p50 (500 / 2k / 5k / 10k nodes)** | — | — | — | **560µs / 840µs / 1.44ms / 1.99ms** |
-| **T6 — Dream Consolidation (5k / 10k nodes)** | — | — | — | **26.8 ms / 53.6 ms** |
+| **T6 — Search p50 (500 / 2k / 5k / 10k nodes)** | — | — | — | **578µs / 853µs / 1.45ms / 1.94ms** |
+| **T6 — Dream Consolidation (5k / 10k nodes)** | — | — | — | **27.6 ms / 54.4 ms** |
 | **T7 — Auto-Transcript Temporal / Synonym@3** | 33.3% / 0.0% | 33.3% / 12.5% | — | **100.0% / 100.0%** |
 | **T7 — Cross-Session Hop / Abstention Safety** | 50.0% / 68.8% | 50.0% / 77.1% | — | **100.0% / 100.0%** |
-| **T8 — Repo Incremental Sync QA / Skip** | — | — | — | **100.0% / 5/5 (0.41ms)** |
+| **T8 — Repo Incremental Sync QA / Skip** | — | — | — | **100.0% / 5/5 (0.35ms)** |
 | **T9 — Code `file:line` / 5-Check Lint / File-Back** | — | — | — | **100% / 5/5 / MRR +1.000** |
 | **T10 — 3-Pass DeepResearch / Pitfalls / Mermaid** | 66.7% / 0.0% (1-shot) | — | — | **100% / 100% / 100% (~2ms wiki)** |
+| **T11 — Tarjan SCC F1 / Entry-Leaf / Impact R&P** | — | — | — | **1.000 / 100% / 100% & 100%** |
+| **T12 — C4 Rubric / Multimodal Mermaid / Static Site** | — | — | — | **100% / 100% / 0.20 ms** |
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -196,7 +199,7 @@ Measured deterministically across **10 adversarial evaluation tracks** (`cargo r
    ```sh
    cargo test
    ```
-4. Reproduce the full 10-track benchmark suite
+4. Reproduce the full 12-track benchmark suite
    ```sh
    cargo run --release --bin agent-wiki-bench
    ```
@@ -211,34 +214,32 @@ Measured deterministically across **10 adversarial evaluation tracks** (`cargo r
 ### CLI Quickstart
 
 ```sh
-# 1. Incrementally ingest Markdown (AGENTS.md, SKILL.md, wiki/) AND source code (.rs, .ts, .py, .go)
+# 1. Incrementally ingest Markdown + 8-language code (calls/inheritance) + boundaries + SQL schemas
 ./target/release/agent-wiki sync .
 
-# 2. Extract bi-temporal claims, causal chains, remedies & pitfalls from a session log
-./target/release/agent-wiki ingest-transcript session.log
+# 2. Inspect Tarjan SCC circular dependencies, topological entry points & C4 layers
+./target/release/agent-wiki topology
 
-# 3. Run 3-pass iterative DeepResearch with file:line citations, Mermaid graph & compounding --file-back
+# 3. Compute reverse-dependency blast radius for modified files (or --git)
+./target/release/agent-wiki impact src/model/belief.rs
+./target/release/agent-wiki impact --git .
+
+# 4. Run 3-pass iterative DeepResearch with file:line citations, Mermaid graph & compounding --file-back
 ./target/release/agent-wiki research "how does submodular context packing eliminate duplicates" --file-back 650
 
-# 4. Run 5-check structural health linter (orphans, broken links, gaps, AGM cascading staleness, conflicts)
+# 5. Run 7-check structural & architecture health linter
 ./target/release/agent-wiki lint
 
-# 5. Pack optimal L0/L1/L2 context under a strict token budget (KV-cache-stable)
-./target/release/agent-wiki pack "how does dream consolidation and pareto gate work" 400
+# 6. Auto-compile a C4 + Bottom-Up Hierarchical wiki tree AND a zero-server GitHub Pages static site
+./target/release/agent-wiki compile-wiki ./wiki_compiled comprehensive --static-site
 
-# 6. Run offline Dream consolidation (dedup fusion, broken-skill pruning, MDL workflows)
-./target/release/agent-wiki dream
-
-# 7. Auto-compile an Obsidian/DeepWiki-Open Markdown tree (INDEX.md, GRAPH.md, log.md, LINT_REPORT.md)
-./target/release/agent-wiki compile-wiki ./wiki_compiled comprehensive
-
-# 8. Launch the built-in zero-dependency local HTTP wiki & graph viewer (http://127.0.0.1:7878)
+# 7. Launch the built-in zero-dependency local HTTP wiki & graph viewer (http://127.0.0.1:7878)
 ./target/release/agent-wiki serve 7878
 ```
 
 ### MCP Server Integration
 
-`agent-wiki mcp` runs a built-in JSON-RPC 2.0 **Model Context Protocol (MCP)** stdio server exposing **12 tools** (`wiki_pack`, `wiki_search`, `wiki_retain`, `wiki_feedback`, `wiki_reflect`, `wiki_inspect`, `wiki_sync`, `wiki_ingest_transcript`, `wiki_lint`, `wiki_file_back`, `wiki_research`, `wiki_compile_wiki`).
+`agent-wiki mcp` runs a built-in JSON-RPC 2.0 **Model Context Protocol (MCP)** stdio server exposing **14 tools** (`wiki_pack`, `wiki_search`, `wiki_retain`, `wiki_feedback`, `wiki_reflect`, `wiki_inspect`, `wiki_sync`, `wiki_ingest_transcript`, `wiki_lint`, `wiki_file_back`, `wiki_research`, `wiki_compile_wiki`, `wiki_topology`, `wiki_impact`).
 
 Drop it into **Claude Code**, **Codex CLI**, **OpenCode**, **Hermes Agent**, or **Oh My Pi**:
 
@@ -303,11 +304,11 @@ _For architectural specifications and mathematical derivations, see [docs/RESEAR
 - [x] Bayesian Expected-Utility skill routing with Page-Hinkley drift detection & pitfall guards
 - [x] CELF Multi-Resolution (`L0`/`L1`/`L2`) Submodular Knapsack context packer
 - [x] Closed-loop episode feedback, MDL workflow induction, offline Dream consolidation & Pareto gate
-- [x] Incremental Markdown/`SKILL.md`/`AGENTS.md` + polyglot source-code (`.rs`/`.ts`/`.py`/`.go` `file:line`) sync & 12-tool MCP stdio server
-- [x] 5-check structural `lint` (including cascading AGM staleness), compounding `file-back`, and append-only `log.md`
-- [x] 3-pass iterative `DeepResearch`, deterministic Mermaid diagram generator, `compile-wiki`, and local HTTP web viewer (`serve`)
+- [x] Incremental Markdown/`SKILL.md`/`AGENTS.md` + 8-language code (`CodeCalls`/`CodeExtends`), boundaries, SQL DDL & 14-tool MCP stdio server
+- [x] 7-check structural `lint` (incl. AGM cascading staleness, Tarjan SCC cycles & complexity hotspots), compounding `file-back`, and `log.md`
+- [x] 3-pass iterative `DeepResearch`, Tarjan/Kahn topology, reverse-dependency blast-radius `impact`, deterministic Mermaid (`C4`/`sequenceDiagram`/`erDiagram`), C4 `compile-wiki`, static HTML site export & local HTTP viewer (`serve`)
 - [x] Lossless v2 persistence of `SyncManifest`, episodes, operation log, and unresolved links
-- [x] 10-track comparative benchmark suite scaling to 10,000+ nodes
+- [x] 12-track comparative benchmark suite scaling to 10,000+ nodes
 - [ ] Optional TLS (`https://`) feature flag for remote OpenAI/Anthropic embedding & extraction APIs
 - [ ] Live filesystem watcher daemon (`agent-wiki watch`) for real-time IDE/harness sync
 - [ ] End-to-end live-LLM harness evaluation harness on public LoCoMo & LongMemEval JSONL datasets
@@ -360,14 +361,14 @@ Project Link: [https://github.com/aswin402/agent_wiki_rs](https://github.com/asw
 Design ideas and algorithmic inspirations synthesized from across the AI agent & IR research community:
 
 * **Agent Harnesses**: [Hermes Agent (Nous Research)](https://github.com/NousResearch), [OpenCode](https://opencode.ai), [Mercury Agent](https://github.com), [Oh My Pi](https://github.com), [Prime Agent (Prime Intellect)](https://primeintellect.ai), [OpenAI Codex CLI](https://github.com/openai/codex), [Anthropic Claude Code](https://claude.com)
-* **Knowledge & Memory Systems**: Andrej Karpathy's *LLM Wiki*, *DeepWiki-Open* (AsyncFuncAI), *Hindsight* (Vectorize), *HippoRAG 2* (ICML 2025), *HyperGraphRAG*, *Graphiti / Zep*, *A-MEM* (NeurIPS 2025), *ACE* (ICLR 2025), *Agent Workflow Memory (AWM)*, *SkillWeaver*, *GEPA* (ICLR 2026), *MemEvolve*, *SimpleMem*, *QMD*, and *Graphify*
+* **Knowledge & Memory Systems**: Andrej Karpathy's *LLM Wiki*, *DeepWiki-Open* (AsyncFuncAI), *deepwiki-rs / Litho* (sopaco), *CodeWiki & CodeWikiBench* (FSoft-AI4Code), *Hindsight* (Vectorize), *HippoRAG 2* (ICML 2025), *HyperGraphRAG*, *Graphiti / Zep*, *A-MEM* (NeurIPS 2025), *ACE* (ICLR 2025), *Agent Workflow Memory (AWM)*, *SkillWeaver*, *GEPA* (ICLR 2026), *MemEvolve*, *SimpleMem*, *QMD*, and *Graphify*
 * **Mathematical Foundations**: Jøsang's *Subjective Logic*, Alchourrón–Gärdenfors–Makinson (*AGM Belief Revision*), Chung's *Heat Kernel PageRank*, Anderson's *ACT-R*, Leskovec's *CELF Submodular Optimization*, Khattab & Zaharia's *ColBERT MaxSim*, and Rissanen's *Minimum Description Length (MDL)*
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- MARKDOWN LINKS & IMAGES -->
-[release-shield]: https://img.shields.io/badge/version-v0.0.2-F97316?style=for-the-badge
-[release-url]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.2
+[release-shield]: https://img.shields.io/badge/version-v0.0.3-F97316?style=for-the-badge
+[release-url]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.0.3
 [repo-url]: https://github.com/aswin402/agent_wiki_rs
 [zero-deps-shield]: https://img.shields.io/badge/dependencies-0_crates-10B981?style=for-the-badge
 [contributors-shield]: https://img.shields.io/github/contributors/aswin402/agent_wiki_rs.svg?style=for-the-badge

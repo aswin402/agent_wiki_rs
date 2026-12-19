@@ -10,7 +10,10 @@ use crate::evolve::{
     DreamConfig, EpisodeFeedback, FileBackRequest, LintConfig, file_back_synthesis,
     record_episode_feedback, run_dream_cycle, run_structural_lint,
 };
-use crate::graph::{EpisodeOutcome, HypergraphStore, retain_node};
+use crate::graph::{
+    DEFAULT_COMPLEXITY_THRESHOLD, EpisodeOutcome, HypergraphStore, analyze_impact,
+    analyze_topology, retain_node,
+};
 use crate::ingest::{SyncManifest, ingest_transcript_text, sync_directory};
 use crate::io::compile_wiki::{WikiVerbosity, compile_wiki_tree};
 use crate::io::json::JsonValue;
@@ -71,7 +74,7 @@ pub fn run_mcp_stdio(
                         "serverInfo",
                         JsonValue::object(vec![
                             ("name", JsonValue::String("agent-wiki-rs".to_string())),
-                            ("version", JsonValue::String("0.0.2".to_string())),
+                            ("version", JsonValue::String("0.0.3".to_string())),
                         ]),
                     ),
                 ]),
@@ -452,6 +455,57 @@ fn handle_tool_call(
             ])
             .to_json_string()
         }
+        "wiki_topology" => {
+            let topo = analyze_topology(store, DEFAULT_COMPLEXITY_THRESHOLD);
+            let entries: Vec<JsonValue> = topo
+                .entry_points
+                .iter()
+                .filter_map(|&id| store.node(id).map(|n| JsonValue::String(n.title.clone())))
+                .collect();
+            let subs: Vec<JsonValue> = topo
+                .subsystems
+                .iter()
+                .map(|(k, v)| {
+                    JsonValue::object(vec![
+                        ("subsystem", JsonValue::String(k.clone())),
+                        ("modules", JsonValue::Number(v.len() as f64)),
+                    ])
+                })
+                .collect();
+            JsonValue::object(vec![
+                ("modules", JsonValue::Number(topo.modules.len() as f64)),
+                ("entry_points", JsonValue::Array(entries)),
+                (
+                    "leaf_primitives",
+                    JsonValue::Number(topo.leaf_primitives.len() as f64),
+                ),
+                (
+                    "dependency_cycles",
+                    JsonValue::Number(topo.dependency_cycles.len() as f64),
+                ),
+                (
+                    "high_complexity_modules",
+                    JsonValue::Number(topo.high_complexity_modules.len() as f64),
+                ),
+                ("subsystems", JsonValue::Array(subs)),
+            ])
+            .to_json_string()
+        }
+        "wiki_impact" => {
+            let mut targets = str_list(args.and_then(|a| a.field("targets")));
+            if let Some(single) = args
+                .and_then(|a| a.field("target"))
+                .and_then(JsonValue::as_str)
+            {
+                targets.push(single.to_string());
+            }
+            let max_hops = args
+                .and_then(|a| a.field("max_hops"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(6) as usize;
+            let report = analyze_impact(store, &targets, max_hops);
+            report.to_markdown(store)
+        }
         _ => format!("unknown tool: {tool}"),
     };
 
@@ -500,7 +554,7 @@ fn tool_manifest() -> JsonValue {
         ),
         tool_def(
             "wiki_lint",
-            "Run the 5-check structural health linter (orphans, broken links, knowledge gaps, cascading AGM/ACT-R staleness, conflicts).",
+            "Run the 7-check structural & architecture linter (orphans, broken links, gaps, cascading AGM staleness, conflicts, Tarjan SCC cycles, complexity hotspots).",
         ),
         tool_def(
             "wiki_file_back",
@@ -512,7 +566,15 @@ fn tool_manifest() -> JsonValue {
         ),
         tool_def(
             "wiki_compile_wiki",
-            "Auto-compile a DeepWiki + Karpathy + Obsidian Markdown tree (INDEX.md, log.md, GRAPH.md, LINT_REPORT.md, wiki/, skills/, workflows/).",
+            "Auto-compile a C4 + Bottom-Up Hierarchical wiki tree (1_OVERVIEW..6_DATABASE, 4_MODULES/, INDEX.md, GRAPH.md, log.md, LINT_REPORT.md).",
+        ),
+        tool_def(
+            "wiki_topology",
+            "Compute Tarjan SCC cycles, topological entry points, foundational leaves, and subsystem layers across indexed code modules.",
+        ),
+        tool_def(
+            "wiki_impact",
+            "Compute reverse-dependency blast radius (downstream code modules, callers, wiki syntheses, and SKILL.md procedures) for modified files or symbols.",
         ),
     ];
     JsonValue::object(vec![("tools", JsonValue::Array(tools))])

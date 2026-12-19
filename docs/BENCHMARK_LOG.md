@@ -1,35 +1,36 @@
-# Iterative Benchmark Log (`v1` → `v7`)
+# Iterative Benchmark Log (`v1` → `v8`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 10-track Rust benchmark suite (`cargo run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 12-track Rust benchmark suite (`cargo run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
-| Metric | FlatBM25 | HybridRRF | BinaryGraphPPR | **v1** | **v2** | **v3/v4** | **v5** | **v6 (`v0.0.1`)** | **v7 (`v0.0.2`)** |
+| Metric | FlatBM25 | HybridRRF | BinaryGraphPPR | **v1** | **v2** | **v3/v4** | **v6 (`v0.0.1`)** | **v7 (`v0.0.2`)** | **v8 (`v0.0.3`)** |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | **T1: Recall@5** | 44.4% | 47.2% | 80.6% | 94.4% | 100.0% | 100.0% | 100.0% | 100.0% | **100.0%** |
-| **T1: MRR / NDCG@10** | 0.173 / 0.275 | 0.179 / 0.272 | 0.319 / 0.516 | 0.456 / 0.623 | 0.704 / 0.803 | 0.889 / 0.927 | 0.972 / 0.974 | 0.944 / 0.961 | **0.944 / 0.961** |
+| **T1: MRR / NDCG@10** | 0.173 / 0.275 | 0.179 / 0.272 | 0.319 / 0.516 | 0.456 / 0.623 | 0.704 / 0.803 | 0.889 / 0.927 | 0.944 / 0.961 | 0.944 / 0.961 | **0.944 / 0.961** |
 | **T1: 3-Hop Hit@5 / Clean%** | 50% / 77.8% | 60% / 77.8% | 40% / 44.4% | 80% / 100% | 100% / 100% | 100% / 100% | 100% / 100% | 100% / 100% | **100% / 100%** |
 | **T2: Cur / StaleSupp / Hist** | 50 / 0 / 50% | 30 / 0 / 50% | 50 / 0 / 50% | 100 / 100 / 100% | 100 / 100 / 100% | 100 / 100 / 100% | 100 / 100 / 100% | 100 / 100 / 100% | **100 / 100 / 100%** |
 | **T2: Conflict Detection F1** | 0.000 | 0.000 | 0.000 | 0.800 | 1.000 | 1.000 | 1.000 | 1.000 | **1.000** |
 | **T3: AspectCov / Redund (↓)** | 47.2% / 0.715 | 69.4% / 0.393 | 50.0% / 0.463 | 100% / 0.389 | 100% / 0.000 | 100% / 0.000 | 100% / 0.000 | 100% / 0.000 | **100% / 0.000** |
-| **T3: Aspects / 100 Tokens (↑)** | 0.731 | 0.814 | 0.648 | 1.086 | 1.614 | 2.377 | 2.150 | 2.377 | **2.377** |
-| **T4: Skill Success (All / Post-Drift)** | 26.7% / 13.3% | 26.7% / 13.3% | 26.7% / 13.3% | 55.0% / 18.3% | 85.8% / 80.0% | 86.7% / 81.7% | 86.7% / 81.7% | 88.3% / 85.0% | **88.3% / 85.0%** |
-| **T4: Regret (↓) / AdaptLag (↓)** | 84.40 / 20ep | 84.40 / 20ep | 84.40 / 20ep | 51.54 / 19ep | 8.44 / 1.7ep | 7.46 / 1.3ep | 7.46 / 1.3ep | 5.62 / 0.7ep | **5.62 / 0.7ep** |
+| **T3: Aspects / 100 Tokens (↑)** | 0.731 | 0.814 | 0.648 | 1.086 | 1.614 | 2.377 | 2.377 | 2.377 | **2.377** |
+| **T4: Skill Success (All / Post-Drift)** | 26.7% / 13.3% | 26.7% / 13.3% | 26.7% / 13.3% | 55.0% / 18.3% | 85.8% / 80.0% | 86.7% / 81.7% | 88.3% / 85.0% | 88.3% / 85.0% | **88.3% / 85.0%** |
+| **T4: Regret (↓) / AdaptLag (↓)** | 84.40 / 20ep | 84.40 / 20ep | 84.40 / 20ep | 51.54 / 19ep | 8.44 / 1.7ep | 7.46 / 1.3ep | 5.62 / 0.7ep | 5.62 / 0.7ep | **5.62 / 0.7ep** |
 | **T4B: PG / SQLite / Pitfall** | — | — | — | — | — | 100 / 100 / true | 100 / 100 / true | 100 / 100 / true | **100 / 100 / true** |
-| **T5: Held-Out Lift & Harmful Rej** | — | — | — | 0.546 → 0.860 | 0.895 | 0.930 → 1.000 (1/1) | 0.895 (1/1) | 0.930 → 1.000 (1/1) | **0.930 → 1.000 (1/1)** |
-| **T6: Search p50 (500 / 2k / 5k / 10k)** | — | — | — | 761µs / 3.6ms / 11.3ms / — | 918µs / 5.0ms / 15.4ms / — | 248µs / 856µs / 1.95ms / 2.68ms | 339µs / 861µs / 1.74ms / 4.86ms | 588µs / 869µs / 1.45ms / 2.03ms | **560µs / 840µs / 1.44ms / 1.99ms** |
-| **T6: Dream ms (5k / 10k nodes)** | — | — | — | 12,470 ms / — | 28.69 ms / — | 33.14 / 62.44 ms | 27.32 / 58.52 ms | 28.51 / 55.48 ms | **26.76 / 53.59 ms** |
-| **T7: Session Temporal Acc** | 33.3% | 33.3% | — | — | — | — | 100.0% | 100.0% | **100.0%** |
-| **T7: Pure-Synonym Recall@3** | 0.0% | 12.5% | — | — | — | — | 50.0% | 100.0% | **100.0%** |
-| **T7: Cross-Session Multi-Hop** | 50.0% | 50.0% | — | — | — | — | 50.0% | 100.0% | **100.0%** |
-| **T7: Unanswerable Abstention** | 68.8% | 77.1% | — | — | — | — | 68.8% | 100.0% | **100.0%** |
-| **T8: Repo Sync QA / Inc Skip** | — | — | — | — | — | — | 100% / 5/5 | 100% / 5/5 (0.35ms) | **100% / 5/5 (0.41ms)** |
-| **T9: Code `file:line` / Cross-Hop** | — | — | — | — | — | — | — | — | **100.0% / 100.0%** |
-| **T9: 5-Check Lint / Clean Prec** | — | — | — | — | — | — | — | — | **5/5 / 100.0% (AGM Cascade)** |
-| **T9: File-Back MRR Lift** | — | — | — | — | — | — | — | — | **0.000 → 1.000 (+1.000)** |
-| **T10: DeepResearch vs Single-Shot** | — | — | — | — | — | — | — | 66.7% (SS) | **100.0% (+33.3%)** |
-| **T10: Pitfall Recall (SS → DR)** | — | — | — | — | — | — | — | 0.0% (SS) | **100.0% (+100%)** |
-| **T10: Mermaid Valid / `compile-wiki`** | — | — | — | — | — | — | — | — | **100.0% / ~2.0 ms** |
+| **T5: Held-Out Lift & Harmful Rej** | — | — | — | 0.546 → 0.860 | 0.895 | 0.930 → 1.000 (1/1) | 0.930 → 1.000 (1/1) | 0.930 → 1.000 (1/1) | **0.930 → 1.000 (1/1)** |
+| **T6: Search p50 (500 / 2k / 5k / 10k)** | — | — | — | 761µs / 3.6ms / 11.3ms / — | 918µs / 5.0ms / 15.4ms / — | 248µs / 856µs / 1.95ms / 2.68ms | 588µs / 869µs / 1.45ms / 2.03ms | 560µs / 840µs / 1.44ms / 1.99ms | **578µs / 853µs / 1.45ms / 1.94ms** |
+| **T6: Dream ms (5k / 10k nodes)** | — | — | — | 12,470 ms / — | 28.69 ms / — | 33.14 / 62.44 ms | 28.51 / 55.48 ms | 26.76 / 53.59 ms | **27.58 / 54.41 ms** |
+| **T7: Session Temporal / Syn@3 / Hop / Abs** | 33 / 0 / 50 / 69% | 33 / 13 / 50 / 77% | — | — | — | — | 100 / 100 / 100 / 100% | 100 / 100 / 100 / 100% | **100 / 100 / 100 / 100%** |
+| **T8: Repo Sync QA / Inc Skip** | — | — | — | — | — | — | 100% / 5/5 (0.35ms) | 100% / 5/5 (0.41ms) | **100% / 5/5 (0.35ms)** |
+| **T9: Code `file:line` / 5-Check Lint / File-Back** | — | — | — | — | — | — | — | 100% / 5/5 / +1.000 | **100% / 5/5 / +1.000** |
+| **T10: 3-Pass DeepResearch / Pitfalls / Mermaid** | — | — | — | — | — | — | 66.7% / 0% (1-shot) | 100% / 100% / 100% | **100% / 100% / 100%** |
+| **T11: SCC Cycle F1 / Entry-Leaf / Impact R&P** | — | — | — | — | — | — | — | — | **1.000 / 100% / 100% & 100%** |
+| **T12: C4 Rubric / Multimodal Mermaid / Static Site** | — | — | — | — | — | — | — | — | **100% / 100% / 0.20 ms** |
+
+## v7 → v8 (`v0.0.3`): `deepwiki-rs` (Litho) + `CodeWiki` Static Analysis & C4 Upgrades (Tracks 11 & 12)
+- Added symbol-level `CodeCalls`/`CodeExtends` & SQL `SchemaReferences`, 8-language polyglot parsing (Rust, TS/JS, Python, Go, Java, C#, C/C++, SQL), Tarjan SCC circular-dependency detection, Kahn topological Entry-Point/Leaf layering, reverse-dependency blast-radius impact (`impact`), CLI/HTTP/MCP/ENV boundary extraction, deterministic Mermaid `C4`/`sequenceDiagram`/`erDiagram`, C4 + bottom-up hierarchical `compile-wiki` (`1_OVERVIEW.md`..`6_DATABASE.md`, `4_MODULES/`), and zero-server static HTML site export (`--static-site`).
+- **Diagnosed via Track 11 + Live Dogfooding on `agent_wiki_rs`**:
+  1. Single-line functions (`pub fn ping_cycle() -> usize { pong_cycle() }`) initially missed call edges because `parse_rust` jumped past `extract_calls_in_line`; scanning the `{ ... }` tail on single-line declarations fixed call extraction cleanly.
+  2. Live dogfooding on `agent_wiki_rs` (62 files, 51 code modules, 262 symbols, 50 boundaries) surfaced a false 28-module SCC cycle caused by bare generic method calls (`parse`, `raw`, `as_str`) colliding across unrelated modules; adding import-aware & distinctive-identifier call disambiguation plus computing Tarjan SCC strictly on compile-time `CodeImports` eliminated all false cycles while catching the genuine `retrieval::cognitive <-> retrieval::packer` mutual import!
 
 ## v6 → v7 (`v0.0.2`): Karpathy `llm-wiki` + `DeepWiki-Open` Upgrades (Tracks 9 & 10)
 - Added polyglot structural source-code parser (`.rs`, `.ts`, `.tsx`, `.js`, `.jsx`, `.py`, `.go`, `Cargo.toml`, `package.json`) extracting `file:line` symbol nodes + `CodeDefines`/`CodeImports` hyperedges, 5-check structural `lint` with cascading AGM staleness, compounding `file_back`, append-only `log.md`, deterministic Mermaid generator, 3-pass iterative `DeepResearch`, `compile-wiki` (`Concise` / `Comprehensive`), zero-dep local HTTP viewer (`serve`), and lossless v2 snapshots persisting `SyncManifest` across CLI restarts.

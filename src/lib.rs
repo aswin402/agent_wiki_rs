@@ -34,12 +34,15 @@ use crate::evolve::{
     meta_tune_weights, record_episode_feedback, run_dream_cycle, run_structural_lint,
     validate_and_promote_candidates,
 };
-use crate::graph::{HypergraphStore, RetainOutcome, retain_node};
+use crate::graph::{
+    ArchitectureTopology, DEFAULT_COMPLEXITY_THRESHOLD, HypergraphStore, ImpactReport,
+    RetainOutcome, analyze_impact, analyze_topology, git_changed_files, retain_node,
+};
 use crate::ingest::{
     SyncManifest, SyncReport, TranscriptIngestReport, TranscriptTurn, ingest_transcript_text,
     ingest_transcript_turns, sync_directory,
 };
-use crate::io::{CompileWikiReport, WikiVerbosity};
+use crate::io::{CompileWikiReport, StaticSiteReport, WikiVerbosity};
 use crate::model::{BiTemporal, EdgeId, EdgeKind, NodeDraft, Opinion, Participant, Timestamp};
 use crate::retrieval::{
     ContextPacket, DeepResearchConfig, DeepResearchDossier, Embedder, PackerConfig, QueryRequest,
@@ -185,8 +188,27 @@ impl AgentWiki {
         run_deep_research(&mut self.store, &mut self.engine, query, tags, now, cfg)
     }
 
-    /// Compiles a full `DeepWiki-Open` + Karpathy + Obsidian Markdown wiki tree (`INDEX.md`,
-    /// `log.md`, `GRAPH.md`, `LINT_REPORT.md`, `wiki/`, `skills/`, `workflows/`).
+    /// Runs Tarjan SCC + Kahn topological layering + subsystem decomposition over synced code modules.
+    #[must_use]
+    pub fn topology(&self) -> ArchitectureTopology {
+        analyze_topology(&self.store, DEFAULT_COMPLEXITY_THRESHOLD)
+    }
+
+    /// Computes transitive reverse-dependency blast radius for modified files, modules, or symbols.
+    #[must_use]
+    pub fn impact(&self, targets: &[String], max_hops: usize) -> ImpactReport {
+        analyze_impact(&self.store, targets, max_hops)
+    }
+
+    /// Computes transitive blast radius for all currently modified files reported by `git status`.
+    #[must_use]
+    pub fn impact_from_git(&self, repo_root: impl AsRef<Path>, max_hops: usize) -> ImpactReport {
+        let changed = git_changed_files(repo_root);
+        analyze_impact(&self.store, &changed, max_hops)
+    }
+
+    /// Compiles a full C4 + Bottom-Up Hierarchical Markdown wiki tree (`1_OVERVIEW.md`..`6_DATABASE.md`,
+    /// `4_MODULES/`, `INDEX.md`, `log.md`, `GRAPH.md`, `LINT_REPORT.md`, `wiki/`, `skills/`, `workflows/`).
     pub fn compile_wiki(
         &mut self,
         out_dir: impl AsRef<Path>,
@@ -194,6 +216,15 @@ impl AgentWiki {
         now: Timestamp,
     ) -> Result<CompileWikiReport> {
         io::compile_wiki_tree(&mut self.store, out_dir, verbosity, now)
+    }
+
+    /// Exports a self-contained zero-server static HTML + JSON wiki bundle (GitHub Pages ready).
+    pub fn export_static_site(
+        &self,
+        out_dir: impl AsRef<Path>,
+        now: Timestamp,
+    ) -> Result<StaticSiteReport> {
+        io::export_static_site(&self.store, out_dir, now)
     }
 
     /// Saves the hypergraph and sync manifest losslessly to a deterministic JSON snapshot.

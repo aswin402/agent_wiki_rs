@@ -373,6 +373,22 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert_eq!(t10.citation_coverage, 1.0);
     assert_eq!(t10.mermaid_valid_rate, 1.0);
     assert!(t10.compiled_pages >= 20);
+
+    let t11 = &summary.track11_topology_impact;
+    assert!(t11.calls_and_extends_wired >= 4);
+    assert_eq!(t11.entry_leaf_acc, 1.0);
+    assert_eq!(t11.cycle_detection_f1, 1.0);
+    assert!(t11.bottom_up_order_valid);
+    assert_eq!(t11.blast_radius_recall, 1.0);
+    assert_eq!(t11.blast_radius_precision, 1.0);
+
+    let t12 = &summary.track12_c4_codewiki;
+    assert!(t12.boundaries_detected >= 4);
+    assert_eq!(t12.sql_tables_extracted, 2);
+    assert_eq!(t12.rubric_score, 1.0);
+    assert_eq!(t12.multimodal_mermaid_valid_rate, 1.0);
+    assert!(t12.subsystems_synthesized >= 2);
+    assert!(t12.static_site_entries >= 6);
 }
 
 #[test]
