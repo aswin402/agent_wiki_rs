@@ -22,7 +22,7 @@ use crate::io::mermaid::{
 };
 use crate::io::wal::inspect_wal;
 use crate::model::{NodeId, NodeKind, NodeStatus, ResolutionTier, Timestamp};
-use crate::retrieval::{DeepResearchConfig, QueryRequest, vfs_ls};
+use crate::retrieval::{DeepResearchConfig, QueryRequest, SessionSearchConfig, vfs_ls};
 
 /// Pure HTTP response produced by [`handle_http_request`], enabling deterministic testing without sockets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,7 +72,7 @@ pub fn serve_web_ui(wiki: &mut AgentWiki, bind_addr: &str) -> Result<()> {
     println!("AgentWiki Web Viewer listening on http://{bind_addr}");
     println!("  Views: /  /graph  /lint  /log  /node/<id>");
     println!(
-        "  API:   /api/stats  /api/search?q=...  /api/pack?q=...  /api/research?q=...  /api/lint  /api/graph"
+        "  API:   /api/stats  /api/search?q=...  /api/pack?q=...  /api/sessions?q=...  /api/research?q=...  /api/lint  /api/graph"
     );
 
     for stream_res in listener.incoming() {
@@ -401,6 +401,63 @@ pub fn handle_http_request(
             HttpResponse::json(&JsonValue::object(vec![
                 ("count", JsonValue::Number(entries.len() as f64)),
                 ("entries", JsonValue::Array(entries)),
+            ]))
+        }
+        "/api/sessions" => {
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let top_k = query_param(query_str, "k")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(8)
+                .clamp(1, 50);
+            let only_success = query_param(query_str, "only_success")
+                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+            let hits = wiki.session_search(
+                &q,
+                &SessionSearchConfig {
+                    top_k,
+                    only_success,
+                    now,
+                    ..SessionSearchConfig::default()
+                },
+            );
+            let rows: Vec<JsonValue> = hits
+                .iter()
+                .map(|h| {
+                    JsonValue::object(vec![
+                        ("source_kind", JsonValue::String(h.source_kind.clone())),
+                        (
+                            "episode_id",
+                            h.episode_id.map_or(JsonValue::Null, |e| {
+                                JsonValue::String(format!("e{}", e.0))
+                            }),
+                        ),
+                        ("timestamp", JsonValue::Number(h.timestamp.raw() as f64)),
+                        ("query", JsonValue::String(h.query.clone())),
+                        ("outcome", JsonValue::String(h.outcome.as_str().to_string())),
+                        ("score", JsonValue::Number(h.score)),
+                        (
+                            "actions",
+                            JsonValue::Array(
+                                h.actions
+                                    .iter()
+                                    .map(|a| JsonValue::String(a.clone()))
+                                    .collect(),
+                            ),
+                        ),
+                        (
+                            "error_note",
+                            h.error_note
+                                .as_ref()
+                                .map_or(JsonValue::Null, |e| JsonValue::String(e.clone())),
+                        ),
+                        ("snippet", JsonValue::String(h.snippet.clone())),
+                    ])
+                })
+                .collect();
+            HttpResponse::json(&JsonValue::object(vec![
+                ("query", JsonValue::String(q)),
+                ("count", JsonValue::Number(rows.len() as f64)),
+                ("hits", JsonValue::Array(rows)),
             ]))
         }
         "/api/tool-descriptions" => {

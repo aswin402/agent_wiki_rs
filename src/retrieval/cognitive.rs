@@ -14,7 +14,8 @@ use crate::retrieval::hypergraph_ppr::{
 };
 use crate::retrieval::lexical::{Embedder, LexicalIndex, NoopEmbedder};
 use crate::retrieval::packer::{ContextPacket, PackerConfig, pack_context_for_agent};
-use crate::retrieval::semantic::LocalSemanticIndex;
+use crate::retrieval::semantic::{LocalSemanticIndex, expand_dev_synonym_terms_with_coverage};
+use crate::retrieval::session_search::SessionIndex;
 use crate::retrieval::vfs::VfsIndex;
 
 /// Tunable fusion weights (also evolved by the `MemEvolve` bilevel meta-optimizer).
@@ -206,6 +207,8 @@ pub struct RetrievalEngine {
     pub graph_cache: HypergraphCache,
     /// Revision-synced `wiki://` VFS tree cache for sub-millisecond warm directory recursive search.
     pub vfs_cache: VfsIndex,
+    /// Incremental inverted episode & tool-trace index for sub-millisecond `session_search`.
+    pub session_cache: SessionIndex,
 }
 
 impl Default for RetrievalEngine {
@@ -224,6 +227,7 @@ impl RetrievalEngine {
             semantic: LocalSemanticIndex::new(),
             graph_cache: HypergraphCache::new(),
             vfs_cache: VfsIndex::new(),
+            session_cache: SessionIndex::new(),
         }
     }
 
@@ -290,6 +294,31 @@ impl RetrievalEngine {
                     (0.76 * entry.fused + 0.24 * sim).clamp(0.0, 1.0)
                 };
                 entry.fused = entry.fused.max(sem_boost);
+            }
+        } else if q_emb.is_none() && max_lex_cov < 0.25 {
+            // High-scale (>2.5K..25K+ nodes) microsecond zero-overlap synonym-clique fallback:
+            // requires >= 45% query-token clique coverage so partial-OOD garbage queries abstain cleanly!
+            let (syns, matched_toks, total_toks) =
+                expand_dev_synonym_terms_with_coverage(&effective_query);
+            let syn_cov = if total_toks == 0 {
+                0.0
+            } else {
+                matched_toks as f64 / total_toks as f64
+            };
+            if !syns.is_empty() && syn_cov >= 0.45 {
+                let syn_query = syns.join(" ");
+                let syn_signals =
+                    self.lexical
+                        .score_query_fast(store, &syn_query, &req.context_tags, None);
+                let cov_scale = syn_cov.sqrt();
+                for (nid, s) in syn_signals {
+                    if s.fused >= 0.22 {
+                        let entry = seed_signals.entry(nid).or_default();
+                        let scaled = (s.fused * 0.80 * cov_scale).clamp(0.0, 0.85);
+                        entry.dense = entry.dense.max(scaled);
+                        entry.fused = entry.fused.max(scaled);
+                    }
+                }
             }
         }
 

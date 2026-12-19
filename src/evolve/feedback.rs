@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use crate::error::Result;
+use crate::evolve::curator::attribute_episode_to_playbook_bullets;
 use crate::graph::{EpisodeOutcome, EpisodeRecord, HypergraphStore};
 use crate::model::{
     BiTemporal, EdgeKind, EpisodeId, NodeDraft, NodeId, NodeKind, Opinion, Participant,
@@ -48,6 +49,8 @@ pub struct FeedbackSummary {
     pub nodes_reinforced: usize,
     /// Number of hyperedges whose Hebbian weight was adjusted.
     pub edges_adjusted: usize,
+    /// Number of individual ACE playbook bullets credited (`helpful++`) or blamed (`harmful++`).
+    pub bullets_attributed: usize,
     /// Optional newly synthesized pitfall node ID created on failure.
     pub pitfall_node: Option<NodeId>,
 }
@@ -192,6 +195,19 @@ pub fn record_episode_feedback(
         }
     }
 
+    // 4B. Bullet-level ACE credit assignment: attribute success/failure to matching playbook bullets!
+    let mut bullets_attributed = 0_usize;
+    for &proc_id in &fb.invoked_procedures {
+        bullets_attributed += attribute_episode_to_playbook_bullets(
+            store,
+            proc_id,
+            fb.outcome,
+            &fb.query,
+            &fb.action_sequence,
+            fb.error_note.as_deref(),
+        );
+    }
+
     // 5. Persist structured episode record for MDL workflow mining and held-out replay gates.
     let episode_id = store.push_episode(EpisodeRecord {
         id: EpisodeId(0),
@@ -212,6 +228,7 @@ pub fn record_episode_feedback(
         procedures_updated,
         nodes_reinforced: reinforced_set.len(),
         edges_adjusted,
+        bullets_attributed,
         pitfall_node,
     })
 }

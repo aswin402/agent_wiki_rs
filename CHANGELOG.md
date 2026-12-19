@@ -6,6 +6,43 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.2.0] - 2026-12-20
+
+Major autonomous-loop & scale release turning `agent_wiki_rs`'s 7-Pillar Self-Improvement OS into a **zero-configuration, bullet-granular, cross-session, 25,000-node** memory engine — still **100% pure-`std` safe Rust** (`unsafe_code = "forbid"`, **0 external crates**, 80 `.rs` files / 55,591 lines).
+
+### ✨ New Capabilities
+
+- **Bullet-Level Credit Assignment & Utility-Aware `L1`/`L2` Skill Packing (`src/evolve/curator.rs`, `src/evolve/feedback.rs`, `src/retrieval/packer.rs`, `src/evolve/sleep_cycle.rs`)**
+  - `record_episode_feedback` now attributes `Success` / `Failure` outcomes down to the exact overlapping ACE playbook bullets (`attribute_episode_to_playbook_bullets`), isolating a single broken rule inside a multi-bullet skill without blaming healthy bystander bullets sharing the same command prefix.
+  - `pack_context_for_agent` renders ACE-annotated `Skill` nodes cleanly via `Playbook::render_clean_filtered(0.38)` at both **`L2` and `L1`** — stripping inline `<!-- ACE:... -->` metadata and **immediately suppressing empirically harmful non-protected bullets from prompts BEFORE sleep** while keeping 100% of healthy & protected rules.
+  - `Sleep-Time Compute` Phase 3B automatically prunes confirmed harmful bullets (`harmful_bullets_pruned`) across active skills while preserving 100% of healthy & protected rules (`healthy_bullets_preserved_rate = 100.0%`).
+- **Sub-Millisecond Cross-Session `session_search` (`src/retrieval/session_search.rs`, CLI `session-search`, 35th MCP Tool `wiki_session_search`, Web `/api/sessions`)**
+  - Incremental inverted BM25+ + recency index (`SessionIndex`) over `store.episodes()` and optional `.agent_wiki/observations.jsonl` hook traces (with `--success-only` filtering, corrupt-JSONL-tail resilience, and $O(1)$ episode head/tail fingerprint invalidation across store swaps).
+  - Delivers **`100.0%` Top-1 recall @ `2.0 µs` warm latency** across 1,000 recorded episodes + `observations.jsonl` logs.
+- **Full Autonomous Lifecycle Hooks with Idempotent Watermark Replay (`src/io/hooks.rs`, `src/main.rs`)**
+  - `hook_session_start` captures and injects a `FrozenSessionSnapshot` (`user_model`, `env_model`, `prefetch/hot_context`, pinned blocks) for 100% mid-session KV-cache stability.
+  - `hook observe` accepts `--failed` and `--error <note>` so `PostToolUseFailure` hooks capture real retry loops into `.agent_wiki/observations.jsonl`.
+  - `hook_session_end_with_observations` replays newly appended `observations.jsonl` traces through `review_turn` + runs the unified 6-phase `Sleep-Time Compute` cycle using a snapshot-persisted per-project watermark (`hook-obs-replay` in `operation_log`) so repeated `SessionEnd` invocations are **100% idempotent** (`3 → 0 → 2` across reload).
+- **Trace-Mined Zero-Config Autonomous GEPA & Rich Implicit Correction Detector (`src/evolve/evolution_archive.rs`, `src/evolve/nudge.rs`, `src/evolve/sleep_cycle.rs`)**
+  - `mine_eval_cases_from_episodes` & `evolve_skill_from_traces` automatically synthesize `forbidden_directives`, verified recovery `required_directives`, and positive regression guards directly from raw execution episodes — harvesting `protected=true` / `[DOX]` safety floors automatically and screening every mined directive through `AgentShield` (`+1.000` autonomous lift with **0 hand-written eval cases**!).
+  - Upgraded `extract_user_correction` & `infer_preference_slot` to detect implicit contrastive (`"use bun, not npm"`), migration (`"we switched from Redis to Dragonfly"`), reproach (`"why did you skip clippy?"`), and imperative (`"always squash commits..."`) corrections across **10 tokenized semantic slots** (`100.0%` accuracy on 6 slots, **`0/10` false positives** on normal developer messages).
+- **25,000-Node High-Scale Pure-Synonym Recall & Coverage-Gated Abstention (`src/retrieval/semantic.rs`, `src/retrieval/cognitive.rs`)**
+  - Added balanced per-clique `expand_dev_synonym_terms_with_coverage` as a microsecond fallback on `> 2,500`-node graphs with a strict `>= 45%` query-token clique coverage gate: achieves **`100.0%` pure zero-overlap synonym Recall@5 at 25,000 nodes in `3.31 ms` p50** while cleanly abstaining on both full-OOD and partial-OOD garbage queries (`conf=0.000`).
+
+### 📊 Benchmark Highlights (`v0.2.0` — Expanded 24 → 25 Tracks + 6-Probe Red-Team Loop)
+
+- **Zero regressions across Tracks 1–24** (`613 µs` search p50 @ 500n, `973 µs` @ 2k, `1.56 ms` @ 5k, `2.03 ms` @ 10k; `256.1×` WAL speedup at `69 µs`; `225.3 µs` warm 2K-node deep-4 VFS at `100.0%` recall; Track 24 Wave 1 `40%` → Wave 5 `100%`).
+- **Track 25 (Autonomous Loop, Bullet Credit, Session Search, Trace GEPA & 25K Scale)**:
+  - Bullet credit: Pre-sleep `packer` filter **`true`** | Sleep pruned **`1`** | Healthy & protected preserved **`100.0%`**.
+  - Autonomous hooks (`JSONL → Nudge → FrozenBoot`): **`true`** | `session_search` (1K eps): **Top-1 `100.0%` @ `2.0 µs`**.
+  - Trace-mined GEPA (0 manual eval cases): **`+1.000`** lift | Implicit corrections (6 slots): **`100.0%`**.
+  - **25,000-Node Scale**: Pure-Synonym Recall@5 **`100.0%`** | OOD Abstention **`true`** | Search p50 **`3.31 ms`**.
+- **Adversarial Red-Team Hardening Loop (`4/6 → 6/6` fixed before release)**: Caught and fixed `SessionIndex` stale postings on same-length store swaps (`0→1` found, `2→0` stale) and high-scale partial-OOD synonym hallucination (`conf=0.699 → 0.000`, `abstained=true`), plus `L1` ACE filtering, imperative `always`/`never` detection, and persistent `observations.jsonl` watermark idempotency.
+- **Live Self-Dogfooding on `agent_wiki_rs`**: Synced `94` files (`586` symbols, `471` calls, `152` boundaries, `1,731` edges, `0` unresolved), `AgentShield` **`PASS (clean)` across all `910` nodes**, live `hook observe` → `hook session-end` (`obs_replayed=3, nudges=3` then `0` on idempotent repeat) → `session-search` → `hook session-start` verified end-to-end.
+- **61 unit & integration tests** passing with zero `clippy::pedantic` or `rustdoc` warnings.
+
+---
+
 ## [0.1.0] - 2026-12-20
 
 Major milestone release introducing the **7-Pillar Closed-Loop Self-Improvement OS** synthesized from **`NousResearch/hermes-agent`** (`hermes-agent` + `hermes-agent-self-evolution`), **`GEPA`** *(ICLR 2026)*, **`Darwin Gödel Machine`** *(Sakana AI / UBC)*, **`ACE`** *(Agentic Context Engineering, ICLR 2026)*, **`Dynamic Cheatsheet`**, **`Letta` Sleep-Time Compute**, **`Honcho`** Dialectic User Modeling, **`SkillRL`**, and DeepMind's **`Evo-Memory`** — still **100% pure-`std` safe Rust** (`unsafe_code = "forbid"`, **0 external crates**, 79 `.rs` files / 52,902 lines).

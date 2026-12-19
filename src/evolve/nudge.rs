@@ -9,7 +9,7 @@
 //! 4. **Tool Mis-Selection Errors** (repeated invalid-arg / wrong-tool errors → tool schema refinement)
 //! 5. **Unused Agent-Created Skill Lifecycle** (Hermes-style 14d stale warning / 30d archival)
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::Result;
 use crate::evolve::curator::{PlaybookDelta, curate_node_playbook};
@@ -647,7 +647,9 @@ fn extract_user_correction(msg: &str) -> Option<String> {
         return None;
     }
     let low = trimmed.to_ascii_lowercase();
-    let markers = [
+
+    // 1. Explicit imperatives, negations, migrations, and reproach cues.
+    let explicit_markers = [
         "no, don't ",
         "no, do not ",
         "don't use ",
@@ -657,11 +659,63 @@ fn extract_user_correction(msg: &str) -> Option<String> {
         "always run ",
         "stop using ",
         "instead of ",
+        "rather than ",
         "prefer ",
         "actually, ",
         "from now on",
+        "switched from ",
+        "switched to ",
+        "migrated from ",
+        "migrated to ",
+        "moved from ",
+        "in favor of ",
+        "why did you ",
+        "why didn't you ",
+        "why did you not ",
+        "you forgot to ",
+        "you skipped ",
+        "you should have ",
+        "that's wrong",
+        "that is wrong",
+        "this repo uses ",
+        "this project uses ",
+        "remember to ",
+        "make sure to ",
     ];
-    if markers.iter().any(|m| low.contains(m)) {
+    if explicit_markers.iter().any(|m| low.contains(m)) {
+        return Some(trimmed.chars().take(220).collect());
+    }
+
+    // 2. Implicit contrastive corrections: "use bun, not npm", "postgres, not mysql",
+    //    "we replaced X with Y", or declarative "we use X".
+    let imperative_always_never = low.starts_with("always ")
+        || low.starts_with("never ")
+        || low.contains(", always ")
+        || low.contains(", never ")
+        || low.contains("please always ")
+        || low.contains("please never ");
+    let contrastive_comma = low.contains(", not ")
+        && !low.starts_with("if ")
+        && !low.starts_with("when ")
+        && !low.starts_with("while ");
+    let contrastive_verb = (low.starts_with("use ")
+        || low.starts_with("run ")
+        || low.starts_with("keep ")
+        || low.starts_with("write "))
+        && low.contains(" not ");
+    let replaced_with = low.contains("replaced ") && low.contains(" with ");
+    let declarative_stack = low.contains("we use ")
+        && !low.contains("can we use ")
+        && !low.contains("should we use ")
+        && !low.contains("could we use ")
+        && !low.contains("do we use ");
+
+    if imperative_always_never
+        || contrastive_comma
+        || contrastive_verb
+        || replaced_with
+        || declarative_stack
+    {
         Some(trimmed.chars().take(220).collect())
     } else {
         None
@@ -670,39 +724,184 @@ fn extract_user_correction(msg: &str) -> Option<String> {
 
 fn infer_preference_slot(text: &str) -> String {
     let low = text.to_ascii_lowercase();
-    if low.contains("bun")
-        || low.contains("npm")
-        || low.contains("pnpm")
-        || low.contains("cargo")
-        || low.contains("uv")
-    {
+    let words: BTreeSet<&str> = low
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has_any = |keys: &[&str]| keys.iter().any(|k| words.contains(*k));
+
+    if has_any(&[
+        "bun", "npm", "pnpm", "yarn", "cargo", "uv", "pip", "poetry", "conda", "brew",
+    ]) {
         return "tooling::package_manager".to_string();
     }
-    if low.contains("test") || low.contains("clippy") || low.contains("lint") || low.contains("fmt")
-    {
+    if has_any(&[
+        "test",
+        "tests",
+        "pytest",
+        "jest",
+        "vitest",
+        "clippy",
+        "lint",
+        "fmt",
+        "format",
+        "typecheck",
+        "mypy",
+        "ruff",
+        "eslint",
+        "prettier",
+        "ci",
+    ]) {
         return "workflow::verification".to_string();
     }
-    if low.contains("brief")
-        || low.contains("concise")
-        || low.contains("verbose")
-        || low.contains("markdown")
-    {
-        return "style::communication".to_string();
-    }
-    if low.contains("postgres")
-        || low.contains("sqlite")
-        || low.contains("redis")
-        || low.contains("database")
-    {
+    if has_any(&[
+        "postgres",
+        "postgresql",
+        "sqlite",
+        "mysql",
+        "redis",
+        "dragonfly",
+        "valkey",
+        "mongo",
+        "mongodb",
+        "dynamodb",
+        "firestore",
+        "supabase",
+        "database",
+        "sql",
+    ]) {
         return "architecture::database".to_string();
     }
+    if has_any(&[
+        "commit",
+        "commits",
+        "branch",
+        "rebase",
+        "merge",
+        "squash",
+        "pr",
+        "push",
+        "git",
+        "changelog",
+        "tag",
+    ]) || low.contains("pull request")
+    {
+        return "workflow::git".to_string();
+    }
+    if has_any(&[
+        "brief", "concise", "verbose", "markdown", "emoji", "bullet", "summary", "terse", "caveman",
+    ]) {
+        return "style::communication".to_string();
+    }
+    if has_any(&[
+        "secret",
+        "secrets",
+        "token",
+        "auth",
+        "oauth",
+        "jwt",
+        "tls",
+        "https",
+        "sanitize",
+        "rbac",
+        "backup",
+        "backups",
+        "production",
+        "prod",
+    ]) {
+        return "security::policy".to_string();
+    }
+    if has_any(&[
+        "deploy",
+        "canary",
+        "rollback",
+        "staging",
+        "terraform",
+        "helm",
+        "aws",
+        "gcp",
+        "vercel",
+        "cloudflare",
+        "nginx",
+    ]) {
+        return "ops::deployment".to_string();
+    }
+    if has_any(&[
+        "rest",
+        "graphql",
+        "grpc",
+        "trpc",
+        "websocket",
+        "http",
+        "fastapi",
+        "axum",
+        "actix",
+        "express",
+        "nextjs",
+        "endpoint",
+        "port",
+    ]) || low.contains("next.js")
+    {
+        return "architecture::api".to_string();
+    }
+    if has_any(&[
+        "node",
+        "deno",
+        "python",
+        "rust",
+        "tokio",
+        "docker",
+        "podman",
+        "kubernetes",
+        "k8s",
+        "vite",
+        "webpack",
+        "turbopack",
+        "esbuild",
+    ]) {
+        return "tooling::runtime".to_string();
+    }
+    if has_any(&[
+        "btreemap",
+        "hashmap",
+        "unsafe",
+        "unwrap",
+        "async",
+        "sync",
+        "typing",
+        "types",
+        "snake_case",
+        "camelcase",
+        "docstring",
+    ]) {
+        return "style::code".to_string();
+    }
+
     let first_kw = low
         .split(|c: char| !c.is_alphanumeric())
         .find(|w| {
             w.len() >= 4
                 && !matches!(
                     *w,
-                    "always" | "never" | "dont" | "instead" | "prefer" | "actually"
+                    "always"
+                        | "never"
+                        | "dont"
+                        | "instead"
+                        | "prefer"
+                        | "actually"
+                        | "please"
+                        | "switched"
+                        | "migrated"
+                        | "moved"
+                        | "replaced"
+                        | "forgot"
+                        | "skipped"
+                        | "should"
+                        | "wrong"
+                        | "from"
+                        | "with"
+                        | "that"
+                        | "this"
                 )
         })
         .unwrap_or("general");

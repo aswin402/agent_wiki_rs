@@ -15,9 +15,9 @@ use std::fmt::Write as _;
 use crate::error::{Result, WikiError};
 use crate::evolve::ledger::{ApprovalStatus, MutationTarget, apply_target_snapshot};
 use crate::evolve::shield::{SecuritySeverity, scan_text_security};
-use crate::graph::HypergraphStore;
-use crate::model::{NodeId, Timestamp};
-use crate::retrieval::tokenizer::token_jaccard;
+use crate::graph::{EpisodeOutcome, HypergraphStore};
+use crate::model::{NodeId, NodeKind, Timestamp};
+use crate::retrieval::tokenizer::{for_each_token, token_jaccard};
 
 /// Single structured rule or verified cheatsheet item inside an ACE [`Playbook`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -248,6 +248,42 @@ impl Playbook {
         out.trim_end().to_string()
     }
 
+    /// Renders clean prompt-ready Markdown stripped of inline `<!-- ACE:... -->` metadata and
+    /// filtering out empirically harmful non-protected bullets (`harmful >= 2 && utility < min_utility`).
+    #[must_use]
+    pub fn render_clean_filtered(&self, min_utility: f64) -> String {
+        let mut out = String::new();
+        if !self.preamble.is_empty() {
+            out.push_str(&self.preamble);
+            out.push_str("\n\n");
+        }
+        let surviving: Vec<&PlaybookBullet> = self
+            .bullets
+            .iter()
+            .filter(|b| b.is_collapse_shielded() || !(b.harmful >= 2 && b.utility() < min_utility))
+            .collect();
+
+        let mut sections: Vec<&str> = Vec::new();
+        for b in &surviving {
+            if !sections.contains(&b.section.as_str()) {
+                sections.push(b.section.as_str());
+            }
+        }
+        for (idx, sec) in sections.iter().enumerate() {
+            if idx > 0 {
+                out.push('\n');
+            }
+            let _ = writeln!(out, "## {sec}");
+            for b in surviving.iter().filter(|x| x.section == *sec) {
+                let _ = writeln!(out, "- {}", b.text);
+                if let Some(ref snip) = b.verified_snippet {
+                    let _ = writeln!(out, "  ```text\n  {}\n  ```", snip.replace('\n', "\n  "));
+                }
+            }
+        }
+        out.trim_end().to_string()
+    }
+
     /// Applies an incremental batch of [`PlaybookDelta`]s with `AgentShield` and anti-collapse guards.
     pub fn apply_deltas(&mut self, deltas: &[PlaybookDelta]) -> CurationReport {
         let mut rep = CurationReport::default();
@@ -448,6 +484,134 @@ pub fn curate_node_playbook(
         status,
     );
     Ok((report, Some(rec.id)))
+}
+
+/// Automatically attributes an executed episode's outcome (`Success` / `Failure`) down to the
+/// individual ACE bullets inside `skill_id` that match the turn's executed actions or error signature.
+///
+/// - On `Failure`: increments `harmful` ONLY on non-protected bullets overlapping `action_sequence`
+///   or `error_note`, isolating the exact culprit rule inside a multi-bullet skill.
+/// - On `Success`: increments `helpful` on bullets overlapping `action_sequence` or `query`.
+///
+/// Returns the number of individual bullets whose counters were updated.
+pub fn attribute_episode_to_playbook_bullets(
+    store: &mut HypergraphStore,
+    skill_id: NodeId,
+    outcome: EpisodeOutcome,
+    query: &str,
+    action_sequence: &[String],
+    error_note: Option<&str>,
+) -> usize {
+    if outcome == EpisodeOutcome::Partial {
+        return 0;
+    }
+    let Some(node) = store.node(skill_id) else {
+        return 0;
+    };
+    if node.kind != NodeKind::Skill || !node.content.full.contains("## ") {
+        return 0;
+    }
+    let before = node.content.full.clone();
+    let mut pb = Playbook::parse_markdown(&before);
+    if pb.bullets.is_empty() {
+        return 0;
+    }
+
+    let signal_text = match outcome {
+        EpisodeOutcome::Failure => {
+            let mut s = action_sequence.join(" ");
+            if let Some(err) = error_note {
+                if !s.is_empty() {
+                    s.push(' ');
+                }
+                s.push_str(err);
+            }
+            s
+        }
+        EpisodeOutcome::Success => {
+            let mut s = action_sequence.join(" ");
+            if !s.is_empty() {
+                s.push(' ');
+            }
+            s.push_str(query);
+            s
+        }
+        EpisodeOutcome::Partial => return 0,
+    };
+
+    let mut sig_tokens: Vec<String> = Vec::new();
+    for_each_token(&signal_text, |tok| {
+        if tok.len() >= 3 && !sig_tokens.iter().any(|t| t == tok) {
+            sig_tokens.push(tok.to_string());
+        }
+    });
+    if sig_tokens.is_empty() {
+        return 0;
+    }
+
+    let mut scores: Vec<(usize, usize)> = Vec::new();
+    for (idx, b) in pb.bullets.iter().enumerate() {
+        let mut bullet_tokens: Vec<String> = Vec::new();
+        for_each_token(&b.text, |tok| {
+            if tok.len() >= 3 && !bullet_tokens.iter().any(|t| t == tok) {
+                bullet_tokens.push(tok.to_string());
+            }
+        });
+        if let Some(ref snip) = b.verified_snippet {
+            for_each_token(snip, |tok| {
+                if tok.len() >= 3 && !bullet_tokens.iter().any(|t| t == tok) {
+                    bullet_tokens.push(tok.to_string());
+                }
+            });
+        }
+        let overlap = sig_tokens
+            .iter()
+            .filter(|st| bullet_tokens.contains(*st))
+            .count();
+        if overlap > 0 {
+            scores.push((idx, overlap));
+        }
+    }
+
+    let max_overlap = scores.iter().map(|&(_, ov)| ov).max().unwrap_or(0);
+    if max_overlap == 0 {
+        return 0;
+    }
+
+    let min_hit = match outcome {
+        EpisodeOutcome::Failure => max_overlap,
+        EpisodeOutcome::Success => (max_overlap / 2).max(1),
+        EpisodeOutcome::Partial => usize::MAX,
+    };
+
+    let mut attributed = 0_usize;
+    for (idx, ov) in scores {
+        if ov < min_hit {
+            continue;
+        }
+        let b = &mut pb.bullets[idx];
+        match outcome {
+            EpisodeOutcome::Failure => {
+                if !b.protected {
+                    b.harmful = b.harmful.saturating_add(1);
+                    attributed += 1;
+                }
+            }
+            EpisodeOutcome::Success => {
+                b.helpful = b.helpful.saturating_add(1);
+                attributed += 1;
+            }
+            EpisodeOutcome::Partial => {}
+        }
+    }
+
+    if attributed > 0 {
+        let after = pb.render_markdown();
+        if let Some(n) = store.node_mut(skill_id) {
+            n.content.full = after;
+        }
+    }
+    attributed
 }
 
 fn parse_bullet_line(section: &str, rest: &str) -> PlaybookBullet {

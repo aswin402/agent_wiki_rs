@@ -40,7 +40,8 @@ use crate::model::{
 };
 use crate::retrieval::{
     CcrCache, CompressConfig, DeepResearchConfig, PackerConfig, QueryRequest, RetrievalEngine,
-    VfsSearchConfig, auto_ask, run_deep_research, vfs_cat, vfs_grep, vfs_ls, vfs_tree,
+    SessionSearchConfig, VfsSearchConfig, auto_ask, render_session_hits_markdown,
+    run_deep_research, vfs_cat, vfs_grep, vfs_ls, vfs_tree,
 };
 
 /// `CodeWiki v2.0`-inspired MCP file side-channel spillover: if `content` exceeds `max_inline_tokens`,
@@ -135,7 +136,7 @@ pub fn run_mcp_stdio(
                         "serverInfo",
                         JsonValue::object(vec![
                             ("name", JsonValue::String("agent-wiki-rs".to_string())),
-                            ("version", JsonValue::String("0.1.0".to_string())),
+                            ("version", JsonValue::String("0.2.0".to_string())),
                         ]),
                     ),
                 ]),
@@ -1694,8 +1695,9 @@ fn handle_tool_call(
                                 let _ = compact_wal_to_snapshot(store, manifest, p);
                             }
                             format!(
-                                "Sleep-Time Compute cycle complete: snippets={}, skills_evolved={}, dream_dups={}, hot_prefetched={}, ttl_swept={}, stale_archived={}, ledger_valid={} (total={})",
+                                "Sleep-Time Compute cycle complete: snippets={}, harmful_pruned={}, skills_evolved={}, dream_dups={}, hot_prefetched={}, ttl_swept={}, stale_archived={}, ledger_valid={} (total={})",
                                 rep.cheatsheet_snippets_curated,
+                                rep.harmful_bullets_pruned,
                                 rep.skills_evolved_from_instincts,
                                 rep.dream.duplicates_merged,
                                 rep.hot_candidates_prewarmed,
@@ -1709,6 +1711,41 @@ fn handle_tool_call(
                     }
                 }
             }
+        }
+        "wiki_session_search" => {
+            let query = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let top_k = args
+                .and_then(|a| a.field("top_k"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(5) as usize;
+            let only_success = args
+                .and_then(|a| a.field("only_success"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let include_obs = args
+                .and_then(|a| a.field("include_observations"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(true);
+            let obs_path = if include_obs {
+                snapshot_path
+                    .and_then(Path::parent)
+                    .map(|p| p.join("observations.jsonl"))
+                    .filter(|p| p.exists())
+            } else {
+                None
+            };
+            let cfg = SessionSearchConfig {
+                top_k: top_k.max(1),
+                only_success,
+                observations_path: obs_path,
+                now,
+                ..SessionSearchConfig::default()
+            };
+            let hits = engine.session_cache.search(store, query, &cfg);
+            render_session_hits_markdown(query, &hits)
         }
         _ => format!("unknown tool: {tool}"),
     };
@@ -1859,6 +1896,10 @@ fn tool_manifest(store: &HypergraphStore) -> JsonValue {
         (
             "wiki_self_improve",
             "Run the unified 6-phase Sleep-Time Compute cycle or inspect/approve/reject/rollback mutations in the cryptographic Evolution Ledger.",
+        ),
+        (
+            "wiki_session_search",
+            "Sub-millisecond cross-session search across past execution episodes and observations.jsonl tool logs to recall prior errors, fixes, and winning commands.",
         ),
     ];
     let tools: Vec<JsonValue> = base_tools

@@ -12,7 +12,9 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::fmt::Write as _;
 
+use crate::evolve::Playbook;
 use crate::graph::{ConflictAlert, HypergraphStore};
+use crate::model::node::estimate_tokens;
 use crate::model::{NodeId, NodeKind, ResolutionTier, render_pinned_blocks_budgeted};
 use crate::retrieval::cognitive::{RetrievalResult, ScoredNode};
 use crate::retrieval::lexical::LexicalIndex;
@@ -373,13 +375,45 @@ pub fn pack_context_for_agent(
         let Some(node) = store.node(meta.scored.node_id) else {
             continue;
         };
+        let raw_text = node.content.text(tier);
+        let (rendered_text, entry_tokens) =
+            if node.kind == NodeKind::Skill && node.content.full.contains("<!-- ACE:") {
+                match tier {
+                    ResolutionTier::L2 => {
+                        let clean = Playbook::parse_markdown(&node.content.full)
+                            .render_clean_filtered(0.38);
+                        let tok = estimate_tokens(&clean).min(node.content.token_cost(tier));
+                        (clean, tok)
+                    }
+                    ResolutionTier::L1 => {
+                        let clean_full = Playbook::parse_markdown(&node.content.full)
+                            .render_clean_filtered(0.38);
+                        let cap_chars = node.content.digest.len().max(260);
+                        let mut overview = String::new();
+                        for line in clean_full.lines() {
+                            if !overview.is_empty() && overview.len() + line.len() + 1 > cap_chars {
+                                break;
+                            }
+                            if !overview.is_empty() {
+                                overview.push('\n');
+                            }
+                            overview.push_str(line);
+                        }
+                        let tok = estimate_tokens(&overview).min(node.content.token_cost(tier));
+                        (overview, tok)
+                    }
+                    ResolutionTier::L0 => (raw_text.to_string(), node.content.token_cost(tier)),
+                }
+            } else {
+                (raw_text.to_string(), node.content.token_cost(tier))
+            };
         entries.push(PackedEntry {
             node_id: node.id,
             kind: node.kind,
             tier,
-            tokens: node.content.token_cost(tier),
+            tokens: entry_tokens,
             score: meta.scored.score,
-            text: node.content.text(tier).to_string(),
+            text: rendered_text,
             pitfall_warnings: meta.scored.pitfall_warnings.clone(),
         });
     }

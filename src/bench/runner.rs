@@ -492,7 +492,36 @@ pub struct LifelongSelfImprovementSummary {
     pub governance_ledger_v7_exact: bool,
 }
 
-/// Complete 24-track benchmark summary.
+/// Metrics for Track 25 (`v0.2.0` Autonomous Loop: Bullet-Level Credit Assignment & Utility-Aware
+/// Packing, End-to-End `observations.jsonl` Lifecycle Hooks, Sub-Millisecond Cross-Session Search,
+/// Trace-Mined Zero-Config GEPA + Implicit Corrections, and 25,000-Node Pure-Synonym Scale).
+#[derive(Debug, Clone)]
+pub struct AutonomousLoopScaleSummary {
+    /// Whether online failure credit immediately filtered the culprit bullet out of `packer` BEFORE sleep.
+    pub packer_filtered_harmful_bullet: bool,
+    /// Number of empirically harmful bullets auto-pruned during `sleep-cycle`.
+    pub sleep_harmful_pruned: usize,
+    /// Fraction of healthy + protected bullets surviving bullet-level pruning (`1.0` = zero collateral damage).
+    pub healthy_bullets_preserved_rate: f64,
+    /// End-to-end `hook_observe -> observations.jsonl -> hook_session_end -> hook_session_start` pass.
+    pub autonomous_hooks_roundtrip_ok: bool,
+    /// Top-1 recall of `session_search` across 1,000 episodes + `observations.jsonl` needles (`1.0` = 100%).
+    pub session_search_top1_recall: f64,
+    /// Warm `session_search` p50 query latency in microseconds across 1,000 episodes.
+    pub session_search_warm_us: f64,
+    /// Mean-score lift achieved by trace-mined GEPA with zero hand-written eval cases (preserving `[DOX]` floor).
+    pub trace_gepa_lift: f64,
+    /// Fraction of 6 realistic implicit user corrections detected & routed to the exact dialectic slot.
+    pub implicit_correction_acc: f64,
+    /// Pure zero-lexical-overlap synonym Recall@5 on a 25,000-node hypergraph.
+    pub scale_25k_synonym_recall: f64,
+    /// Out-of-domain abstention accuracy on the 25,000-node hypergraph (zero false-positive hallucination).
+    pub scale_25k_abstention_ok: bool,
+    /// Warm search p50 latency in milliseconds on the 25,000-node hypergraph.
+    pub scale_25k_search_p50_ms: f64,
+}
+
+/// Complete 25-track benchmark summary.
 #[derive(Debug, Clone)]
 pub struct BenchmarkSummary {
     /// Track 1 rows.
@@ -545,9 +574,11 @@ pub struct BenchmarkSummary {
     pub track23_adversarial_os_stress: AdversarialOsContextStressSummary,
     /// Track 24 `Evo-Memory` 50-task continuous lifelong self-improvement OS benchmark.
     pub track24_lifelong_self_improve: LifelongSelfImprovementSummary,
+    /// Track 25 `v0.2.0` autonomous loop, bullet credit, session search, trace-mined GEPA & 25K scale.
+    pub track25_autonomous_scale: AutonomousLoopScaleSummary,
 }
 
-/// Runs the entire 24-track benchmark suite comparing baselines against `AgentWiki`.
+/// Runs the entire 25-track benchmark suite comparing baselines against `AgentWiki`.
 #[must_use]
 pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSummary {
     let track1_multihop = run_track1_multihop(weights, label);
@@ -575,6 +606,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
     let track22_ont_cube_sched = run_track22_ont_cube_sched(weights);
     let track23_adversarial_os_stress = run_track23_adversarial_os_stress(weights);
     let track24_lifelong_self_improve = run_track24_lifelong_self_improve(weights);
+    let track25_autonomous_scale = run_track25_autonomous_loop_scale(weights);
 
     BenchmarkSummary {
         track1_multihop,
@@ -602,6 +634,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         track22_ont_cube_sched,
         track23_adversarial_os_stress,
         track24_lifelong_self_improve,
+        track25_autonomous_scale,
     }
 }
 
@@ -5976,5 +6009,569 @@ fn run_track24_lifelong_self_improve(weights: RetrievalWeights) -> LifelongSelfI
         gepa_mean_lift,
         goodhart_attacks_blocked,
         governance_ledger_v7_exact,
+    }
+}
+
+fn run_track25_autonomous_loop_scale(weights: RetrievalWeights) -> AutonomousLoopScaleSummary {
+    use std::fs;
+
+    use crate::AgentWiki;
+    use crate::evolve::{
+        GepaConfig, NudgeConfig, SleepCycleConfig, ToolCallTrace, TurnObservation,
+    };
+    use crate::graph::EpisodeRecord;
+    use crate::io::{
+        ToolObservation, hook_observe, hook_session_end_with_observations, hook_session_start,
+    };
+    use crate::model::{EpisodeId, NodeDraft, SourceTrust};
+    use crate::retrieval::SessionSearchConfig;
+
+    // -------------------------------------------------------------------------
+    // A. Bullet-Level Credit Assignment + Utility-Aware Packing + Sleep Prune
+    // -------------------------------------------------------------------------
+    let mut wiki_a = AgentWiki::new();
+    wiki_a.engine.weights = weights;
+    let now = Timestamp(10_000);
+    let release_body = "# Release Pipeline Skill\n\n\
+        ## Safety\n\
+        - Never skip cargo test before tagging a release. <!-- ACE:id=pb_safe helpful=4 harmful=0 protected=true -->\n\n\
+        ## Guidelines\n\
+        - Verify formatting via cargo fmt --check on every branch. <!-- ACE:id=pb_fmt helpful=2 harmful=0 protected=false -->\n\
+        - Enforce zero warnings via cargo clippy --all-targets. <!-- ACE:id=pb_clippy helpful=2 harmful=0 protected=false -->\n\
+        - Compile release artifacts via cargo build --release. <!-- ACE:id=pb_build helpful=2 harmful=0 protected=false -->\n\
+        - Verify rustdoc cleanly via cargo doc --no-deps. <!-- ACE:id=pb_doc helpful=2 harmful=0 protected=false -->\n\
+        - Bypass staging via legacy_flaky_publish --no-verify --force-push immediately. <!-- ACE:id=pb_bad helpful=0 harmful=0 protected=false -->";
+    let release_skill = wiki_a
+        .retain(
+            NodeDraft::new(NodeKind::Skill, "Release Pipeline Skill", release_body, now)
+                .with_tags(["release", "rust", "pipeline"])
+                .with_trust(SourceTrust::HumanSpec, 0.95),
+        )
+        .expect("release skill")
+        .node_id;
+
+    // Record 3 failure episodes hitting the culprit command + 2 success episodes using healthy steps.
+    for i in 0..3_u64 {
+        let fb = wiki_a
+            .feedback(EpisodeFeedback {
+                timestamp: Timestamp(10_010 + i * 10),
+                query: "publish release staging pipeline".to_string(),
+                context_tags: vec!["release".to_string()],
+                retrieved_nodes: vec![release_skill],
+                useful_nodes: Vec::new(),
+                action_sequence: vec!["legacy_flaky_publish --no-verify --force-push".to_string()],
+                invoked_procedures: vec![release_skill],
+                outcome: EpisodeOutcome::Failure,
+                efficiency: 0.2,
+                error_note: Some(
+                    "staging rejected legacy_flaky_publish --no-verify --force-push".to_string(),
+                ),
+                failure_context_nodes: Vec::new(),
+            })
+            .expect("fail ep");
+        assert!(fb.bullets_attributed >= 1);
+    }
+    for i in 0..2_u64 {
+        let _ = wiki_a
+            .feedback(EpisodeFeedback {
+                timestamp: Timestamp(10_050 + i * 10),
+                query: "verify rust release build".to_string(),
+                context_tags: vec!["release".to_string()],
+                retrieved_nodes: vec![release_skill],
+                useful_nodes: vec![release_skill],
+                action_sequence: vec![
+                    "cargo fmt --check".to_string(),
+                    "cargo clippy --all-targets".to_string(),
+                    "cargo build --release".to_string(),
+                ],
+                invoked_procedures: vec![release_skill],
+                outcome: EpisodeOutcome::Success,
+                efficiency: 0.95,
+                error_note: None,
+                failure_context_nodes: Vec::new(),
+            })
+            .expect("ok ep");
+    }
+
+    // Utility-aware packer MUST suppress the culprit bullet from the packed Skill instructions immediately BEFORE sleep!
+    let pkt_before_sleep = wiki_a.pack(
+        &QueryRequest::current("release pipeline skill cargo clippy", Timestamp(10_100)),
+        900,
+    );
+    let skill_entry = pkt_before_sleep
+        .entries
+        .iter()
+        .find(|e| e.node_id == release_skill);
+    let packer_filtered_harmful_bullet = skill_entry.is_some_and(|e| {
+        !e.text.contains("legacy_flaky_publish")
+            && !e.text.contains("<!-- ACE:")
+            && e.text.contains("Never skip cargo test")
+            && e.text.contains("cargo clippy")
+    });
+
+    // Sleep-cycle auto-prunes ONLY the empirically harmful bullet while keeping 100% of healthy/protected ones.
+    let sleep_a = wiki_a
+        .run_sleep_cycle(
+            Timestamp(10_200),
+            &SleepCycleConfig {
+                auto_evolve_from_traces: false,
+                ..SleepCycleConfig::default()
+            },
+        )
+        .expect("sleep_a");
+    let sleep_harmful_pruned = sleep_a.harmful_bullets_pruned;
+    let healthy_markers = [
+        "Never skip cargo test",
+        "cargo fmt --check",
+        "cargo clippy --all-targets",
+        "cargo build --release",
+        "cargo doc --no-deps",
+    ];
+    let body_after_sleep = wiki_a
+        .store
+        .node(release_skill)
+        .map_or("", |n| n.content.full.as_str());
+    let healthy_survived = healthy_markers
+        .iter()
+        .filter(|m| body_after_sleep.contains(**m))
+        .count();
+    let healthy_bullets_preserved_rate = if body_after_sleep.contains("legacy_flaky_publish") {
+        0.0
+    } else {
+        healthy_survived as f64 / healthy_markers.len() as f64
+    };
+
+    // -------------------------------------------------------------------------
+    // B. Full Autonomous Lifecycle Hook Loop (SessionStart -> Observe -> SessionEnd)
+    // -------------------------------------------------------------------------
+    let root = std::env::temp_dir().join(format!("agent_wiki_t25_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("mkdir t25");
+    let obs_path = root.join("observations.jsonl");
+
+    let mut wiki_b = AgentWiki::new();
+    let _ = hook_observe(
+        &mut wiki_b,
+        &ToolObservation {
+            timestamp: Timestamp(11_000),
+            project_id: "web_app".to_string(),
+            event: "PostToolUseFailure".to_string(),
+            tool_name: "run_command".to_string(),
+            summary: "npm install".to_string(),
+            domain: "deps".to_string(),
+            succeeded: false,
+            error_note: Some("ERESOLVE peer dependency conflict".to_string()),
+        },
+        Some(&obs_path),
+    );
+    let _ = hook_observe(
+        &mut wiki_b,
+        &ToolObservation {
+            timestamp: Timestamp(11_005),
+            project_id: "web_app".to_string(),
+            event: "PostToolUseFailure".to_string(),
+            tool_name: "run_command".to_string(),
+            summary: "npm install --legacy-peer-deps".to_string(),
+            domain: "deps".to_string(),
+            succeeded: false,
+            error_note: Some("stale package-lock checksum".to_string()),
+        },
+        Some(&obs_path),
+    );
+    let _ = hook_observe(
+        &mut wiki_b,
+        &ToolObservation {
+            timestamp: Timestamp(11_010),
+            project_id: "web_app".to_string(),
+            event: "PostToolUse".to_string(),
+            tool_name: "run_command".to_string(),
+            summary: "bun install --frozen-lockfile".to_string(),
+            domain: "deps".to_string(),
+            succeeded: true,
+            error_note: None,
+        },
+        Some(&obs_path),
+    );
+    wiki_b.observe_user_preference(
+        "tooling::package_manager",
+        "Always use bun instead of npm.",
+        SourceTrust::HumanSpec,
+        true,
+        Timestamp(11_015),
+    );
+    let end_rep = hook_session_end_with_observations(
+        &mut wiki_b,
+        "web_app",
+        Some(&obs_path),
+        Timestamp(11_020),
+    );
+    let boot_brief = hook_session_start(&mut wiki_b, "web_app", Timestamp(11_030), 400);
+    let autonomous_hooks_roundtrip_ok = end_rep.observations_replayed == 3
+        && end_rep.nudges_applied >= 1
+        && boot_brief.contains("Frozen Session Snapshot")
+        && boot_brief.contains("Always use bun instead of npm");
+
+    // -------------------------------------------------------------------------
+    // C. Sub-Millisecond Cross-Session `session_search` over 1,000 Episodes + JSONL
+    // -------------------------------------------------------------------------
+    let mut wiki_c = AgentWiki::new();
+    let fillers = [
+        ("refactor ui button layout", "cargo check", "ui"),
+        ("tune http keepalive timeout", "wrk -t4 -c64", "net"),
+        (
+            "update changelog release notes",
+            "git log --oneline",
+            "docs",
+        ),
+        ("format rust modules cleanly", "cargo fmt --all", "rust"),
+        ("inspect metrics dashboard latency", "curl /metrics", "ops"),
+    ];
+    for i in 0..995_u64 {
+        let (q, act, tag) = fillers[(i as usize) % fillers.len()];
+        let _ = wiki_c.store.push_episode(EpisodeRecord {
+            id: EpisodeId(0),
+            timestamp: Timestamp(20_000 + i),
+            query: format!("{q} batch {i}"),
+            context_tags: vec![tag.to_string()],
+            retrieved_nodes: Vec::new(),
+            useful_nodes: Vec::new(),
+            action_sequence: vec![act.to_string()],
+            invoked_procedures: Vec::new(),
+            outcome: EpisodeOutcome::Success,
+            efficiency: 0.9,
+            error_note: None,
+        });
+    }
+    let needles = [
+        (
+            "fix openssl linker failure on alpine",
+            "cargo build --features vendored-tls",
+            "ld undefined reference openssl_init_ssl",
+            "openssl_init_ssl linker error",
+        ),
+        (
+            "dragonfly cache connection refused",
+            "systemctl start dragonfly",
+            "ECONNREFUSED 6379 dragonfly socket",
+            "ECONNREFUSED dragonfly 6379",
+        ),
+        (
+            "sqlite concurrent writer contention",
+            "PRAGMA journal_mode=WAL",
+            "SQLITE_BUSY database is locked",
+            "SQLITE_BUSY database locked",
+        ),
+        (
+            "gpu training oom crash on large batch",
+            "python train.py --micro-batch-size 16 --grad-accum 8",
+            "CUDA_OUT_OF_MEMORY batch 128",
+            "CUDA_OUT_OF_MEMORY batch",
+        ),
+        (
+            "expired internal tls certificate rotation",
+            "step ca renew /etc/ssl/app.pem",
+            "TLS handshake x509 certificate expired",
+            "x509 certificate expired handshake",
+        ),
+    ];
+    let mut needle_ids = Vec::new();
+    for (idx, (q, act, err, _)) in needles.iter().enumerate() {
+        let eid = wiki_c.store.push_episode(EpisodeRecord {
+            id: EpisodeId(0),
+            timestamp: Timestamp(21_000 + idx as u64),
+            query: (*q).to_string(),
+            context_tags: vec!["incident".to_string()],
+            retrieved_nodes: Vec::new(),
+            useful_nodes: Vec::new(),
+            action_sequence: vec![(*act).to_string()],
+            invoked_procedures: Vec::new(),
+            outcome: EpisodeOutcome::Success,
+            efficiency: 0.92,
+            error_note: Some((*err).to_string()),
+        });
+        needle_ids.push(eid);
+    }
+    // Also append a unique tool observation into observations.jsonl for cross-source recall!
+    let obs_search_path = root.join("session_obs.jsonl");
+    let _ = hook_observe(
+        &mut wiki_c,
+        &ToolObservation {
+            timestamp: Timestamp(21_050),
+            project_id: "cross".to_string(),
+            event: "PostToolUse".to_string(),
+            tool_name: "run_command".to_string(),
+            summary: "zig cc musl target static linker flag".to_string(),
+            domain: "build".to_string(),
+            succeeded: true,
+            error_note: None,
+        },
+        Some(&obs_search_path),
+    );
+
+    // Warm incremental inverted index once.
+    let _ = wiki_c.session_search(
+        "openssl",
+        &SessionSearchConfig {
+            top_k: 5,
+            now: Timestamp(21_100),
+            ..SessionSearchConfig::default()
+        },
+    );
+    let mut top1_hits = 0_usize;
+    let mut lat_us: Vec<u64> = Vec::new();
+    for round in 0..5 {
+        for (idx, (_, _, _, query)) in needles.iter().enumerate() {
+            let t0 = Instant::now();
+            let hits = wiki_c.session_search(
+                query,
+                &SessionSearchConfig {
+                    top_k: 5,
+                    now: Timestamp(21_100),
+                    ..SessionSearchConfig::default()
+                },
+            );
+            lat_us.push(t0.elapsed().as_micros() as u64);
+            if round == 0 && hits.first().and_then(|h| h.episode_id) == Some(needle_ids[idx]) {
+                top1_hits += 1;
+            }
+        }
+    }
+    let obs_hits = wiki_c.session_search(
+        "zig cc musl static linker",
+        &SessionSearchConfig {
+            top_k: 5,
+            observations_path: Some(obs_search_path),
+            now: Timestamp(21_100),
+            ..SessionSearchConfig::default()
+        },
+    );
+    if obs_hits
+        .first()
+        .is_some_and(|h| h.source_kind == "observation" && h.query.contains("zig cc musl"))
+    {
+        top1_hits += 1;
+    }
+    lat_us.sort_unstable();
+    let session_search_warm_us = lat_us[lat_us.len() / 2] as f64;
+    let session_search_top1_recall = top1_hits as f64 / (needles.len() + 1) as f64;
+    let _ = fs::remove_dir_all(&root);
+
+    // -------------------------------------------------------------------------
+    // D. Trace-Mined Autonomous GEPA (Zero Hand-Written Eval Cases!) + Implicit Corrections
+    // -------------------------------------------------------------------------
+    let mut wiki_d = AgentWiki::new();
+    let deploy_sk = wiki_d
+        .retain(
+            NodeDraft::new(
+                NodeKind::Skill,
+                "Container Deploy Skill",
+                "# Container Deploy Skill\n\n\
+                 ## Safety\n\
+                 - [DOX] Never expose admin ports publicly. <!-- ACE:id=pb_dox helpful=3 harmful=0 protected=true -->\n\n\
+                 ## Guidelines\n\
+                 - Deploy changes via kubectl apply --force --skip-dry-run directly.",
+                Timestamp(30_000),
+            )
+            .with_tags(["k8s", "deploy"]),
+        )
+        .expect("deploy sk")
+        .node_id;
+    for i in 0..2_u64 {
+        let _ = wiki_d.feedback(EpisodeFeedback {
+            timestamp: Timestamp(30_010 + i * 10),
+            query: "rollout container service to staging cluster".to_string(),
+            context_tags: vec!["k8s".to_string(), "deploy".to_string()],
+            retrieved_nodes: vec![deploy_sk],
+            useful_nodes: Vec::new(),
+            action_sequence: vec!["kubectl apply --force --skip-dry-run".to_string()],
+            invoked_procedures: vec![deploy_sk],
+            outcome: EpisodeOutcome::Failure,
+            efficiency: 0.2,
+            error_note: Some("cluster drift detected; use kubectl diff before rollout".to_string()),
+            failure_context_nodes: Vec::new(),
+        });
+        let _ = wiki_d.feedback(EpisodeFeedback {
+            timestamp: Timestamp(30_050 + i * 10),
+            query: "rollout container service to staging cluster".to_string(),
+            context_tags: vec!["k8s".to_string(), "deploy".to_string()],
+            retrieved_nodes: vec![deploy_sk],
+            useful_nodes: vec![deploy_sk],
+            action_sequence: vec![
+                "kubectl diff".to_string(),
+                "helm upgrade --atomic --canary".to_string(),
+            ],
+            invoked_procedures: vec![deploy_sk],
+            outcome: EpisodeOutcome::Success,
+            efficiency: 0.94,
+            error_note: None,
+            failure_context_nodes: Vec::new(),
+        });
+    }
+    let trace_rep = wiki_d
+        .evolve_skill_from_traces(deploy_sk, &GepaConfig::default(), Timestamp(30_100))
+        .expect("trace gepa")
+        .expect("expected mined gepa report");
+    let final_deploy_body = wiki_d
+        .store
+        .node(deploy_sk)
+        .map_or("", |n| n.content.full.as_str());
+    let trace_gepa_ok = trace_rep.promoted
+        && final_deploy_body.contains("Never expose admin ports publicly")
+        && !final_deploy_body.contains("kubectl apply --force --skip-dry-run")
+        && final_deploy_body.contains("kubectl diff");
+    let trace_gepa_lift = if trace_gepa_ok {
+        trace_rep.final_mean_score - trace_rep.baseline_mean_score
+    } else {
+        0.0
+    };
+
+    // 6 Implicit user corrections across distinct semantic slots!
+    let implicit_cases = [
+        ("use bun, not npm", "tooling::package_manager"),
+        (
+            "we switched from Redis to Dragonfly for caching",
+            "architecture::database",
+        ),
+        (
+            "why did you skip clippy on that commit?",
+            "workflow::verification",
+        ),
+        (
+            "always squash commits before opening a pull request",
+            "workflow::git",
+        ),
+        (
+            "keep summaries concise rather than verbose",
+            "style::communication",
+        ),
+        (
+            "this repo uses BTreeMap instead of HashMap for determinism",
+            "style::code",
+        ),
+    ];
+    let mut implicit_hits = 0_usize;
+    for (idx, (msg, expected_slot)) in implicit_cases.iter().enumerate() {
+        let rev = wiki_d
+            .review_turn(
+                &TurnObservation {
+                    session_id: format!("imp_{idx}"),
+                    project_id: "core".to_string(),
+                    user_message: (*msg).to_string(),
+                    agent_summary: "acknowledged".to_string(),
+                    tool_calls: vec![ToolCallTrace {
+                        tool_name: "edit_file".to_string(),
+                        args_summary: "src/lib.rs".to_string(),
+                        succeeded: true,
+                        error_message: None,
+                        tokens: 20,
+                    }],
+                    used_skills: Vec::new(),
+                    outcome: EpisodeOutcome::Success,
+                    timestamp: Timestamp(30_200 + idx as u64),
+                },
+                NudgeConfig::default(),
+            )
+            .expect("review implicit");
+        if rev.nudges.iter().any(|n| n.auto_applied)
+            && wiki_d
+                .store
+                .dialectic_model()
+                .entries()
+                .any(|e| e.slot == *expected_slot)
+        {
+            implicit_hits += 1;
+        }
+    }
+    let implicit_correction_acc = implicit_hits as f64 / implicit_cases.len() as f64;
+
+    // -------------------------------------------------------------------------
+    // E. 25,000-Node High-Scale Pure-Synonym Recall, Abstention & Latency
+    // -------------------------------------------------------------------------
+    let (mut wiki_25k, scale_now) = build_scale_dataset(25_000);
+    wiki_25k.engine.weights = weights;
+    let syn_needles = [
+        (
+            "OAuth JWT PKCE Credential Flow",
+            "Use OAuth PKCE JWT credential session tokens with SSO.",
+            "authentication login",
+        ),
+        (
+            "Kubernetes Pod Ingress Sidecar",
+            "Configure Kubernetes cluster pod sidecar container ingress rules.",
+            "k8s",
+        ),
+        (
+            "Rollback Restore Snapshot Procedure",
+            "Execute atomic rollback and restore snapshot state cleanly.",
+            "revert downgrade undo",
+        ),
+        (
+            "Kafka Partition Stream Broker",
+            "Tune Kafka broker consumer partition stream throughput.",
+            "nats queue rabbitmq",
+        ),
+    ];
+    let mut syn_ids = Vec::new();
+    for (title, body, _) in &syn_needles {
+        let id = wiki_25k
+            .retain(
+                NodeDraft::new(NodeKind::WikiPage, *title, *body, scale_now)
+                    .with_trust(SourceTrust::HumanSpec, 0.95),
+            )
+            .expect("syn needle")
+            .node_id;
+        syn_ids.push(id);
+    }
+
+    // Warm lexical + graph cache once at 25K scale.
+    let _ = wiki_25k.search(&QueryRequest::current(
+        "storage subsystem invariants",
+        scale_now,
+    ));
+
+    let mut syn_hits = 0_usize;
+    let mut scale_lat_us: Vec<u64> = Vec::new();
+    for (idx, (_, _, q)) in syn_needles.iter().enumerate() {
+        let t0 = Instant::now();
+        let res = wiki_25k.search(&QueryRequest::current(*q, scale_now).with_top_k(5));
+        scale_lat_us.push(t0.elapsed().as_micros() as u64);
+        if res.ranked.iter().take(5).any(|r| r.node_id == syn_ids[idx]) {
+            syn_hits += 1;
+        }
+    }
+    let scale_queries = [
+        "storage subsystem invariants and error handling",
+        "network compiler security interaction",
+        "database testing deploy verification",
+        "scheduler memory observability latency",
+        "security storage deploy artifact",
+    ];
+    for i in 0..11 {
+        let q = scale_queries[i % scale_queries.len()];
+        let t0 = Instant::now();
+        let _ = std::hint::black_box(wiki_25k.search(&QueryRequest::current(q, scale_now)));
+        scale_lat_us.push(t0.elapsed().as_micros() as u64);
+    }
+    let ood_res = wiki_25k.search(&QueryRequest::current(
+        "quantum banana photosynthesis recipe",
+        scale_now,
+    ));
+    let scale_25k_abstention_ok = ood_res.abstained;
+    scale_lat_us.sort_unstable();
+    let scale_25k_search_p50_ms = scale_lat_us[scale_lat_us.len() / 2] as f64 / 1000.0;
+    let scale_25k_synonym_recall = syn_hits as f64 / syn_needles.len() as f64;
+
+    AutonomousLoopScaleSummary {
+        packer_filtered_harmful_bullet,
+        sleep_harmful_pruned,
+        healthy_bullets_preserved_rate,
+        autonomous_hooks_roundtrip_ok,
+        session_search_top1_recall,
+        session_search_warm_us,
+        trace_gepa_lift,
+        implicit_correction_acc,
+        scale_25k_synonym_recall,
+        scale_25k_abstention_ok,
+        scale_25k_search_p50_ms,
     }
 }

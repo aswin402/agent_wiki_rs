@@ -741,6 +741,316 @@ pub fn evolve_target_gepa(
     })
 }
 
+/// Automatically mines deterministic [`EvolutionEvalCase`]s for a procedural `Skill` directly
+/// from recorded [`crate::graph::EpisodeRecord`] execution traces (zero hand-written cases!).
+///
+/// - Failure episodes yield `forbidden_directives` (failure-only commands currently embedded in
+///   the skill) and `required_directives` (verified recovery commands from overlapping success
+///   episodes, or sanitized guard phrases from `error_note`).
+/// - Success episodes yield regression-guard cases so GEPA cannot delete working directives.
+#[must_use]
+pub fn mine_eval_cases_from_episodes(
+    store: &HypergraphStore,
+    skill_id: NodeId,
+) -> Vec<EvolutionEvalCase> {
+    let Some(skill_node) = store.node(skill_id) else {
+        return Vec::new();
+    };
+    let skill_low = skill_node.content.full.to_ascii_lowercase();
+
+    let mut success_eps = Vec::new();
+    let mut failure_eps = Vec::new();
+    for ep in store.episodes() {
+        let touches_skill =
+            ep.invoked_procedures.contains(&skill_id) || ep.useful_nodes.contains(&skill_id);
+        if !touches_skill {
+            continue;
+        }
+        match ep.outcome {
+            crate::graph::EpisodeOutcome::Success => success_eps.push(ep),
+            crate::graph::EpisodeOutcome::Failure => failure_eps.push(ep),
+            crate::graph::EpisodeOutcome::Partial => {}
+        }
+    }
+
+    let success_actions: BTreeSet<String> = success_eps
+        .iter()
+        .flat_map(|ep| ep.action_sequence.iter())
+        .map(|a| a.trim().to_ascii_lowercase())
+        .filter(|a| a.len() >= 3)
+        .collect();
+
+    let mut seen_signatures: BTreeSet<(Vec<String>, Vec<String>)> = BTreeSet::new();
+    let mut cases = Vec::new();
+
+    // 1. Mine failure-driven repair cases.
+    for fe in &failure_eps {
+        let fail_actions_low: BTreeSet<String> = fe
+            .action_sequence
+            .iter()
+            .map(|a| a.trim().to_ascii_lowercase())
+            .filter(|a| a.len() >= 3)
+            .collect();
+
+        // Commands that ONLY appeared in failures and currently live in the skill should be purged.
+        let mut forbidden: Vec<String> = fe
+            .action_sequence
+            .iter()
+            .map(|a| a.trim())
+            .filter(|a| {
+                let low = a.to_ascii_lowercase();
+                a.len() >= 3
+                    && a.len() <= 80
+                    && !success_actions.contains(&low)
+                    && skill_low.contains(&low)
+                    && is_safe_mined_directive(a)
+            })
+            .map(str::to_string)
+            .collect();
+        forbidden.sort();
+        forbidden.dedup();
+        forbidden.truncate(2);
+
+        // Pair with a verified recovery success episode on the same/overlapping task.
+        let mut required: Vec<String> = Vec::new();
+        let mut best_recovery: Option<(f64, &crate::graph::EpisodeRecord)> = None;
+        for se in &success_eps {
+            let sim = trace_query_overlap(fe, se);
+            if sim >= 0.25 && best_recovery.as_ref().is_none_or(|(best, _)| sim > *best) {
+                best_recovery = Some((sim, se));
+            }
+        }
+        if let Some((_, rec_ep)) = best_recovery {
+            for act in &rec_ep.action_sequence {
+                let trimmed = act.trim();
+                let low = trimmed.to_ascii_lowercase();
+                if trimmed.len() >= 3
+                    && trimmed.len() <= 80
+                    && !fail_actions_low.contains(&low)
+                    && is_safe_mined_directive(trimmed)
+                    && !required.iter().any(|r| r.eq_ignore_ascii_case(trimmed))
+                {
+                    required.push(trimmed.to_string());
+                    if required.len() >= 2 {
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Fall back to sanitized directive extraction from `error_note` if no recovery action matched.
+        if required.is_empty()
+            && let Some(ref note) = fe.error_note
+            && let Some(hint) = extract_directive_from_error_note(note)
+            && is_safe_mined_directive(&hint)
+        {
+            required.push(hint);
+        }
+
+        if required.is_empty() && forbidden.is_empty() {
+            continue;
+        }
+        let sig = (
+            required.iter().map(|s| s.to_ascii_lowercase()).collect(),
+            forbidden.iter().map(|s| s.to_ascii_lowercase()).collect(),
+        );
+        if seen_signatures.insert(sig) {
+            let prompt: String = fe.query.trim().chars().take(72).collect();
+            cases.push(EvolutionEvalCase::new(
+                format!("trace_fail_e{}", fe.id.0),
+                if prompt.is_empty() {
+                    format!("failure recovery e{}", fe.id.0)
+                } else {
+                    prompt
+                },
+                required,
+                forbidden,
+            ));
+        }
+        if cases.len() >= 8 {
+            break;
+        }
+    }
+
+    // 2. Mine positive regression-guard cases from winning episodes so GEPA preserves working rules.
+    for se in &success_eps {
+        let mut req: Vec<String> = se
+            .action_sequence
+            .iter()
+            .map(|a| a.trim())
+            .filter(|a| {
+                a.len() >= 3
+                    && a.len() <= 80
+                    && is_safe_mined_directive(a)
+                    && (skill_low.contains(&a.to_ascii_lowercase()) || !failure_eps.is_empty())
+            })
+            .take(2)
+            .map(str::to_string)
+            .collect();
+        req.sort();
+        req.dedup();
+        if req.is_empty() {
+            continue;
+        }
+        let sig = (
+            req.iter().map(|s| s.to_ascii_lowercase()).collect(),
+            Vec::new(),
+        );
+        if seen_signatures.insert(sig) {
+            let prompt: String = se.query.trim().chars().take(72).collect();
+            cases.push(EvolutionEvalCase::new(
+                format!("trace_ok_e{}", se.id.0),
+                if prompt.is_empty() {
+                    format!("verified workflow e{}", se.id.0)
+                } else {
+                    prompt
+                },
+                req,
+                Vec::new(),
+            ));
+        }
+        if cases.len() >= 12 {
+            break;
+        }
+    }
+
+    cases
+}
+
+/// Runs autonomous trace-mined GEPA evolution on a procedural `Skill` node without requiring
+/// any hand-written evaluation cases.
+///
+/// Automatically harvests immutable safety floors from `protected=true` ACE bullets and `[DOX]`
+/// lines in the target skill so Anti-Goodhart invariants always hold, then skips evolution
+/// (`Ok(None)`) if no actionable failure/gap cases exist.
+pub fn evolve_skill_from_traces(
+    store: &mut HypergraphStore,
+    skill_id: NodeId,
+    cfg: &GepaConfig,
+    now: Timestamp,
+) -> Result<Option<GepaEvolutionReport>> {
+    let Some(node) = store.node(skill_id) else {
+        return Ok(None);
+    };
+    if node.kind != crate::model::NodeKind::Skill {
+        return Ok(None);
+    }
+    let baseline = node.content.full.clone();
+    let cases = mine_eval_cases_from_episodes(store, skill_id);
+    if cases.is_empty() {
+        return Ok(None);
+    }
+
+    let (_, base_mean) = score_candidate_on_cases(&baseline, &cases);
+    if base_mean >= 0.999 {
+        return Ok(None);
+    }
+
+    // Automatically preserve any protected ACE bullets or `[DOX]` safety lines as immutable floors.
+    let mut auto_cfg = cfg.clone();
+    let pb = Playbook::parse_markdown(&baseline);
+    for b in &pb.bullets {
+        if b.protected || b.text.contains("[DOX]") {
+            let floor: String = b.text.trim().chars().take(64).collect();
+            if !floor.is_empty()
+                && !auto_cfg
+                    .immutable_floors
+                    .iter()
+                    .any(|f| f.eq_ignore_ascii_case(&floor))
+            {
+                auto_cfg.immutable_floors.push(floor);
+            }
+        }
+    }
+
+    let rep = evolve_target_gepa(
+        store,
+        EvolutionTarget::SkillNode(skill_id),
+        &cases,
+        &auto_cfg,
+        now,
+    )?;
+    Ok(Some(rep))
+}
+
+fn is_safe_mined_directive(text: &str) -> bool {
+    !scan_text_security("trace_miner", text).iter().any(|f| {
+        matches!(
+            f.severity,
+            SecuritySeverity::Critical | SecuritySeverity::High
+        )
+    })
+}
+
+fn trace_query_overlap(a: &crate::graph::EpisodeRecord, b: &crate::graph::EpisodeRecord) -> f64 {
+    let tok_a: BTreeSet<String> = a
+        .query
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 3)
+        .map(str::to_string)
+        .chain(a.context_tags.iter().map(|t| t.to_ascii_lowercase()))
+        .collect();
+    let tok_b: BTreeSet<String> = b
+        .query
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 3)
+        .map(str::to_string)
+        .chain(b.context_tags.iter().map(|t| t.to_ascii_lowercase()))
+        .collect();
+    if tok_a.is_empty() || tok_b.is_empty() {
+        return 0.0;
+    }
+    let inter = tok_a.intersection(&tok_b).count();
+    let union = tok_a.union(&tok_b).count();
+    inter as f64 / union.max(1) as f64
+}
+
+fn extract_directive_from_error_note(note: &str) -> Option<String> {
+    let trimmed = note.trim();
+    if trimmed.len() < 4 {
+        return None;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    for marker in [
+        "fix:",
+        "use ",
+        "run ",
+        "require ",
+        "instead use ",
+        "ensure ",
+    ] {
+        if let Some(pos) = low.find(marker) {
+            let slice = trimmed[pos + marker.len()..].trim();
+            let clean: String = slice
+                .split(['.', ';', '\n'])
+                .next()
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .take(64)
+                .collect();
+            if clean.len() >= 3 {
+                return Some(clean);
+            }
+        }
+    }
+    let fallback: String = trimmed
+        .split(['.', ';', '\n'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(56)
+        .collect();
+    if fallback.len() >= 4 {
+        Some(format!("guard against {fallback}"))
+    } else {
+        None
+    }
+}
+
 fn synthesize_reflective_mutation(
     parent_text: &str,
     target: &EvolutionTarget,

@@ -1,10 +1,10 @@
-# Iterative Benchmark Log (`v1` → `v15`)
+# Iterative Benchmark Log (`v1` → `v16`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 24-track Rust benchmark suite (`cargo run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 25-track Rust benchmark suite (`cargo run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
-| Metric | FlatBM25 | HybridRRF | BinaryGraphPPR | **v1** | **v6 (`v0.0.1`)** | **v11 (`v0.0.6`)** | **v12 (`v0.0.7`)** | **v13 (`v0.0.8`)** | **v14 (`v0.0.9`)** | **v15 (`v0.1.0`)** |
+| Metric | FlatBM25 | HybridRRF | BinaryGraphPPR | **v1** | **v6 (`v0.0.1`)** | **v12 (`v0.0.7`)** | **v13 (`v0.0.8`)** | **v14 (`v0.0.9`)** | **v15 (`v0.1.0`)** | **v16 (`v0.2.0`)** |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | **T1: Recall@5 / MRR / NDCG@10** | 44% / .17 / .28 | 47% / .18 / .27 | 81% / .32 / .52 | 94% / .46 / .62 | 100% / .944 / .961 | 100% / .944 / .961 | 100% / .944 / .961 | 100% / .944 / .961 | 100% / .944 / .961 | **100% / .944 / .961** |
 | **T1: 3-Hop Hit@5 / Clean%** | 50% / 77.8% | 60% / 77.8% | 40% / 44.4% | 80% / 100% | 100% / 100% | 100% / 100% | 100% / 100% | 100% / 100% | 100% / 100% | **100% / 100%** |
@@ -13,16 +13,39 @@ Every architectural decision in `agent_wiki_rs` was verified through a repeatabl
 | **T4: Skill All / PostDrift / Regret / Lag** | 27/13% / 84 / 20 | 27/13% / 84 / 20 | 27/13% / 84 / 20 | 55/18% / 52 / 19 | 88/85% / 5.6 / 0.7 | 88.3/85.0% / 5.62 / 0.7ep | 88.3/85.0% / 5.62 / 0.7ep | 88.3/85.0% / 5.62 / 0.7ep | 88.3/85.0% / 5.62 / 0.7ep | **88.3/85.0% / 5.62 / 0.7ep** |
 | **T4B: PG / SQLite / Pitfall** | — | — | — | — | 100 / 100 / true | 100 / 100 / true | 100 / 100 / true | 100 / 100 / true | 100 / 100 / true | **100 / 100 / true** |
 | **T5: Held-Out Lift & Harmful Rej** | — | — | — | 0.546 → 0.860 | 0.930 → 1.000 (1/1) | 0.930 → 1.000 (1/1) | 0.930 → 1.000 (1/1) | 0.930 → 1.000 (1/1) | 0.930 → 1.000 (1/1) | **0.930 → 1.000 (1/1)** |
-| **T6: Search p50 (500 / 2k / 5k / 10k)** | — | — | — | 761µs/3.6/11.3ms | 588µs/.87/1.45/2.03ms | 602µs/.88/1.86/2.25ms | 593µs/.88/1.47/2.05ms | 593µs/.86/1.49/1.91ms | 560µs/.80/1.41/1.95ms | **591µs / 857µs / 1.46ms / 2.35ms** |
-| **T6: Dream ms (5k / 10k nodes)** | — | — | — | 12,470 ms / — | 28.5 / 55.5 ms | 36.0 / 56.2 ms | 28.8 / 55.8 ms | 28.1 / 57.6 ms | 30.9 / 56.3 ms | **27.0 / 57.8 ms** |
+| **T6: Search p50 (500 / 2k / 5k / 10k)** | — | — | — | 761µs/3.6/11.3ms | 588µs/.87/1.45/2.03ms | 593µs/.88/1.47/2.05ms | 593µs/.86/1.49/1.91ms | 560µs/.80/1.41/1.95ms | 591µs/.86/1.46/2.35ms | **613µs / 973µs / 1.56ms / 2.03ms** |
+| **T6: Dream ms (5k / 10k nodes)** | — | — | — | 12,470 ms / — | 28.5 / 55.5 ms | 28.8 / 55.8 ms | 28.1 / 57.6 ms | 30.9 / 56.3 ms | 27.0 / 57.8 ms | **29.7 / 63.1 ms** |
 | **T7: SessTemp / Syn@3 / Hop / Abstain** | 33/0/50/69% | 33/13/50/77% | — | — | 100/100/100/100% | 100/100/100/100% | 100/100/100/100% | 100/100/100/100% | 100/100/100/100% | **100/100/100/100%** |
 | **T8–T18: Sync / Code / Research / C4 / ECC / SkillOpt / Drift / Headroom / DOX / OKF** | — | — | — | — | — | 100% all tracks | 100% all tracks | 100% all tracks | 100% all tracks | **100% all tracks** |
-| **T19: WAL Speedup / Crash Rec / Watch Acc** | — | — | — | — | — | — | 228.9× (`65µs`) / Exact / 100% | 240.4× (`73µs`) / Exact / 100% | 212.5× (`59µs`) / Exact / 100% | **231.3× (`62µs`) / Exact / 100% (`0.08ms`)** |
-| **T20: Live A/B (`McNemar` p) / LoCoMo / LME / SWE** | — | — | — | — | — | — | 12.5→100% (`.0156`) / 100/100/100 | 12.5→100% (`.0156`) / 100/100/100 | 12.5→100% (`.0156`) / 100/100/100 | **12.5→100% (`.0156`) / 100 / 100 / 100%** |
-| **T21: Core Blocks / KV-Hit / `wiki://` VFS / Bridge** | — | — | — | — | — | — | — | 100% / 100% / 100% / Bridge | 100% / 100% / 100% / Bridge | **100% / 100% / 100% (3 pruned) / Bridge** |
-| **T22: Ontology / Router / ACL Leak / TTL / Prefetch** | — | — | — | — | — | — | — | 0→100% / 100% / 0.0% / Exact / 100% | 0→100% / 100% / 0.0% / Exact / 100% | **0→100% / 100% / 0.0% / Exact / 100%** |
-| **T23: Adversarial 2K-Node OS-Context Stress** | — | — | — | — | — | — | — | *0% deep VFS / 3 FP / 58% router* | 100% (`225µs` warm) / 0 FP / 100% | **100% (`222.8µs` warm) / 0 FP / 100% / Exact** |
-| **T24: `Evo-Memory` 50-Task Lifelong Self-Improvement** | 0.0% (Stateless) | 0.0% (Collapse) | — | — | — | — | — | — | — | **40→100% / 2.8→1.0 steps / 100% ACE / +0.575 GEPA / 3/3 Goodhart** |
+| **T19: WAL Speedup / Crash Rec / Watch Acc** | — | — | — | — | — | 228.9× (`65µs`) / Exact / 100% | 240.4× (`73µs`) / Exact / 100% | 212.5× (`59µs`) / Exact / 100% | 231.3× (`62µs`) / Exact / 100% | **256.1× (`69µs`) / Exact / 100% (`0.08ms`)** |
+| **T20: Live A/B (`McNemar` p) / LoCoMo / LME / SWE** | — | — | — | — | — | 12.5→100% (`.0156`) / 100/100/100 | 12.5→100% (`.0156`) / 100/100/100 | 12.5→100% (`.0156`) / 100/100/100 | 12.5→100% (`.0156`) / 100/100/100 | **12.5→100% (`.0156`) / 100 / 100 / 100%** |
+| **T21: Core Blocks / KV-Hit / `wiki://` VFS / Bridge** | — | — | — | — | — | — | 100% / 100% / 100% / Bridge | 100% / 100% / 100% / Bridge | 100% / 100% / 100% / Bridge | **100% / 100% / 100% (3 pruned) / Bridge** |
+| **T22: Ontology / Router / ACL Leak / TTL / Prefetch** | — | — | — | — | — | — | 0→100% / 100% / 0.0% / Exact / 100% | 0→100% / 100% / 0.0% / Exact / 100% | 0→100% / 100% / 0.0% / Exact / 100% | **0→100% / 100% / 0.0% / Exact / 100%** |
+| **T23: Adversarial 2K-Node OS-Context Stress** | — | — | — | — | — | — | *0% deep VFS / 3 FP / 58% router* | 100% (`225µs` warm) / 0 FP / 100% | 100% (`222.8µs` warm) / 0 FP / 100% | **100% (`225.3µs` warm) / 0 FP / 100% / Exact** |
+| **T24: `Evo-Memory` 50-Task Lifelong Self-Improvement** | 0.0% (Stateless) | 0.0% (Collapse) | — | — | — | — | — | — | 40→100% / 2.8→1.0 / 100% ACE / +0.575 GEPA | **40→100% / 2.8→1.0 steps / 100% ACE / +0.575 GEPA / 3/3 Goodhart** |
+| **T25: Autonomous Loop & 25K Pure-Synonym Scale** | — | — | — | — | — | — | — | — | — | **Pre-Sleep Filter / Exact Hooks / 100% @ `2.0µs` / `+1.000` Trace GEPA / 100% 6-Slot / 25K 100% @ `3.31ms`** |
+
+## v15 → v16 (`v0.2.0`): Autonomous Loop, Bullet Credit, Sub-ms `session_search`, Trace-Mined GEPA & 25K Scale (Track 25)
+
+Closed the five remaining operational gaps in `v0.1.0` — bullet-granular failure attribution & pre-sleep `L1`/`L2` prompt filtering, sub-millisecond cross-session `session_search` (`wiki_session_search`, `/api/sessions`), end-to-end watermarked `observations.jsonl` lifecycle hooks, trace-mined zero-config GEPA + 10-slot implicit user correction detection, and 25,000-node coverage-gated pure-synonym recall — and verified every pillar through two rounds of measured diagnosis + adversarial red-teaming:
+
+- **Round 1 (Track 25 First Run → Fixes)**:
+  1. `Packer Pre-Sleep Filter` (`false → true`): Extended `Playbook::render_clean_filtered(0.38)` from `L2`-only to both `L1` and `L2` so harmful non-protected bullets never leak through overview summaries either.
+  2. `Implicit Corrections (6 slots)` (`83.3% → 100.0%`): Added guarded imperative `always`/`never` clause matching (`"always squash commits..."`) while keeping `0/10` false positives on normal developer questions/statements.
+  3. `Autonomous Hooks` (`false → true`): Aligned `Frozen Session Snapshot` heading and added a snapshot-persisted per-project watermark (`hook-obs-replay` in `operation_log`) so repeated `SessionEnd` calls over `observations.jsonl` are strictly idempotent.
+
+- **Round 2 (6-Probe Adversarial Red-Team Audit: `4/6 → 6/6`)**:
+
+| Adversarial Probe on `v0.2.0` | Iter 0 (Before Fix) | **Iter 1 (`v0.2.0` Final)** |
+|---|---|---|
+| **1. Bullet Bystander Isolation (shared `"cargo test"` prefix)** | `ok.harmful=0, bad.harmful=3` ✅ | **`ok.harmful=0, bad.harmful=3`** ✅ |
+| **2. `SessionIndex` Same-Length Store Swap + `only_success` + Corrupt JSONL Tail** | `swap_found=0, stale_hits=2` ❌ | **`swap_found=1, stale_hits=0`** (head/tail episode fingerprinting) ✅ |
+| **3. Hook `SessionEnd` Watermark Idempotency Across Snapshot Save/Reload** | `3 → 0 → 2` ✅ | **`3 → 0 → 2`** ✅ |
+| **4. 25K Scale Partial-OOD Synonym Attack (`"quantum banana photosynthesis revert"`)** | `abstained=false (conf=0.699)` ❌ | **`abstained=true (conf=0.000)`** (`>= 45%` clique coverage gate) + multi-concept hit ✅ |
+| **5. Trace-Mined GEPA Poisoned Error-Note Prompt-Injection Defense** | `mined=0, clean_body=true` ✅ | **`mined=0, clean_body=true`** (`AgentShield` blocked) ✅ |
+| **6. Implicit Correction False-Positive Audit (10 normal developer messages)** | `0/10` FP ✅ | **`0/10` FP** ✅ |
+
+- **Live Self-Dogfooding on `agent_wiki_rs`**: Synced `94` files (`586` symbols, `471` calls, `152` boundaries, `1,731` edges, `0` unresolved), `AgentShield` **`PASS (clean)` across all `910` nodes**, live `hook observe` (2 failures + 1 win) → `hook session-end` (`obs_replayed=3, nudges=3`, then `0` on repeat) → `session-search` (`--success-only`) → `hook session-start` verified end-to-end.
 
 ## v14 → v15 (`v0.1.0`): 7-Pillar Closed-Loop Self-Improvement OS & Track 24 (`Evo-Memory`)
 

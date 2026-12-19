@@ -17,15 +17,18 @@ use agent_wiki_rs::graph::git_changed_files;
 use agent_wiki_rs::io::{
     HarnessTarget, MemCubeExportConfig, PreCompactRequest, SkillPackageConfig, SkillPackageTarget,
     StagedFile, ToolObservation, WalOp, WatchConfig, WatchState, WikiVerbosity,
-    generate_harness_hooks_config, hook_observe, hook_pre_compact, hook_session_end,
-    hook_session_start, list_staged_proposals, run_mcp_stdio, serve_web_ui, wal_path_for,
-    watch_loop,
+    generate_harness_hooks_config, hook_observe, hook_pre_compact,
+    hook_session_end_with_observations, hook_session_start, list_staged_proposals, run_mcp_stdio,
+    serve_web_ui, wal_path_for, watch_loop,
 };
 use agent_wiki_rs::model::{
     AccessVisibility, BlockEditOp, BlockVisibility, CoreMemoryBlock, DEFAULT_BLOCK_CHAR_LIMIT,
     NodeDraft, NodeId, NodeKind, OntologySchema, ResolutionTier, SourceTrust, Timestamp,
 };
-use agent_wiki_rs::retrieval::{CompressConfig, DeepResearchConfig, QueryRequest, VfsSearchConfig};
+use agent_wiki_rs::retrieval::{
+    CompressConfig, DeepResearchConfig, QueryRequest, SessionSearchConfig, VfsSearchConfig,
+    render_session_hits_markdown,
+};
 
 fn main() {
     if let Err(err) = run() {
@@ -282,6 +285,8 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                     let tool = args.get(4).map_or("tool", String::as_str);
                     let domain = args.get(5).map_or("general", String::as_str);
                     let summary = args.get(6).map_or("", String::as_str);
+                    let succeeded = !args.iter().any(|a| a == "--failed");
+                    let error_note = flag_value(&args, "--error").map(ToString::to_string);
                     let obs_path = db_path
                         .parent()
                         .unwrap_or_else(|| std::path::Path::new(".agent_wiki"))
@@ -295,15 +300,15 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                             tool_name: tool.to_string(),
                             summary: summary.to_string(),
                             domain: domain.to_string(),
-                            succeeded: true,
-                            error_note: None,
+                            succeeded,
+                            error_note,
                         },
                         Some(&obs_path),
                     )?;
                     wiki.save(&db_path)?;
                     println!(
-                        "Observed event (jsonl={}, instinct={:?}, promoted_global={})",
-                        out.logged_jsonl, out.instinct_id, out.promoted_to_global
+                        "Observed event (jsonl={}, ok={}, instinct={:?}, promoted_global={})",
+                        out.logged_jsonl, succeeded, out.instinct_id, out.promoted_to_global
                     );
                 }
                 "pre-compact" => {
@@ -324,14 +329,28 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                     println!("{}", cp.resume_brief);
                 }
                 "session-end" => {
-                    let rep = hook_session_end(&mut wiki, project, now);
+                    let obs_path = flag_value(&args, "--observations").map_or_else(
+                        || {
+                            db_path
+                                .parent()
+                                .unwrap_or_else(|| std::path::Path::new(".agent_wiki"))
+                                .join("observations.jsonl")
+                        },
+                        PathBuf::from,
+                    );
+                    let obs_opt = obs_path.exists().then_some(obs_path.as_path());
+                    let rep = hook_session_end_with_observations(&mut wiki, project, obs_opt, now);
                     wiki.save(&db_path)?;
                     println!(
-                        "SessionEnd: instincts_pruned={}, skills_evolved={}, merged={}, quarantined={}",
+                        "SessionEnd: obs_replayed={}, nudges={}, harmful_pruned={}, instincts_pruned={}, skills_evolved={}, merged={}, quarantined={}, hot_prefetched={}",
+                        rep.observations_replayed,
+                        rep.nudges_applied,
+                        rep.harmful_bullets_pruned,
                         rep.instincts_pruned,
                         rep.skills_evolved,
                         rep.duplicates_merged,
-                        rep.nodes_quarantined
+                        rep.nodes_quarantined,
+                        rep.hot_prefetched
                     );
                 }
                 other => {
@@ -1539,11 +1558,12 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             )?;
             let _ = wiki.compact_wal(&db_path)?;
             println!(
-                "Sleep-Time Compute complete: shield_quarantined={}, ttl_swept={}, stale_archived={}, snippets={}, gepa_promoted={}, skills_evolved={}, dream_dups={}, hot_prefetched={}, ledger_valid={} (total={})",
+                "Sleep-Time Compute complete: shield_quarantined={}, ttl_swept={}, stale_archived={}, snippets={}, harmful_pruned={}, gepa_promoted={}, skills_evolved={}, dream_dups={}, hot_prefetched={}, ledger_valid={} (total={})",
                 rep.shield.quarantined_nodes.len(),
                 rep.ttl_expired_swept,
                 rep.skill_lifecycle.archived_skills.len(),
                 rep.cheatsheet_snippets_curated,
+                rep.harmful_bullets_pruned,
                 rep.gepa_reports.iter().filter(|r| r.promoted).count(),
                 rep.skills_evolved_from_instincts,
                 rep.dream.duplicates_merged,
@@ -1551,6 +1571,42 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 rep.ledger_chain_valid,
                 rep.ledger_total_mutations
             );
+        }
+        "session-search" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki session-search <query> [top_k] [--success-only] [--observations <path>]"
+                );
+                process::exit(2);
+            }
+            let query = &args[1];
+            let top_k = args
+                .get(2)
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(8);
+            let only_success = args.iter().any(|a| a == "--success-only");
+            let obs_path = flag_value(&args, "--observations").map_or_else(
+                || {
+                    let default_obs = db_path
+                        .parent()
+                        .unwrap_or_else(|| std::path::Path::new(".agent_wiki"))
+                        .join("observations.jsonl");
+                    default_obs.exists().then_some(default_obs)
+                },
+                |p| Some(PathBuf::from(p)),
+            );
+            let mut wiki = load_or_new(&db_path)?;
+            let hits = wiki.session_search(
+                query,
+                &SessionSearchConfig {
+                    top_k: top_k.max(1),
+                    only_success,
+                    observations_path: obs_path,
+                    now: now_ts(),
+                    ..SessionSearchConfig::default()
+                },
+            );
+            println!("{}", render_session_hits_markdown(query, &hits));
         }
         "mcp" => {
             let mut wiki = load_or_new(&db_path)?;
@@ -1614,6 +1670,7 @@ fn print_usage() {
            ledger <list|verify|approve|reject|rollback> [id]         Inspect cryptographic Evolution Ledger, approve/reject queue, or selectively rollback\n  \
            user-model <show|observe <slot> <stmt>> [--env]           Inspect or update Subjective-Logic Dialectic User & Environment Model blocks\n  \
            sleep-cycle [--project <p>] [--require-approval]          Run unified 6-phase Sleep-Time Compute self-improvement & consolidation cycle\n  \
+           session-search <query> [top_k] [--success-only]           Sub-millisecond cross-session search across past episodes & observations.jsonl\n  \
            search <query> [top_k]                                    Run 5-stage cognitive-spectral search with confidence\n  \
            pack <query> [token_budget] [--cache-aligned]             Pack L0/L1/L2 context (optional Headroom KV-CacheAligner)\n  \
            compress <file> [--max-tokens N] [--query <focus>]        SmartCrusher JSON/log/code compressor + reversible CCR cache\n  \
@@ -1643,7 +1700,7 @@ fn print_usage() {
            compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (drift, how-to guides, llms.txt, static HTML)\n  \
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (34 tools + WAL + side-channel + self-improvement)\n\n\
-         Run `cargo run --release --bin agent-wiki-bench` for the 24-track benchmark suite."
+           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (35 tools + WAL + side-channel + self-improvement)\n\n\
+         Run `cargo run --release --bin agent-wiki-bench` for the 25-track benchmark suite."
     );
 }

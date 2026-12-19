@@ -23,7 +23,10 @@ pub mod stats;
 pub mod user_model;
 pub mod workflow_miner;
 
-pub use curator::{CurationReport, Playbook, PlaybookBullet, PlaybookDelta, curate_node_playbook};
+pub use curator::{
+    CurationReport, Playbook, PlaybookBullet, PlaybookDelta, attribute_episode_to_playbook_bullets,
+    curate_node_playbook,
+};
 pub use dream::{DreamConfig, DreamReport, run_dream_cycle};
 pub use drift::{
     DriftConfig, DriftFinding, DriftKind, DriftReport, DriftSeverity, attach_drift_edges,
@@ -34,8 +37,9 @@ pub use eval_harness::{
 };
 pub use evolution_archive::{
     ArchiveVariant, EvolutionArchive, EvolutionEvalCase, EvolutionTarget, GepaConfig,
-    GepaEvolutionReport, GoodhartViolation, crossover_variants, evolve_target_gepa,
-    score_candidate_on_cases, verify_anti_goodhart,
+    GepaEvolutionReport, GoodhartViolation, crossover_variants, evolve_skill_from_traces,
+    evolve_target_gepa, mine_eval_cases_from_episodes, score_candidate_on_cases,
+    verify_anti_goodhart,
 };
 pub use feedback::{EpisodeFeedback, FeedbackSummary, record_episode_feedback};
 pub use file_back::{FileBackOutcome, FileBackRequest, file_back_synthesis};

@@ -12,7 +12,60 @@ use std::collections::{HashMap, HashSet};
 use crate::graph::HypergraphStore;
 use crate::model::{EdgeKind, NodeId, NodeStatus};
 use crate::retrieval::lexical::Embedder;
-use crate::retrieval::tokenizer::tokenize;
+use crate::retrieval::tokenizer::{for_each_token, tokenize};
+
+/// Fast $O(|Q|)$ technical synonym-clique expansion used as a microsecond fallback on
+/// large (`> 2,500`-node) monorepos when zero lexical overlap occurs, preserving high-scale
+/// pure-synonym recall without triggering full-corpus PPMI matrix rebuilds!
+#[must_use]
+pub fn expand_dev_synonym_terms(query: &str) -> Vec<String> {
+    expand_dev_synonym_terms_with_coverage(query).0
+}
+
+/// Returns `(expanded_synonyms, matched_query_tokens, total_query_tokens)` with balanced
+/// per-clique capping (`<= 6` synonyms per clique) so multi-concept queries stay balanced and
+/// partial out-of-domain queries (`matched / total < 0.45`) never trigger false-positive recalls.
+#[must_use]
+pub fn expand_dev_synonym_terms_with_coverage(query: &str) -> (Vec<String>, usize, usize) {
+    let mut query_toks: Vec<String> = Vec::new();
+    for_each_token(query, |tok| {
+        if !query_toks.iter().any(|t| t == tok) {
+            query_toks.push(tok.to_string());
+        }
+    });
+    let total_toks = query_toks.len();
+    let mut matched_toks = 0_usize;
+    let mut expanded: Vec<String> = Vec::new();
+
+    for tok in &query_toks {
+        let mut tok_matched = false;
+        let mut added_for_tok = 0_usize;
+        for group in DEV_SYNONYM_GROUPS {
+            if group.contains(&tok.as_str()) {
+                tok_matched = true;
+                for &syn in *group {
+                    if syn != tok.as_str()
+                        && !query_toks.iter().any(|t| t == syn)
+                        && !expanded.iter().any(|e| e == syn)
+                    {
+                        expanded.push(syn.to_string());
+                        added_for_tok += 1;
+                        if added_for_tok >= 6 || expanded.len() >= 18 {
+                            break;
+                        }
+                    }
+                }
+            }
+            if added_for_tok >= 6 || expanded.len() >= 18 {
+                break;
+            }
+        }
+        if tok_matched {
+            matched_toks += 1;
+        }
+    }
+    (expanded, matched_toks, total_toks)
+}
 
 /// Embedding dimensionality (`128` floats = 512 bytes per vector).
 pub const SEMANTIC_DIM: usize = 128;

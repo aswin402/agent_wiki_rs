@@ -1,4 +1,4 @@
-//! CLI runner for the 24-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 25-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v15 (Self-Improvement OS)",
+        "AgentWiki v16 (Autonomous Loop + 25K)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 24-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 25-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -464,5 +464,34 @@ fn main() {
     println!(
         "  GEPA Pareto Lift: {:+.3} | Goodhart Attacks Blocked: {} | Governance/FrozenKV/Rollback/v7: {}",
         t24.gepa_mean_lift, t24.goodhart_attacks_blocked, t24.governance_ledger_v7_exact
+    );
+
+    let t25 = &summary.track25_autonomous_scale;
+    println!(
+        "\nTRACK 25: Autonomous Loop (Bullet Credit, Hooks, Session Search, Trace GEPA & 25K Scale)"
+    );
+    println!("{}", "-".repeat(84));
+    println!(
+        "  Bullet Credit: Packer Pre-Sleep Filter={} | Sleep Pruned={} | Healthy Preserved={:.1}%",
+        t25.packer_filtered_harmful_bullet,
+        t25.sleep_harmful_pruned,
+        t25.healthy_bullets_preserved_rate * 100.0
+    );
+    println!(
+        "  Autonomous Hooks (JSONL->Nudge->FrozenBoot): {} | Session Search (1K eps): Top-1 {:.1}% @ {:.1} µs",
+        t25.autonomous_hooks_roundtrip_ok,
+        t25.session_search_top1_recall * 100.0,
+        t25.session_search_warm_us
+    );
+    println!(
+        "  Trace-Mined GEPA Lift (0 manual cases): {:+.3} | Implicit Corrections (6 slots): {:.1}%",
+        t25.trace_gepa_lift,
+        t25.implicit_correction_acc * 100.0
+    );
+    println!(
+        "  25,000-Node Scale: Pure-Synonym R@5 {:.1}% | OOD Abstention={} | Search p50 {:.2} ms",
+        t25.scale_25k_synonym_recall * 100.0,
+        t25.scale_25k_abstention_ok,
+        t25.scale_25k_search_p50_ms
     );
 }

@@ -16,10 +16,10 @@ use std::path::Path;
 use crate::AgentWiki;
 use crate::error::Result;
 use crate::evolve::{
-    DreamConfig, InstinctConfig, active_instincts_for_project, decay_and_prune_instincts,
-    enforce_shield_quarantine, evolve_instincts_to_skills, observe_instinct,
+    InstinctConfig, NudgeConfig, SleepCycleConfig, ToolCallTrace, TurnObservation,
+    active_instincts_for_project, observe_instinct,
 };
-use crate::graph::active_conflicts;
+use crate::graph::{EpisodeOutcome, active_conflicts};
 use crate::io::json::JsonValue;
 use crate::model::{NodeDraft, NodeId, NodeKind, SourceTrust, Timestamp};
 use crate::retrieval::QueryRequest;
@@ -92,7 +92,7 @@ pub struct PreCompactReport {
     pub resume_brief: String,
 }
 
-/// Result returned by [`hook_session_end`].
+/// Result returned by [`hook_session_end`] and [`hook_session_end_with_observations`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionEndReport {
     /// Number of stale instincts pruned by confidence decay.
@@ -103,9 +103,19 @@ pub struct SessionEndReport {
     pub duplicates_merged: usize,
     /// Number of unsafe/poisoned nodes quarantined by `AgentShield`.
     pub nodes_quarantined: usize,
+    /// Number of tool observations replayed from `observations.jsonl` into the friction detector.
+    pub observations_replayed: usize,
+    /// Number of proactive nudges (pitfalls, cheatsheets, tool refinements, learned skills) applied.
+    pub nudges_applied: usize,
+    /// Number of empirically harmful ACE playbook bullets automatically pruned.
+    pub harmful_bullets_pruned: usize,
+    /// Number of next-turn hot candidates pre-warmed into `prefetch/hot_context`.
+    pub hot_prefetched: usize,
 }
 
-/// Emits a lean `SessionStart` context brief (scoped instincts + active conflicts + top L0/L1 packet).
+/// Emits a KV-cache-friendly `SessionStart` context brief combining the `Hermes`-style
+/// `FrozenSessionSnapshot` (`user_model`, `env_model`, `prefetch/hot_context`, pinned policies),
+/// scoped instincts, active conflicts, and top L0/L1/L2 priority context.
 #[must_use]
 pub fn hook_session_start(
     wiki: &mut AgentWiki,
@@ -113,13 +123,21 @@ pub fn hook_session_start(
     now: Timestamp,
     token_budget: usize,
 ) -> String {
+    let frozen = wiki.begin_session_snapshot(None, now);
     let mut out = format!(
         "# AgentWiki Session Brief (project: `{}`)\n\n\
-         - **Store:** {} nodes, {} hyperedges\n",
+         - **Store:** {} nodes, {} hyperedges | **Frozen Session Snapshot KV Hash:** `{}`\n",
         project_id,
         wiki.store.node_count(),
-        wiki.store.edge_count()
+        wiki.store.edge_count(),
+        &frozen.prefix_hash[..12.min(frozen.prefix_hash.len())]
     );
+
+    if !frozen.frozen_prefix.is_empty() {
+        out.push('\n');
+        out.push_str(frozen.frozen_prefix.trim_end());
+        out.push('\n');
+    }
 
     let instincts = active_instincts_for_project(&wiki.store, Some(project_id));
     if !instincts.is_empty() {
@@ -326,24 +344,176 @@ pub fn hook_pre_compact(
     })
 }
 
-/// Runs end-of-session consolidation: instinct decay, skill evolution, Dream dedup, and `AgentShield`.
+/// Runs autonomous end-of-session consolidation via the unified 6-phase `Sleep-Time Compute`
+/// pipeline (instinct decay + `SkillRL` evolution + ACE harmful bullet pruning + Dialectic sync +
+/// Dream dedup + `AgentShield` + `MemScheduler` hot-block pre-warming).
 pub fn hook_session_end(
     wiki: &mut AgentWiki,
     project_id: &str,
     now: Timestamp,
 ) -> SessionEndReport {
-    let cfg = InstinctConfig::default();
-    let decay = decay_and_prune_instincts(&mut wiki.store, now, cfg);
-    let evolved = evolve_instincts_to_skills(&mut wiki.store, Some(project_id), now, cfg, false);
-    let dream = wiki.dream(now, DreamConfig::default());
-    let shield = enforce_shield_quarantine(&mut wiki.store, now);
+    hook_session_end_with_observations(wiki, project_id, None, now)
+}
 
-    SessionEndReport {
-        instincts_pruned: decay.pruned.len(),
-        skills_evolved: evolved.created_skills.len(),
-        duplicates_merged: dream.duplicates_merged,
-        nodes_quarantined: shield.quarantined_nodes.len(),
+/// Autonomous `SessionEnd` hook that first replays captured `observations.jsonl` tool traces
+/// through the online friction detector (`review_turn`) and then executes the unified 6-phase
+/// `Sleep-Time Compute` self-improvement cycle.
+pub fn hook_session_end_with_observations(
+    wiki: &mut AgentWiki,
+    project_id: &str,
+    observations_jsonl: Option<&Path>,
+    now: Timestamp,
+) -> SessionEndReport {
+    let mut observations_replayed = 0_usize;
+    let mut nudges_applied = 0_usize;
+
+    if let Some(path) = observations_jsonl
+        && let Ok(all_obs) = read_observations_jsonl(path, Some(project_id))
+    {
+        // Idempotent watermark: never re-replay observations already processed in an earlier SessionEnd!
+        let watermark = latest_observation_watermark(&wiki.store, project_id);
+        let obs_list: Vec<ToolObservation> = all_obs
+            .into_iter()
+            .filter(|o| o.timestamp.raw() > watermark)
+            .collect();
+        if !obs_list.is_empty() {
+            observations_replayed = obs_list.len();
+            let max_ts = obs_list
+                .iter()
+                .map(|o| o.timestamp.raw())
+                .max()
+                .unwrap_or(watermark);
+            let any_succeeded = obs_list.iter().any(|o| o.succeeded);
+            let traces: Vec<ToolCallTrace> = obs_list
+                .iter()
+                .map(|o| ToolCallTrace {
+                    tool_name: o.tool_name.clone(),
+                    args_summary: o.summary.clone(),
+                    succeeded: o.succeeded,
+                    error_message: o.error_note.clone(),
+                    tokens: 60,
+                })
+                .collect();
+            let summary = obs_list
+                .last()
+                .map_or_else(|| format!("Session {project_id}"), |o| o.summary.clone());
+            let turn_obs = TurnObservation {
+                session_id: format!("hook_{}", now.raw()),
+                project_id: project_id.to_string(),
+                user_message: String::new(),
+                agent_summary: summary,
+                tool_calls: traces,
+                used_skills: Vec::new(),
+                outcome: if any_succeeded {
+                    EpisodeOutcome::Success
+                } else {
+                    EpisodeOutcome::Failure
+                },
+                timestamp: now,
+            };
+            if let Ok(rev) = wiki.review_turn(&turn_obs, NudgeConfig::default()) {
+                nudges_applied = rev.auto_applied;
+            }
+            wiki.store.record_log(
+                now,
+                "hook-obs-replay",
+                project_id,
+                format!("watermark={max_ts} replayed={observations_replayed}"),
+            );
+        }
     }
+
+    let sleep_cfg = SleepCycleConfig {
+        project_id: project_id.to_string(),
+        ..SleepCycleConfig::default()
+    };
+    match wiki.run_sleep_cycle(now, &sleep_cfg) {
+        Ok(rep) => SessionEndReport {
+            instincts_pruned: rep.instincts_pruned,
+            skills_evolved: rep.skills_evolved_from_instincts,
+            duplicates_merged: rep.dream.duplicates_merged,
+            nodes_quarantined: rep.shield.quarantined_nodes.len(),
+            observations_replayed,
+            nudges_applied,
+            harmful_bullets_pruned: rep.harmful_bullets_pruned,
+            hot_prefetched: rep.hot_candidates_prewarmed,
+        },
+        Err(_) => SessionEndReport {
+            observations_replayed,
+            nudges_applied,
+            ..SessionEndReport::default()
+        },
+    }
+}
+
+/// Parses previously recorded [`ToolObservation`]s from `.agent_wiki/observations.jsonl`.
+pub fn read_observations_jsonl(
+    path: &Path,
+    project_filter: Option<&str>,
+) -> Result<Vec<ToolObservation>> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let raw = fs::read_to_string(path)?;
+    let filter_low = project_filter.map(|p| p.trim().to_ascii_lowercase());
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(val) = JsonValue::parse(trimmed) else {
+            continue;
+        };
+        let proj = val
+            .field("project_id")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("global")
+            .to_string();
+        if let Some(ref f) = filter_low
+            && !f.is_empty()
+            && proj.to_ascii_lowercase() != *f
+        {
+            continue;
+        }
+        out.push(ToolObservation {
+            timestamp: Timestamp(
+                val.field("timestamp")
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(0),
+            ),
+            project_id: proj,
+            event: val
+                .field("event")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("PostToolUse")
+                .to_string(),
+            tool_name: val
+                .field("tool")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("tool")
+                .to_string(),
+            summary: val
+                .field("summary")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string(),
+            domain: val
+                .field("domain")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("general")
+                .to_string(),
+            succeeded: val
+                .field("succeeded")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(true),
+            error_note: val
+                .field("error_note")
+                .and_then(JsonValue::as_str)
+                .map(ToString::to_string),
+        });
+    }
+    Ok(out)
 }
 
 /// Appends one deterministic JSON line to `.agent_wiki/observations.jsonl`.
@@ -408,6 +578,22 @@ pub fn generate_harness_hooks_config(
         ]),
     )])
     .to_json_string()
+}
+
+fn latest_observation_watermark(store: &crate::graph::HypergraphStore, project_id: &str) -> u64 {
+    let proj_low = project_id.trim().to_ascii_lowercase();
+    store
+        .operation_log()
+        .iter()
+        .rev()
+        .find(|e| e.op == "hook-obs-replay" && e.title.trim().to_ascii_lowercase() == proj_low)
+        .and_then(|e| {
+            e.summary
+                .split_whitespace()
+                .find_map(|tok| tok.strip_prefix("watermark="))
+                .and_then(|v| v.parse::<u64>().ok())
+        })
+        .unwrap_or(0)
 }
 
 fn truncate(s: &str, max: usize) -> String {

@@ -41,12 +41,13 @@ use crate::evolve::{
     SleepCycleReport, TurnObservation, TurnReviewReport, approve_pending_mutation,
     attach_drift_edges, curate_node_playbook, decay_and_prune_instincts, detect_doc_code_drift,
     enforce_shield_quarantine, evaluate_external_qa, evaluate_paired_ab,
-    evolve_instincts_to_skills, evolve_target_gepa, file_back_synthesis, ingest_locomo_json,
-    ingest_longmemeval_jsonl, meta_tune_weights, observe_instinct, optimize_skill_text,
-    predict_next_turn, prefetch_and_pin_hot_block, record_episode_feedback,
-    reject_pending_mutation, review_turn_and_nudge, rollback_mutation, run_dream_cycle,
-    run_eval_suite, run_live_ab_suite, run_sleep_cycle, run_structural_lint, scan_store_security,
-    sweep_stale_skills, sync_dialectic_blocks, validate_and_promote_candidates,
+    evolve_instincts_to_skills, evolve_skill_from_traces, evolve_target_gepa, file_back_synthesis,
+    ingest_locomo_json, ingest_longmemeval_jsonl, meta_tune_weights, mine_eval_cases_from_episodes,
+    observe_instinct, optimize_skill_text, predict_next_turn, prefetch_and_pin_hot_block,
+    record_episode_feedback, reject_pending_mutation, review_turn_and_nudge, rollback_mutation,
+    run_dream_cycle, run_eval_suite, run_live_ab_suite, run_sleep_cycle, run_structural_lint,
+    scan_store_security, sweep_stale_skills, sync_dialectic_blocks,
+    validate_and_promote_candidates,
 };
 use crate::graph::{
     ArchitectureTopology, DEFAULT_COMPLEXITY_THRESHOLD, HypergraphStore, ImpactReport,
@@ -70,8 +71,9 @@ use crate::model::{
 use crate::retrieval::{
     AutoAskReport, CcrCache, CompressConfig, CompressedOutput, ContextPacket, DeepResearchConfig,
     DeepResearchDossier, Embedder, PackerConfig, QueryRequest, RetrievalEngine, RetrievalResult,
-    RetrievalWeights, VfsEntry, VfsGrepHit, VfsSearchConfig, VfsSearchResult, auto_ask,
-    run_deep_research, vfs_cat, vfs_grep, vfs_ls, vfs_recursive_search, vfs_tree,
+    RetrievalWeights, SessionHit, SessionSearchConfig, VfsEntry, VfsGrepHit, VfsSearchConfig,
+    VfsSearchResult, auto_ask, run_deep_research, vfs_cat, vfs_grep, vfs_ls, vfs_recursive_search,
+    vfs_tree,
 };
 
 /// High-level facade combining the bi-temporal hypergraph store, sync manifest, CCR cache, and cognitive engine.
@@ -834,6 +836,28 @@ impl AgentWiki {
         cfg: &SleepCycleConfig,
     ) -> Result<SleepCycleReport> {
         run_sleep_cycle(&mut self.store, now, cfg)
+    }
+
+    /// Sub-millisecond cross-session search over recorded episodes and optional `observations.jsonl`.
+    #[must_use]
+    pub fn session_search(&mut self, query: &str, cfg: &SessionSearchConfig) -> Vec<SessionHit> {
+        self.engine.session_cache.search(&self.store, query, cfg)
+    }
+
+    /// Automatically mines deterministic GEPA evaluation cases from recorded execution episodes.
+    #[must_use]
+    pub fn mine_eval_cases_from_episodes(&self, skill_id: NodeId) -> Vec<EvolutionEvalCase> {
+        mine_eval_cases_from_episodes(&self.store, skill_id)
+    }
+
+    /// Runs autonomous trace-mined GEPA evolution on a procedural `Skill` node without manual eval cases.
+    pub fn evolve_skill_from_traces(
+        &mut self,
+        skill_id: NodeId,
+        cfg: &GepaConfig,
+        now: Timestamp,
+    ) -> Result<Option<GepaEvolutionReport>> {
+        evolve_skill_from_traces(&mut self.store, skill_id, cfg, now)
     }
 
     /// Exports a Karpathy-style Markdown wiki + `SKILL.md` tree to `dir`.

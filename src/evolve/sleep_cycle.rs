@@ -14,7 +14,8 @@ use crate::error::Result;
 use crate::evolve::curator::{PlaybookDelta, curate_node_playbook};
 use crate::evolve::dream::{DreamConfig, DreamReport, run_dream_cycle};
 use crate::evolve::evolution_archive::{
-    EvolutionEvalCase, EvolutionTarget, GepaConfig, GepaEvolutionReport, evolve_target_gepa,
+    EvolutionEvalCase, EvolutionTarget, GepaConfig, GepaEvolutionReport, evolve_skill_from_traces,
+    evolve_target_gepa,
 };
 use crate::evolve::instincts::{
     InstinctConfig, decay_and_prune_instincts, evolve_instincts_to_skills,
@@ -52,6 +53,8 @@ pub struct SleepCycleConfig {
     pub dream_cfg: DreamConfig,
     /// Explicit GEPA optimization jobs to execute during this sleep cycle.
     pub evolution_jobs: Vec<SleepEvolutionJob>,
+    /// Automatically mine contrastive eval cases from real past episodes to evolve skills via GEPA.
+    pub auto_evolve_from_traces: bool,
     /// Pre-warm `wiki://blocks/prefetch/hot_context` using `MemScheduler`.
     pub prewarm_hot_block: bool,
 }
@@ -65,6 +68,7 @@ impl Default for SleepCycleConfig {
             nudge_cfg: NudgeConfig::default(),
             dream_cfg: DreamConfig::default(),
             evolution_jobs: Vec::new(),
+            auto_evolve_from_traces: true,
             prewarm_hot_block: true,
         }
     }
@@ -79,8 +83,10 @@ pub struct SleepCycleReport {
     pub ttl_expired_swept: usize,
     /// Phase 2B: Unused agent-created skills flagged stale (14d) or archived (30d).
     pub skill_lifecycle: SkillLifecycleReport,
-    /// Phase 3: Verified winning action snippets curated into skill `Dynamic Cheatsheet`s.
+    /// Phase 3A: Verified winning action snippets curated into skill `Dynamic Cheatsheet`s.
     pub cheatsheet_snippets_curated: usize,
+    /// Phase 3B: Empirically harmful non-protected ACE bullets pruned across active skills.
+    pub harmful_bullets_pruned: usize,
     /// Phase 4: GEPA Pareto evolution reports across all queued targets.
     pub gepa_reports: Vec<GepaEvolutionReport>,
     /// Phase 5A: Decayed/pruned weak instincts.
@@ -156,9 +162,43 @@ pub fn run_sleep_cycle(
         cheatsheet_snippets_curated += crep.snippets_added;
     }
 
-    // Phase 4: GEPA Phylogenetic Pareto Evolution on all queued jobs (Anti-Goodhart gated!).
+    // Phase 3B: Auto-prune empirically harmful non-protected ACE bullets across all active skills!
+    let mut harmful_bullets_pruned = 0_usize;
+    let ace_skill_ids: Vec<NodeId> = store
+        .nodes()
+        .filter(|n| {
+            n.kind == NodeKind::Skill
+                && n.status == crate::model::NodeStatus::Active
+                && n.content.full.contains("<!-- ACE:")
+        })
+        .map(|n| n.id)
+        .collect();
+    for sid in ace_skill_ids {
+        let (crep, _) = curate_node_playbook(
+            store,
+            sid,
+            &[
+                PlaybookDelta::PruneHarmful {
+                    min_harmful: 2,
+                    max_utility_pct: 38,
+                },
+                PlaybookDelta::MergeDuplicates,
+            ],
+            "Sleep-time ACE pruning of empirically harmful bullets",
+            Vec::new(),
+            cfg.write_approval_required,
+            now,
+        )?;
+        harmful_bullets_pruned += crep.bullets_pruned;
+    }
+
+    // Phase 4: GEPA Phylogenetic Pareto Evolution on explicit jobs + trace-mined skills (Anti-Goodhart gated!).
     let mut gepa_reports = Vec::with_capacity(cfg.evolution_jobs.len());
+    let mut explicitly_evolved: Vec<NodeId> = Vec::new();
     for job in &cfg.evolution_jobs {
+        if let EvolutionTarget::SkillNode(sid) = job.target {
+            explicitly_evolved.push(sid);
+        }
         let rep = evolve_target_gepa(
             store,
             job.target.clone(),
@@ -171,6 +211,38 @@ pub fn run_sleep_cycle(
             now,
         )?;
         gepa_reports.push(rep);
+    }
+
+    if cfg.auto_evolve_from_traces {
+        let mut trace_candidates: Vec<NodeId> = Vec::new();
+        for ep in store.episodes() {
+            if ep.outcome == EpisodeOutcome::Failure {
+                for &pid in &ep.invoked_procedures {
+                    if !explicitly_evolved.contains(&pid)
+                        && !trace_candidates.contains(&pid)
+                        && store.node(pid).is_some_and(|n| {
+                            n.kind == NodeKind::Skill
+                                && n.status == crate::model::NodeStatus::Active
+                        })
+                    {
+                        trace_candidates.push(pid);
+                    }
+                }
+            }
+        }
+        for sid in trace_candidates.into_iter().take(4) {
+            if let Some(rep) = evolve_skill_from_traces(
+                store,
+                sid,
+                &GepaConfig {
+                    write_approval_required: cfg.write_approval_required,
+                    ..GepaConfig::default()
+                },
+                now,
+            )? {
+                gepa_reports.push(rep);
+            }
+        }
     }
 
     // Phase 5: SkillRL Hierarchical Skillbank + Dialectic User/Env Model + Dream Consolidation!
@@ -226,6 +298,7 @@ pub fn run_sleep_cycle(
         ttl_expired_swept,
         skill_lifecycle,
         cheatsheet_snippets_curated,
+        harmful_bullets_pruned,
         gepa_reports,
         instincts_pruned: decay_rep.pruned.len(),
         skills_evolved_from_instincts: evolve_rep.created_skills.len(),

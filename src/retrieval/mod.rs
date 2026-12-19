@@ -9,6 +9,7 @@ pub mod hypergraph_ppr;
 pub mod lexical;
 pub mod packer;
 pub mod semantic;
+pub mod session_search;
 pub mod tokenizer;
 pub mod vfs;
 
@@ -23,6 +24,9 @@ pub use deep_research::{DeepResearchConfig, DeepResearchDossier, run_deep_resear
 pub use lexical::{Embedder, LexicalIndex, NoopEmbedder};
 pub use packer::{ContextPacket, PackedEntry, PackerConfig, pack_context, pack_context_for_agent};
 pub use semantic::{LocalSemanticIndex, SEMANTIC_DIM};
+pub use session_search::{
+    SessionHit, SessionIndex, SessionSearchConfig, render_session_hits_markdown, search_sessions,
+};
 pub use vfs::{
     RetrievalTrajectory, TrajectoryStep, VfsEntry, VfsEntryKind, VfsGrepHit, VfsIndex,
     VfsSearchConfig, VfsSearchHit, VfsSearchResult, block_vfs_uri, node_vfs_uri, normalize_vfs_uri,
