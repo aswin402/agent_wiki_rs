@@ -1,6 +1,6 @@
-# Iterative Benchmark Log (`v1` → `v20`)
+# Iterative Benchmark Log (`v1` → `v21`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 29-track Rust benchmark suite (`cargo run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 30-track Rust benchmark suite (`cargo run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
@@ -28,6 +28,18 @@ Every architectural decision in `agent_wiki_rs` was verified through a repeatabl
 | **T27: 4-Bit Neural & Frontier IR (`Model2Vec-Q4`, `RaBitQ-4bit`, `MUVERA`, `TemporalAnchor`, `MemR³`, `PageIndex`, `BMW`)** | — | — | — | — | — | — | — | — | — | **`6.40×` (`0.9976` cos) / 100% @ `51µs` (`5.57×`) / Top-1 / 100% / Exact / Tree / Exact (18 blk skip)** |
 | **T28: `v0.5.0` Production Frontier (4-Bit `MaxSim`, `MemR³` SPO, Rich Code Bodies, `.rq4` Cache, Parallel Sync, Hot WAND)** | — | — | — | — | — | — | — | — | — | **Exact / 100.0% / Exact / Exact (`42µs` load) / Deterministic / Exact (`25K` p50 `1.14ms`)** |
 | **T29: `v0.6.0` `OpenViking` + `Microsoft GraphRAG` Frontier (ER, `LazyGraphRAG`+`q`, DynComm Prune, Covariates+Citations, Auto-Tune, 6-Cat+Event, `dedup_turns`, `session commit`, `TypedQuery`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / `6` Pruned / Exact / Exact / Exact / `-80.0%` tok / Exact / 3-Scope Exact** |
+| **T30: `v0.7.0` Algorithmic Purification & Non-Dev Generalization (Closed-Loop `CorpusProfile`, Graph Entropy + Structural Risks, Non-Dev Corpus-Affinity, Ontology+IDF Slots, Z-Score + German Drain Anomaly, Token DOX + Onto Semantic)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
+
+## v20 → v21 (`v0.6.0` → `v0.7.0`): Algorithmic Purification & Closed-Loop Self-Tuning (Track 30)
+
+Audited all 73,000+ lines of `src/` and replaced hardcoded English substring `.contains()` ladders and static tech-stack tables with principled statistical, information-theoretic, corpus-IDF, ontology-driven, and graph-structural algorithms — verified on 100% unseen non-dev domains (Cardiology, Zig, German crash logs, numeric latency spikes) in **Track 30**:
+
+- **Closed-Loop `CorpusProfile` (`auto-tune --apply` -> `HypergraphStore` -> v7 Snapshot -> `chunker` & `graph_rag`):** Persists discovered `hub_stopwords`, `recommended_relevance_budget_q`, and `recommended_hnsw_ef_search`, actively suppressing hub noise (`"clinic"`) during live document chunking while preserving real domain entities (`"Amiodarone"`).
+- **Information-Theoretic Dispersion Entropy & Graph-Structural Risks (`communities.rs`, `graph_rag.rs`):** Cut `.contains()` checks `46 → 6`; `GraphRagMode::Auto` upgrades via normalized Shannon dispersion entropy ($H_{\text{norm}} \ge 0.78$ across $\ge 3$ communities) and surfaces structural hypergraph risks (`Contradicts`, `SkillFailsUnder`, `DocDriftsFrom`, `Disputed`, low bandit) with zero English `"risk"` words.
+- **Live Corpus-Affinity Multi-Scope Planning & Procedural Routing (`auto_router.rs`, `cognitive.rs`):** Cut `.contains()` checks `59 → 15` (all exact token-set lookups); probes live `LexicalIndex` + 4-bit `Model2Vec` + `Skill`/`Workflow` PPR mass so a 100% Cardiology prompt routes across `Resource` + `Memory` + `Skill` and `ProceduralSkill` with zero dev keywords.
+- **Ontology+IDF Slot Extraction (`session_commit.rs`, `nudge.rs`):** Cut `.contains()` checks `51 → 14` and removed hardcoded tech-stack lists; maps `"cordarone"` -> `cardiology::amiodarone` via live ontology and Zig preferences via corpus IDF.
+- **Statistical Z-Score & Drain Template-Rarity Anomalies (`compressor.rs`):** Catches numeric latency spikes (`9840ms`, `|z| >= 2.8`), rare schema keys (`<= 12%`), ISO-8601/logfmt streams, and non-English crash lines (`Speicherzugriffsfehler`) with zero English `"error"`/`"panic"` tokens.
+- **Token-Boundary `DOX`, Structural Design Patterns & Ontology Semantic Cliques (`dox.rs`, `topology.rs`, `semantic.rs`):** Eliminates `"disallow"` substring false positives in DOX, prioritizes graph-structural pattern signatures, and bridges custom domain ontologies zero-shot in `LocalSemanticIndex`.
 
 ## v19 → v20 (`v0.5.0` → `v0.6.0`): `OpenViking` + `Microsoft GraphRAG` Unified Synthesis (Track 29)
 

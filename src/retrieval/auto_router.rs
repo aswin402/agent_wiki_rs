@@ -169,14 +169,14 @@ pub struct PlannedQueryResult {
 }
 
 /// Deterministically decomposes a potentially multi-faceted prompt into 1–3
-/// scope-targeted [`TypedQuery`] plans (`Resource`, `Memory`, `Skill`).
+/// scope-targeted [`TypedQuery`] plans (`Resource`, `Memory`, `Skill`) using whole-word
+/// grammatical & structural scope prototypes (zero raw substring `.contains()`).
 #[must_use]
 pub fn plan_typed_queries(query: &str) -> Vec<TypedQuery> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Vec::new();
     }
-    let low = trimmed.to_ascii_lowercase();
 
     let clauses = split_composite_clauses(trimmed);
     let mut resource_clauses = Vec::new();
@@ -184,31 +184,116 @@ pub fn plan_typed_queries(query: &str) -> Vec<TypedQuery> {
     let mut skill_clauses = Vec::new();
 
     for clause in &clauses {
-        let cl = clause.to_ascii_lowercase();
-        let is_skill = has_skill_facet(&cl);
-        let is_memory = has_memory_facet(&cl);
-        let is_resource = has_resource_facet(clause, &cl);
-
-        if is_resource {
+        let scores = score_clause_scope_affinities(clause);
+        if scores.resource >= 0.35 {
             resource_clauses.push(clause.clone());
         }
-        if is_memory {
+        if scores.memory >= 0.35 {
             memory_clauses.push(clause.clone());
         }
-        if is_skill {
+        if scores.skill >= 0.35 {
             skill_clauses.push(clause.clone());
         }
     }
 
-    // Whole-query fallback cues in case a cue spans clause boundaries.
-    if skill_clauses.is_empty() && has_skill_facet(&low) {
+    // Whole-query structural check if a facet spans clause boundaries.
+    let whole = score_clause_scope_affinities(trimmed);
+    if skill_clauses.is_empty() && whole.skill >= 0.35 {
         skill_clauses.push(trimmed.to_string());
     }
-    if memory_clauses.is_empty() && has_memory_facet(&low) {
+    if memory_clauses.is_empty() && whole.memory >= 0.35 {
         memory_clauses.push(trimmed.to_string());
     }
-    if resource_clauses.is_empty() && has_resource_facet(trimmed, &low) {
+    if resource_clauses.is_empty() && whole.resource >= 0.35 {
         resource_clauses.push(trimmed.to_string());
+    }
+
+    finalize_typed_query_plans(trimmed, &resource_clauses, &memory_clauses, &skill_clauses)
+}
+
+/// Corpus-driven multi-scope query planner: probes the live indexed hypergraph (`LexicalIndex`
+/// and attached 4-bit `Model2Vec` if present) per clause to measure real retrieval affinity across
+/// `Resource`, `Memory`, and `Skill` lanes — generalizing seamlessly to ANY domain (Zig, Elixir,
+/// Genomics, Finance, Cardiology) with zero hardcoded domain word lists!
+#[must_use]
+pub fn plan_typed_queries_for_wiki(wiki: &mut AgentWiki, query: &str) -> Vec<TypedQuery> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if wiki.store.node_count() == 0 {
+        return plan_typed_queries(trimmed);
+    }
+
+    wiki.engine.lexical.sync(&wiki.store);
+    let clauses = split_composite_clauses(trimmed);
+    let mut resource_clauses = Vec::new();
+    let mut memory_clauses = Vec::new();
+    let mut skill_clauses = Vec::new();
+    let mut scope_mass = [0.0_f64; 3]; // [Resource, Memory, Skill]
+
+    for clause in &clauses {
+        let struct_scores = score_clause_scope_affinities(clause);
+        let q_emb = wiki
+            .engine
+            .local_embedder
+            .as_ref()
+            .and_then(|m| crate::retrieval::Embedder::embed(m.as_ref(), clause));
+        let signals =
+            wiki.engine
+                .lexical
+                .score_query_fast(&wiki.store, clause, &[], q_emb.as_deref());
+
+        let mut clause_mass = [0.0_f64; 3];
+        for (&nid, sig) in &signals {
+            if sig.fused < 0.22 {
+                continue;
+            }
+            let Some(node) = wiki.store.node(nid) else {
+                continue;
+            };
+            if node.status != crate::model::NodeStatus::Active {
+                continue;
+            }
+            let idx = match node.kind {
+                NodeKind::WikiPage | NodeKind::Entity | NodeKind::RawSource => 0,
+                NodeKind::Fact | NodeKind::Episode => 1,
+                NodeKind::Skill | NodeKind::Workflow => 2,
+            };
+            clause_mass[idx] = clause_mass[idx].max(sig.fused);
+        }
+
+        let r_score = struct_scores.resource.max(clause_mass[0] * 0.90);
+        let m_score = struct_scores.memory.max(clause_mass[1] * 0.90);
+        let s_score = struct_scores.skill.max(clause_mass[2] * 0.90);
+
+        if r_score >= 0.35 {
+            resource_clauses.push(clause.clone());
+            scope_mass[0] = scope_mass[0].max(r_score);
+        }
+        if m_score >= 0.35 {
+            memory_clauses.push(clause.clone());
+            scope_mass[1] = scope_mass[1].max(m_score);
+        }
+        if s_score >= 0.35 {
+            skill_clauses.push(clause.clone());
+            scope_mass[2] = scope_mass[2].max(s_score);
+        }
+    }
+
+    // Fallback to whole-query structural check if any scope stayed empty.
+    let whole = score_clause_scope_affinities(trimmed);
+    if resource_clauses.is_empty() && whole.resource >= 0.35 {
+        resource_clauses.push(trimmed.to_string());
+        scope_mass[0] = whole.resource;
+    }
+    if memory_clauses.is_empty() && whole.memory >= 0.35 {
+        memory_clauses.push(trimmed.to_string());
+        scope_mass[1] = whole.memory;
+    }
+    if skill_clauses.is_empty() && whole.skill >= 0.35 {
+        skill_clauses.push(trimmed.to_string());
+        scope_mass[2] = whole.skill;
     }
 
     let mut raw_plans: Vec<(QueryTargetScope, String, f64)> = Vec::new();
@@ -216,33 +301,73 @@ pub fn plan_typed_queries(query: &str) -> Vec<TypedQuery> {
         raw_plans.push((
             QueryTargetScope::Resource,
             join_unique_clauses(&resource_clauses, trimmed),
-            0.45,
+            (0.42 + 0.15 * scope_mass[0]).clamp(0.25, 0.70),
         ));
     }
     if !memory_clauses.is_empty() {
         raw_plans.push((
             QueryTargetScope::Memory,
             join_unique_clauses(&memory_clauses, trimmed),
-            0.28,
+            (0.26 + 0.15 * scope_mass[1]).clamp(0.20, 0.55),
         ));
     }
     if !skill_clauses.is_empty() {
         raw_plans.push((
             QueryTargetScope::Skill,
             join_unique_clauses(&skill_clauses, trimmed),
+            (0.26 + 0.15 * scope_mass[2]).clamp(0.20, 0.55),
+        ));
+    }
+    if raw_plans.is_empty() {
+        return finalize_typed_query_plans(trimmed, &[], &[], &[]);
+    }
+    let weight_sum: f64 = raw_plans.iter().map(|(_, _, w)| *w).sum();
+    let denom = if weight_sum > 0.0 { weight_sum } else { 1.0 };
+    raw_plans
+        .into_iter()
+        .map(|(target, q, w)| TypedQuery {
+            query: q,
+            target,
+            uri_prefix: target.uri_prefix(),
+            weight: w / denom,
+        })
+        .collect()
+}
+
+fn finalize_typed_query_plans(
+    trimmed: &str,
+    resource_clauses: &[String],
+    memory_clauses: &[String],
+    skill_clauses: &[String],
+) -> Vec<TypedQuery> {
+    let mut raw_plans: Vec<(QueryTargetScope, String, f64)> = Vec::new();
+    if !resource_clauses.is_empty() {
+        raw_plans.push((
+            QueryTargetScope::Resource,
+            join_unique_clauses(resource_clauses, trimmed),
+            0.45,
+        ));
+    }
+    if !memory_clauses.is_empty() {
+        raw_plans.push((
+            QueryTargetScope::Memory,
+            join_unique_clauses(memory_clauses, trimmed),
+            0.28,
+        ));
+    }
+    if !skill_clauses.is_empty() {
+        raw_plans.push((
+            QueryTargetScope::Skill,
+            join_unique_clauses(skill_clauses, trimmed),
             0.27,
         ));
     }
-
-    // Generic plain question with no explicit facet cues -> balanced Resource + Memory lookup.
     if raw_plans.is_empty() {
         raw_plans.push((QueryTargetScope::Resource, trimmed.to_string(), 0.65));
         raw_plans.push((QueryTargetScope::Memory, trimmed.to_string(), 0.35));
     }
-
     let weight_sum: f64 = raw_plans.iter().map(|(_, _, w)| *w).sum();
     let denom = if weight_sum > 0.0 { weight_sum } else { 1.0 };
-
     raw_plans
         .into_iter()
         .map(|(target, q, w)| TypedQuery {
@@ -265,7 +390,7 @@ pub fn run_planned_ask(
     now: Timestamp,
 ) -> Result<PlannedQueryResult> {
     let budget = token_budget.max(120);
-    let typed_queries = plan_typed_queries(query);
+    let typed_queries = plan_typed_queries_for_wiki(wiki, query);
     let mut per_scope_hits: BTreeMap<QueryTargetScope, Vec<ScopedHit>> = BTreeMap::new();
     let mut seen_nodes = BTreeSet::new();
     let mut total_tokens = 0_usize;
@@ -403,61 +528,61 @@ fn join_unique_clauses(clauses: &[String], fallback: &str) -> String {
     }
 }
 
-fn has_skill_facet(low: &str) -> bool {
-    [
+struct ScopeAffinityScores {
+    resource: f64,
+    memory: f64,
+    skill: f64,
+}
+
+fn tokenize_words_exact(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+/// Scores a clause across `(Resource, Memory, Skill)` using exact whole-word grammatical/structural
+/// features (code paths, identifiers, 1st-person/memory grammar, procedural/step grammar) —
+/// replacing raw substring `.contains()` lists with clean structural token-boundary signals.
+fn score_clause_scope_affinities(clause: &str) -> ScopeAffinityScores {
+    const SKILL_TOKENS: &[&str] = &[
         "skill",
+        "skills",
         "runbook",
         "playbook",
         "workflow",
         "deploy",
+        "deployment",
         "procedure",
-        "how to ",
-        "steps to ",
         "checklist",
         "troubleshoot",
         "migration",
         "migrate",
         "recipe",
-    ]
-    .iter()
-    .any(|kw| low.contains(kw))
-}
-
-fn has_memory_facet(low: &str) -> bool {
-    [
-        "my ",
+        "pattern",
+    ];
+    const MEMORY_TOKENS: &[&str] = &[
+        "my",
         "prefer",
         "preference",
+        "preferences",
         "remember",
-        "user ",
+        "user",
         "decision",
+        "decisions",
         "decided",
         "convention",
         "style",
         "history",
         "previously",
-        "last session",
-        "always ",
-        "never ",
+        "always",
+        "never",
         "profile",
         "event",
         "pitfall",
         "case",
-    ]
-    .iter()
-    .any(|kw| low.contains(kw))
-}
-
-fn has_resource_facet(raw: &str, low: &str) -> bool {
-    if raw.contains('/')
-        || raw.contains("::")
-        || raw.contains(".rs")
-        || raw.contains(".ts")
-        || raw.contains(".py")
-    {
-        return true;
-    }
-    [
+    ];
+    const RESOURCE_NOUNS: &[&str] = &[
         "bug",
         "code",
         "module",
@@ -468,15 +593,14 @@ fn has_resource_facet(raw: &str, low: &str) -> bool {
         "table",
         "api",
         "endpoint",
-        "wal",
-        "checksum",
         "index",
         "config",
         "spec",
         "doc",
+        "docs",
         "wiki",
         "graph",
-        "fix ",
+        "fix",
         "error",
         "crash",
         "latency",
@@ -484,17 +608,57 @@ fn has_resource_facet(raw: &str, low: &str) -> bool {
         "database",
         "storage",
         "parser",
-    ]
-    .iter()
-    .any(|kw| low.contains(kw))
+    ];
+
+    let words = tokenize_words_exact(clause);
+    let wset: BTreeSet<&str> = words.iter().map(String::as_str).collect();
+    let has_bigram = |a: &str, b: &str| words.windows(2).any(|w| w[0] == a && w[1] == b);
+
+    // Structural technical/code-artifact signal (paths, qualified symbols, snake_case, CamelCase, ALL-CAPS acronyms).
+    let has_code_path_or_symbol = clause.split_whitespace().any(|raw| {
+        let tok = raw.trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | ',' | '?' | '.' | ')'));
+        tok.contains('/')
+            || tok.contains("::")
+            || tok.contains('_')
+            || (tok.len() >= 3
+                && tok.chars().all(|c| c.is_ascii_uppercase())
+                && !matches!(tok, "THE" | "AND" | "FOR" | "NOT"))
+            || (tok.len() >= 4
+                && tok.chars().all(|c| c.is_ascii_alphanumeric())
+                && tok.chars().any(|c| c.is_ascii_lowercase())
+                && tok.chars().skip(1).any(|c| c.is_ascii_uppercase()))
+    });
+
+    let skill_hits = SKILL_TOKENS.iter().filter(|t| wset.contains(*t)).count();
+    let skill_grammar = has_bigram("how", "to") || has_bigram("steps", "to");
+    let skill = (skill_hits as f64 * 0.45 + if skill_grammar { 0.45 } else { 0.0 }).min(1.0);
+
+    let mem_hits = MEMORY_TOKENS.iter().filter(|t| wset.contains(*t)).count();
+    let mem_grammar = has_bigram("last", "session") || has_bigram("my", "team");
+    let memory = (mem_hits as f64 * 0.40 + if mem_grammar { 0.45 } else { 0.0 }).min(1.0);
+
+    let res_hits = RESOURCE_NOUNS.iter().filter(|t| wset.contains(*t)).count();
+    let resource =
+        (res_hits as f64 * 0.40 + if has_code_path_or_symbol { 0.55 } else { 0.0 }).min(1.0);
+
+    ScopeAffinityScores {
+        resource,
+        memory,
+        skill,
+    }
 }
 
-/// Deterministically classifies `query` into the optimal [`SearchIntent`].
+/// Deterministically classifies `query` into the optimal [`SearchIntent`] using exact structural
+/// extractors (`wiki://` URI, `t=N`/year timestamps, code paths/PascalCase symbols) and weighted
+/// whole-word/bigram prototype scoring (zero raw substring `.contains()` ladders).
 #[must_use]
 pub fn classify_query_intent(query: &str) -> IntentClassification {
     let low = query.to_ascii_lowercase();
+    let words = tokenize_words_exact(query);
+    let wset: BTreeSet<&str> = words.iter().map(String::as_str).collect();
+    let has_bigram = |a: &str, b: &str| words.windows(2).any(|w| w[0] == a && w[1] == b);
 
-    // 1. Explicit `wiki://` URI or subtree browsing -> VFS Recursive Retrieval.
+    // 1. Explicit `wiki://` URI or structural directory traversal -> VFS Recursive Retrieval.
     if let Some(uri) = extract_wiki_uri(query) {
         return IntentClassification {
             intent: SearchIntent::VfsRecursive,
@@ -505,69 +669,84 @@ pub fn classify_query_intent(query: &str) -> IntentClassification {
             point_in_time: None,
         };
     }
-    if low.contains("subtree")
-        || low.contains("directory recursive")
-        || low.contains("browse folder")
+    if wset.contains("subtree")
+        || has_bigram("directory", "recursive")
+        || has_bigram("browse", "folder")
     {
         return IntentClassification {
             intent: SearchIntent::VfsRecursive,
             confidence: 0.85,
-            reason: "directory/subtree traversal cue detected".to_string(),
+            reason: "directory/subtree traversal structure detected".to_string(),
             scope_uri: Some("wiki://".to_string()),
             impact_targets: Vec::new(),
             point_in_time: None,
         };
     }
 
-    // 2. Blast-radius / change-impact queries -> Reverse-Dependency Impact Analysis.
-    if low.contains("blast radius")
-        || low.contains("what breaks")
-        || low.contains("what happens if")
-        || low.contains("impact of changing")
-        || low.contains("impact of editing")
-        || low.contains("impact of modifying")
-        || low.contains("who calls")
-        || low.contains("who depends on")
-        || low.contains("depends on ")
-        || low.contains("downstream callers")
-        || low.contains("affected by changing")
-    {
-        let targets = extract_impact_targets(query);
+    // 2. Reverse-dependency / change-impact structure -> BlastRadiusImpact.
+    let impact_targets = extract_impact_targets(query);
+    let impact_score: f64 = [
+        (has_bigram("blast", "radius"), 0.95),
+        (has_bigram("what", "breaks"), 0.90),
+        (has_bigram("what", "happens") && wset.contains("if"), 0.85),
+        (
+            wset.contains("impact")
+                && (wset.contains("changing")
+                    || wset.contains("editing")
+                    || wset.contains("modifying")),
+            0.92,
+        ),
+        (
+            has_bigram("who", "calls")
+                || has_bigram("who", "depends")
+                || has_bigram("depends", "on"),
+            0.90,
+        ),
+        (
+            has_bigram("downstream", "callers")
+                || (wset.contains("affected") && wset.contains("changing")),
+            0.90,
+        ),
+    ]
+    .iter()
+    .filter(|(cond, _)| *cond)
+    .map(|(_, w)| *w)
+    .fold(0.0_f64, f64::max);
+
+    if impact_score >= 0.80 {
         return IntentClassification {
             intent: SearchIntent::BlastRadiusImpact,
-            confidence: 0.94,
+            confidence: impact_score,
             reason: format!(
-                "change-impact / reverse-dependency cue detected (targets={})",
-                targets.len()
+                "change-impact / reverse-dependency structure detected (targets={})",
+                impact_targets.len()
             ),
             scope_uri: None,
-            impact_targets: targets,
+            impact_targets,
             point_in_time: None,
         };
     }
 
-    // 3. Temporal / historical time-travel queries -> Bi-Temporal History Lens.
+    // 3. Bi-temporal / historical point-in-time structure -> TemporalHistory.
     let explicit_ts = extract_timestamp_token(&low);
     let has_year_cue = has_historical_year_phrase(&low);
-    if explicit_ts.is_some()
-        || has_year_cue
-        || low.contains("historically")
-        || low.contains("previously")
-        || low.contains("previous ")
-        || low.contains("used to ")
-        || low.contains("what was ")
-        || low.contains("before migration")
-        || low.contains("before switching")
-        || low.contains("timeline of")
-        || low.contains("history of")
-        || low.contains("at time ")
-    {
+    let temporal_lexical = wset.contains("historically")
+        || wset.contains("previously")
+        || wset.contains("previous")
+        || wset.contains("timeline")
+        || has_bigram("used", "to")
+        || has_bigram("what", "was")
+        || has_bigram("history", "of")
+        || has_bigram("before", "migration")
+        || has_bigram("before", "switching")
+        || has_bigram("at", "time");
+    if explicit_ts.is_some() || has_year_cue || temporal_lexical {
         return IntentClassification {
             intent: SearchIntent::TemporalHistory,
             confidence: 0.92,
             reason: match explicit_ts {
                 Some(t) => format!("explicit point-in-time timestamp t={} detected", t.raw()),
-                None => "historical / temporal evolution cue detected".to_string(),
+                None => "historical / temporal evolution structure detected".to_string(),
             },
             scope_uri: None,
             impact_targets: Vec::new(),
@@ -575,74 +754,112 @@ pub fn classify_query_intent(query: &str) -> IntentClassification {
         };
     }
 
-    // 3B. Macro corpus-wide thematic/risk synthesis -> Global Graph+RAG over Attributed Communities.
-    if low.contains("across all")
-        || low.contains("overall themes")
-        || low.contains("primary themes")
-        || low.contains("main themes")
-        || low.contains("major risks")
-        || low.contains("primary risks")
-        || low.contains("top risks")
-        || low.contains("corpus-wide")
-        || low.contains("summarize the entire")
-        || low.contains("all domains")
-        || low.contains("big picture")
+    // 4. Score remaining analytical intents via tokenized prototype weights (highest wins cleanly!).
+    let global_score = [
+        (
+            has_bigram("across", "all")
+                || has_bigram("all", "domains")
+                || has_bigram("corpus", "wide"),
+            0.93,
+        ),
+        (
+            has_bigram("overall", "themes")
+                || has_bigram("primary", "themes")
+                || has_bigram("main", "themes"),
+            0.92,
+        ),
+        (
+            has_bigram("major", "risks")
+                || has_bigram("primary", "risks")
+                || has_bigram("top", "risks"),
+            0.92,
+        ),
+        (
+            has_bigram("big", "picture") || (wset.contains("summarize") && wset.contains("entire")),
+            0.90,
+        ),
+    ]
+    .iter()
+    .filter(|(c, _)| *c)
+    .map(|(_, s)| *s)
+    .fold(0.0_f64, f64::max);
+
+    let deep_score = [
+        (
+            has_bigram("deep", "research") || has_bigram("end", "to"),
+            0.91,
+        ),
+        (
+            has_bigram("architecture", "of") || has_bigram("trace", "the"),
+            0.89,
+        ),
+        (
+            wset.contains("compare") || has_bigram("investigate", "why"),
+            0.89,
+        ),
+        (
+            (has_bigram("how", "do") || has_bigram("how", "does")) && wset.contains("interact"),
+            0.90,
+        ),
+        (
+            has_bigram("why", "does") || has_bigram("why", "did") || has_bigram("explain", "how"),
+            0.88,
+        ),
+    ]
+    .iter()
+    .filter(|(c, _)| *c)
+    .map(|(_, s)| *s)
+    .fold(0.0_f64, f64::max);
+
+    let proc_score = [
+        (has_bigram("how", "to") || has_bigram("steps", "to"), 0.88),
+        (
+            wset.contains("runbook") || wset.contains("playbook") || wset.contains("troubleshoot"),
+            0.88,
+        ),
+        (
+            has_bigram("workflow", "for") || has_bigram("skill", "for") || wset.contains("fix"),
+            0.86,
+        ),
+    ]
+    .iter()
+    .filter(|(c, _)| *c)
+    .map(|(_, s)| *s)
+    .fold(0.0_f64, f64::max);
+
+    let best = [
+        (
+            SearchIntent::GlobalGraphRag,
+            global_score,
+            "corpus-wide thematic/risk structure routed to Global Graph+RAG",
+        ),
+        (
+            SearchIntent::DeepResearch,
+            deep_score,
+            "multi-hop architectural / synthesis structure routed to DeepResearch",
+        ),
+        (
+            SearchIntent::ProceduralSkill,
+            proc_score,
+            "procedural / runbook structure routed to ProceduralSkill",
+        ),
+    ]
+    .into_iter()
+    .max_by(|a, b| a.1.total_cmp(&b.1));
+
+    if let Some((intent, score, reason)) = best
+        && score >= 0.80
     {
         return IntentClassification {
-            intent: SearchIntent::GlobalGraphRag,
-            confidence: 0.93,
-            reason: "corpus-wide macro thematic/risk cue routed to Global Graph+RAG".to_string(),
+            intent,
+            confidence: score,
+            reason: reason.to_string(),
             scope_uri: None,
             impact_targets: Vec::new(),
             point_in_time: None,
         };
     }
 
-    // 4. Deep multi-hop architecture / synthesis / comparison queries -> 3-Pass DeepResearch.
-    if low.contains("deep research")
-        || low.contains("end-to-end")
-        || low.contains("end to end")
-        || low.contains("architecture of")
-        || ((low.contains("how do ") || low.contains("how does ")) && low.contains(" interact"))
-        || low.contains("compare ")
-        || low.contains("trace the full")
-        || low.contains("investigate why")
-        || low.contains("why does ")
-        || low.contains("why did ")
-        || low.contains("explain how ")
-    {
-        return IntentClassification {
-            intent: SearchIntent::DeepResearch,
-            confidence: 0.89,
-            reason: "multi-hop architectural / synthesis cue detected".to_string(),
-            scope_uri: None,
-            impact_targets: Vec::new(),
-            point_in_time: None,
-        };
-    }
-
-    // 5. Procedural / runbook / troubleshooting queries -> Procedural Skill & Workflow Routing.
-    if low.starts_with("how to ")
-        || low.contains(" how to ")
-        || low.contains("runbook")
-        || low.contains("playbook")
-        || low.contains("workflow for")
-        || low.contains("skill for")
-        || low.contains("troubleshoot")
-        || low.contains("fix ")
-        || low.contains("steps to ")
-    {
-        return IntentClassification {
-            intent: SearchIntent::ProceduralSkill,
-            confidence: 0.88,
-            reason: "procedural / runbook / troubleshooting cue detected".to_string(),
-            scope_uri: None,
-            impact_targets: Vec::new(),
-            point_in_time: None,
-        };
-    }
-
-    // 6. Default: fast 5-stage cognitive-spectral lookup & submodular packing.
     IntentClassification {
         intent: SearchIntent::DirectLookup,
         confidence: 0.80,
@@ -663,7 +880,42 @@ pub fn auto_ask(
     token_budget: usize,
     now: Timestamp,
 ) -> Result<AutoAskReport> {
-    let classification = classify_query_intent(query);
+    let mut classification = classify_query_intent(query);
+    // Live corpus-affinity refinement: if stateless grammar landed on `DirectLookup`, inspect
+    // actual indexed signal dominance so procedural skills/workflows in ANY domain auto-route
+    // without requiring English cue keywords!
+    if classification.intent == SearchIntent::DirectLookup && wiki.store.node_count() > 0 {
+        wiki.engine.lexical.sync(&wiki.store);
+        let q_emb = wiki
+            .engine
+            .local_embedder
+            .as_ref()
+            .and_then(|m| crate::retrieval::Embedder::embed(m.as_ref(), query));
+        let signals =
+            wiki.engine
+                .lexical
+                .score_query_fast(&wiki.store, query, &[], q_emb.as_deref());
+        let mut max_proc = 0.0_f64;
+        let mut max_other = 0.0_f64;
+        for (&nid, sig) in &signals {
+            if let Some(node) = wiki.store.node(nid)
+                && node.status == crate::model::NodeStatus::Active
+            {
+                if node.kind.is_procedural() {
+                    max_proc = max_proc.max(sig.fused + sig.trigger_hit * 0.25);
+                } else {
+                    max_other = max_other.max(sig.fused);
+                }
+            }
+        }
+        if max_proc >= 0.55 && max_proc >= max_other * 1.20 {
+            classification.intent = SearchIntent::ProceduralSkill;
+            classification.confidence = (0.82 + 0.14 * max_proc.min(1.0)).min(0.96);
+            classification.reason = format!(
+                "live corpus procedural affinity dominated ({max_proc:.2} vs {max_other:.2})"
+            );
+        }
+    }
     let mut rendered = String::new();
     let _ = writeln!(
         rendered,

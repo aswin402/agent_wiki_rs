@@ -268,7 +268,7 @@ pub fn commit_session(
     let archive_uri = uri_for_id(store, archive_node_id);
 
     // --- Phase 2A: `ov_wm_v2` Structured Working-Memory Compression ---
-    let extracted = extract_working_memory_and_candidates(sid, turns);
+    let extracted = extract_working_memory_and_candidates(store, sid, turns);
     let working_memory_md = render_working_memory_v2(sid, &extracted);
     let compressed_tokens = estimate_tokens(&working_memory_md);
 
@@ -433,6 +433,7 @@ struct ExtractedSession {
 }
 
 fn extract_working_memory_and_candidates(
+    store: &HypergraphStore,
     session_id: &str,
     turns: &[SessionTurnInput],
 ) -> ExtractedSession {
@@ -443,6 +444,35 @@ fn extract_working_memory_and_candidates(
         if !trimmed.is_empty() && (role == "user" || role == "human" || turns.len() == 1) {
             title = truncate_clean(trimmed, 76);
             break;
+        }
+    }
+
+    // Build live corpus + session document-frequency map for domain-agnostic IDF slot extraction
+    // (skipping synthetic session-archive nodes so a session's own ID never penalizes its topic IDF!).
+    let mut df: BTreeMap<String, usize> = BTreeMap::new();
+    let mut total_docs = 0_usize;
+    for node in store.nodes() {
+        if node.tags.iter().any(|t| t == "session-archive") {
+            continue;
+        }
+        total_docs += 1;
+        let mut seen = BTreeSet::new();
+        for tok in tokenize_exact(&node.title)
+            .into_iter()
+            .chain(tokenize_exact(&node.content.digest))
+        {
+            if seen.insert(tok.clone()) {
+                *df.entry(tok).or_insert(0) += 1;
+            }
+        }
+    }
+    for turn in turns {
+        total_docs += 1;
+        let mut seen = BTreeSet::new();
+        for tok in tokenize_exact(&turn.content) {
+            if seen.insert(tok.clone()) {
+                *df.entry(tok).or_insert(0) += 1;
+            }
         }
     }
 
@@ -465,25 +495,33 @@ fn extract_working_memory_and_candidates(
             }
             let low = sent.to_ascii_lowercase();
             let short = truncate_clean(sent, 110);
+            let words = tokenize_exact(sent);
+            let wset: BTreeSet<&str> = words.iter().map(String::as_str).collect();
 
-            // Detect goal statements from user turns.
-            if is_user
-                && goals.len() < 4
-                && (low.contains("need to ")
-                    || low.contains("let's ")
-                    || low.contains("implement ")
-                    || low.contains("fix ")
-                    || low.contains("build ")
-                    || low.contains("goal:")
-                    || low.contains("migrate ")
-                    || low.contains("add "))
-                && !goals.contains(&short)
-            {
+            // Detect user goals via exact whole-word action grammar.
+            let is_goal = is_user
+                && (has_word_bigram(&words, "need", "to")
+                    || has_word_bigram(&words, "let", "s")
+                    || low.starts_with("goal:")
+                    || [
+                        "implement",
+                        "fix",
+                        "build",
+                        "migrate",
+                        "add",
+                        "ship",
+                        "audit",
+                    ]
+                    .iter()
+                    .any(|v| wset.contains(*v)));
+            if is_goal && goals.len() < 4 && !goals.contains(&short) {
                 goals.push(short.clone());
             }
 
-            // Classify into OpenViking's 6-category taxonomy.
-            let classified = classify_memory_sentence(sent, &low, is_user);
+            // Classify into OpenViking's 6-category taxonomy using multi-signal structural + IDF scoring.
+            let classified = classify_memory_sentence_scored(
+                store, &df, total_docs, sent, &words, &wset, is_user,
+            );
             if let Some((cat, kind, subject, pred, trust)) = classified {
                 match cat {
                     MemoryCategory::Profile | MemoryCategory::Preference => {
@@ -555,137 +593,321 @@ fn extract_working_memory_and_candidates(
     }
 }
 
-fn classify_memory_sentence(
+fn tokenize_exact(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+fn has_word_bigram(words: &[String], a: &str, b: &str) -> bool {
+    words.windows(2).any(|w| w[0] == a && w[1] == b)
+}
+
+fn has_version_or_date_anchor(sent: &str) -> bool {
+    for raw in sent.split_whitespace() {
+        let tok = raw.trim_matches(|c: char| matches!(c, ',' | '.' | ';' | '(' | ')' | '`'));
+        // ISO date YYYY-MM-DD
+        let b = tok.as_bytes();
+        if b.len() == 10
+            && b[4] == b'-'
+            && b[7] == b'-'
+            && b[0..4].iter().all(u8::is_ascii_digit)
+            && b[5..7].iter().all(u8::is_ascii_digit)
+            && b[8..10].iter().all(u8::is_ascii_digit)
+        {
+            return true;
+        }
+        // Semver tag vX.Y(.Z)
+        if let Some(rest) = tok.strip_prefix('v')
+            && rest.contains('.')
+            && rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+            && rest.chars().all(|c| c.is_ascii_digit() || c == '.')
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Multi-signal feature scorer classifying a turn sentence across `OpenViking`'s 6 memory
+/// categories (`Profile`, `Preference`, `Pattern`, `Case`, `Event`) using exact whole-word
+/// grammatical features, speaker role, structural labels/anchors, and corpus-IDF slot naming
+/// (zero raw substring `.contains()` ladders and zero hardcoded technology topic lists!).
+fn classify_memory_sentence_scored(
+    store: &HypergraphStore,
+    df: &BTreeMap<String, usize>,
+    total_docs: usize,
     sent: &str,
-    low: &str,
+    words: &[String],
+    wset: &BTreeSet<&str>,
     is_user: bool,
 ) -> Option<(MemoryCategory, NodeKind, String, String, SourceTrust)> {
-    // 1. User Profile (identity, role, stack ownership).
-    if is_user
-        && (low.contains("my name is ")
-            || low.contains("i am a ")
-            || low.contains("i'm a ")
-            || low.contains("i work on ")
-            || low.contains("my role is ")
-            || low.contains("my team "))
+    let head_label = sent
+        .split_once(':')
+        .map(|(lhs, _)| lhs.trim().to_ascii_lowercase());
+
+    // 1. Profile score (user identity, role, team ownership).
+    let profile_score = if is_user {
+        let mut s = 0.0_f64;
+        if has_word_bigram(words, "my", "name")
+            || has_word_bigram(words, "my", "role")
+            || has_word_bigram(words, "my", "team")
+            || (has_word_bigram(words, "i", "am") && wset.contains("a"))
+            || (has_word_bigram(words, "i", "m") && wset.contains("a"))
+            || (has_word_bigram(words, "i", "work") && (wset.contains("on") || wset.contains("as")))
+        {
+            s += 0.90;
+        }
+        s
+    } else {
+        0.0
+    };
+
+    // 2. Preference / Deontic Convention score (modality + convention structure).
+    let mut pref_score = 0.0_f64;
+    if head_label.as_deref() == Some("convention") || head_label.as_deref() == Some("preference") {
+        pref_score += 0.92;
+    }
+    if wset.contains("prefer") || wset.contains("preference") || wset.contains("preferences") {
+        pref_score += 0.85;
+    }
+    if has_word_bigram(words, "always", "use")
+        || has_word_bigram(words, "never", "use")
+        || has_word_bigram(words, "strictly", "use")
+        || has_word_bigram(words, "decided", "to")
+        || (has_word_bigram(words, "do", "not") && wset.contains("use"))
+        || (has_word_bigram(words, "don", "t") && wset.contains("use"))
     {
-        return Some((
+        pref_score += 0.88;
+    }
+
+    // 3. Reusable Pattern / Procedure score.
+    let mut pattern_score = 0.0_f64;
+    if matches!(
+        head_label.as_deref(),
+        Some("pattern" | "workflow" | "runbook" | "checklist" | "recipe")
+    ) {
+        pattern_score += 0.95;
+    }
+    if wset.contains("whenever")
+        || has_word_bigram(words, "best", "practice")
+        || has_word_bigram(words, "reusable", "pattern")
+    {
+        pattern_score += 0.84;
+    }
+
+    // 4. Troubleshooting Case / Pitfall score.
+    let mut case_score = 0.0_f64;
+    if matches!(
+        head_label.as_deref(),
+        Some("root cause" | "workaround" | "pitfall")
+    ) {
+        case_score += 0.95;
+    }
+    if has_word_bigram(words, "root", "cause")
+        || has_word_bigram(words, "fixed", "by")
+        || has_word_bigram(words, "fixed", "the")
+        || has_word_bigram(words, "failed", "because")
+        || has_word_bigram(words, "bug", "was")
+        || has_word_bigram(words, "error", "caused")
+        || wset.contains("workaround")
+        || wset.contains("pitfall")
+        || wset.contains("avoid")
+    {
+        case_score += 0.86;
+    }
+
+    // 5. Historical Event / Milestone score (time-decay protected!).
+    let mut event_score = 0.0_f64;
+    let event_verbs = [
+        "deployed",
+        "released",
+        "shipped",
+        "migrated",
+        "launched",
+        "outage",
+        "incident",
+        "milestone",
+    ];
+    if event_verbs.iter().any(|v| wset.contains(*v))
+        || has_word_bigram(words, "completed", "migration")
+    {
+        event_score += 0.82;
+    }
+    if has_version_or_date_anchor(sent) && event_score > 0.0 {
+        event_score += 0.14;
+    }
+
+    let ranked = [
+        (MemoryCategory::Profile, profile_score),
+        (MemoryCategory::Preference, pref_score),
+        (MemoryCategory::Pattern, pattern_score),
+        (MemoryCategory::Case, case_score),
+        (MemoryCategory::Event, event_score),
+    ];
+    let (best_cat, best_score) = ranked.into_iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
+    if best_score < 0.70 {
+        return None;
+    }
+
+    match best_cat {
+        MemoryCategory::Profile => Some((
             MemoryCategory::Profile,
             NodeKind::Fact,
             "user".to_string(),
             "profile".to_string(),
             SourceTrust::HumanSpec,
-        ));
-    }
-
-    // 2. User Preferences / Coding Conventions.
-    if low.contains("prefer ")
-        || low.contains("preference")
-        || low.contains("always use ")
-        || low.contains("never use ")
-        || low.contains("don't use ")
-        || low.contains("do not use ")
-        || low.contains("convention:")
-        || low.contains("decided to use ")
-        || low.contains("strictly use ")
-    {
-        let pred = extract_preference_slot(low);
-        return Some((
-            MemoryCategory::Preference,
-            NodeKind::Fact,
-            "user".to_string(),
-            pred,
-            if is_user {
-                SourceTrust::HumanSpec
-            } else {
-                SourceTrust::CuratedWiki
-            },
-        ));
-    }
-
-    // 3. Agent Reusable Patterns / Procedures.
-    if low.contains("pattern:")
-        || low.contains("workflow:")
-        || low.contains("runbook:")
-        || low.contains("best practice")
-        || low.contains("reusable pattern")
-        || low.contains("whenever ")
-        || low.contains("checklist:")
-    {
-        return Some((
+        )),
+        MemoryCategory::Preference => {
+            let pred = extract_idf_topic_slot(store, df, total_docs, sent, words);
+            Some((
+                MemoryCategory::Preference,
+                NodeKind::Fact,
+                "user".to_string(),
+                pred,
+                if is_user {
+                    SourceTrust::HumanSpec
+                } else {
+                    SourceTrust::CuratedWiki
+                },
+            ))
+        }
+        MemoryCategory::Pattern => Some((
             MemoryCategory::Pattern,
             NodeKind::Skill,
             "agent".to_string(),
             "pattern".to_string(),
             SourceTrust::CuratedWiki,
-        ));
-    }
-
-    // 4. Agent Troubleshooting Cases / Pitfalls.
-    if low.contains("root cause")
-        || low.contains("workaround")
-        || low.contains("pitfall")
-        || low.contains("bug was ")
-        || low.contains("fixed by ")
-        || low.contains("fixed the ")
-        || low.contains("failed because")
-        || low.contains("error caused by")
-        || low.contains("avoid ")
-    {
-        return Some((
+        )),
+        MemoryCategory::Case => Some((
             MemoryCategory::Case,
             NodeKind::Episode,
             "agent".to_string(),
             "case".to_string(),
             SourceTrust::AgentObserved,
-        ));
-    }
-
-    // 5. Historical Events / Milestones (protected from time decay!).
-    if low.contains("deployed ")
-        || low.contains("released ")
-        || low.contains("shipped ")
-        || low.contains("migrated ")
-        || low.contains("outage")
-        || low.contains("incident ")
-        || low.contains("launched ")
-        || low.contains("completed migration")
-    {
-        return Some((
+        )),
+        MemoryCategory::Event => Some((
             MemoryCategory::Event,
             NodeKind::Fact,
             "timeline".to_string(),
             format!("event_{}", slug_first_words(sent, 3)),
             SourceTrust::CuratedWiki,
-        ));
+        )),
+        MemoryCategory::Entity => None,
     }
-
-    None
 }
 
-fn extract_preference_slot(low: &str) -> String {
-    for topic in [
-        "rust",
-        "python",
-        "typescript",
-        "postgres",
-        "sqlite",
-        "docker",
-        "testing",
-        "logging",
-        "formatting",
-        "git",
-        "wal",
-        "api",
-        "error",
-        "async",
-        "zero-dependency",
-    ] {
-        if low.contains(topic) {
-            return format!("preference_{topic}");
+/// Domain-agnostic corpus-IDF + ontology preference slot extractor (zero hardcoded tech names!).
+///
+/// 1. If any sentence token resolves in `store.ontology()`, uses its canonical ontology type.
+/// 2. Otherwise ranks non-stopword content tokens by `IDF = ln((N + 1) / (df + 1))` (with a
+///    gentle specificity boost for domain-distinctive capitalized/hyphenated tokens) and builds
+///    `preference_<highest_idf_topic>`.
+fn extract_idf_topic_slot(
+    store: &HypergraphStore,
+    df: &BTreeMap<String, usize>,
+    total_docs: usize,
+    raw_sent: &str,
+    words: &[String],
+) -> String {
+    const FILLER: &[&str] = &[
+        "the",
+        "and",
+        "for",
+        "with",
+        "that",
+        "this",
+        "from",
+        "use",
+        "using",
+        "prefer",
+        "preference",
+        "always",
+        "never",
+        "dont",
+        "not",
+        "decided",
+        "strictly",
+        "convention",
+        "our",
+        "your",
+        "their",
+        "have",
+        "has",
+        "was",
+        "were",
+        "are",
+        "will",
+        "should",
+        "must",
+        "only",
+        "zero",
+        "over",
+        "instead",
+        "without",
+        "when",
+        "where",
+        "what",
+        "which",
+        "into",
+        "about",
+        "all",
+        "any",
+        "every",
+        "each",
+        "keep",
+        "make",
+        "sure",
+        "avoid",
+        "project",
+        "repo",
+        "code",
+        "system",
+    ];
+
+    // 1. Live ontology canonicalization first (domain-agnostic!).
+    if !store.ontology().is_empty() {
+        for w in words {
+            if w.len() >= 3
+                && !FILLER.contains(&w.as_str())
+                && let Some(canon) = store.ontology().canonicalize(w)
+            {
+                return format!("preference_{canon}");
+            }
         }
     }
-    format!("preference_{}", slug_first_words(low, 2))
+
+    // 2. Score content tokens by live corpus + session IDF!
+    let cap_tokens: BTreeSet<String> = raw_sent
+        .split(|c: char| !c.is_alphanumeric())
+        .enumerate()
+        .filter(|(idx, tok)| {
+            *idx > 0 && tok.len() >= 3 && tok.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+        })
+        .map(|(_, tok)| tok.to_ascii_lowercase())
+        .collect();
+
+    let n_f = (total_docs.max(1) as f64) + 1.0;
+    let mut best_tok: Option<(&str, f64)> = None;
+    for w in words {
+        if w.len() < 3 || FILLER.contains(&w.as_str()) || w.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let doc_freq = df.get(w).copied().unwrap_or(0) as f64;
+        let idf = (n_f / (doc_freq + 1.0)).ln().max(0.1);
+        let cap_bonus = if cap_tokens.contains(w) { 0.35 } else { 0.0 };
+        let len_bonus = ((w.len().min(14) as f64) - 3.0) * 0.03;
+        let score = idf + cap_bonus + len_bonus;
+        if best_tok.is_none_or(|(_, best_s)| score > best_s) {
+            best_tok = Some((w.as_str(), score));
+        }
+    }
+
+    match best_tok {
+        Some((tok, _)) => format!("preference_{tok}"),
+        None => format!("preference_{}", slug_first_words(raw_sent, 2)),
+    }
 }
 
 fn slug_first_words(text: &str, max_words: usize) -> String {

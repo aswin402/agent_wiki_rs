@@ -27,9 +27,9 @@
     <br />
     <a href="docs/EXTERNAL_BENCHMARK_SHOWDOWN.md">External Showdown</a>
     &middot;
-    <a href="docs/BENCHMARK_LOG.md">29-Track Benchmarks</a>
+    <a href="docs/BENCHMARK_LOG.md">30-Track Benchmarks</a>
     &middot;
-    <a href="CHANGELOG.md">Changelog (v0.6.0)</a>
+    <a href="CHANGELOG.md">Changelog (v0.7.0)</a>
     &middot;
     <a href="https://github.com/aswin402/agent_wiki_rs/issues/new">Report Bug</a>
     &middot;
@@ -158,9 +158,9 @@ flowchart TD
 <!-- BENCHMARKS -->
 ## Benchmarks
 
-Measured deterministically across **29 adversarial evaluation tracks** (`cargo run --release --bin agent-wiki-bench`) against standard harness baselines (`FlatBM25`, `HybridRRF`, `BinaryGraphPPR`). See the full `v1 → v20` iteration log in [docs/BENCHMARK_LOG.md](docs/BENCHMARK_LOG.md).
+Measured deterministically across **30 adversarial evaluation tracks** (`cargo run --release --bin agent-wiki-bench`) against standard harness baselines (`FlatBM25`, `HybridRRF`, `BinaryGraphPPR`). See the full `v1 → v21` iteration log in [docs/BENCHMARK_LOG.md](docs/BENCHMARK_LOG.md).
 
-| Track & Metric | FlatBM25 (FTS5-like) | HybridRRF (QMD-like) | BinaryGraphPPR (GraphRAG-like) | **`agent_wiki_rs` v0.6.0** |
+| Track & Metric | FlatBM25 (FTS5-like) | HybridRRF (QMD-like) | BinaryGraphPPR (GraphRAG-like) | **`agent_wiki_rs` v0.7.0** |
 |---|---:|---:|---:|---:|
 | **T1 — Multi-Hop Recall@5 / MRR / NDCG@10** | 44.4% / 0.173 / 0.275 | 47.2% / 0.179 / 0.272 | 80.6% / 0.319 / 0.516 | **100.0% / 0.944 / 0.961** |
 | **T1 — 3-Hop Hit@5 / Hub-Clean%** | 50.0% / 77.8% | 60.0% / 77.8% | 40.0% / 44.4% | **100.0% / 100.0%** |
@@ -198,6 +198,7 @@ Measured deterministically across **29 adversarial evaluation tracks** (`cargo r
 | **T27 — 4-Bit Neural & Frontier IR (`Model2Vec-Q4` / `RaBitQ-4bit` HNSW 2.5K / `MUVERA` / `TemporalAnchor` / `MemR³` / `PageIndex` / `BMW`)** | — | — | — | **`6.40×` (`0.9976` cos) / 100% @ `51µs` (`5.57×`) / Top-1 / 100% / Exact / Tree / Exact (18 blk skip)** |
 | **T28 — `v0.5.0` Production Frontier (4-Bit `MaxSim` / `MemR³` SPO / Rich Code Bodies / `.rq4` Cache / Parallel Sync / Hot WAND)** | — | — | — | **Exact / 100.0% / Exact / Exact (`41µs` load) / Deterministic / Exact** |
 | **T29 — `v0.6.0` `OpenViking` + `Microsoft GraphRAG` Frontier (ER / `LazyGraphRAG`+`q` / DynComm Prune / Covariates+Citations / Auto-Tune / 6-Cat+Event / `dedup_turns` / `session commit` / `TypedQuery`)** | — | — | — | **Exact / Exact / `6` Pruned / Exact / Exact / Exact / `-80.0%` tok / Exact / 3-Scope Exact** |
+| **T30 — `v0.7.0` Algorithmic Purification & Non-Dev Generalization (Closed-Loop `CorpusProfile` / Shannon Entropy + Graph Risks / Non-Dev Corpus-Affinity / Ontology+IDF Slots / Z-Score + German Drain Anomaly / Token DOX + Onto Semantic)** | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
 
 ### Real-World External Datasets, 4-Bit `Model2Vec` (`4.51 MB` RAM) & Live OpenAI Codex CLI A/B (`v0.5.0`)
 
@@ -253,7 +254,7 @@ bash benchmarks/run_live_codex_ab.sh /tmp/agent_wiki_ext_datasets /tmp/agent_wik
    ```sh
    cargo test
    ```
-4. Reproduce the full 29-track benchmark suite
+4. Reproduce the full 30-track benchmark suite
    ```sh
    cargo run --release --bin agent-wiki-bench
    ```
@@ -439,7 +440,8 @@ _For architectural specifications and mathematical derivations, see [docs/RESEAR
 - [x] Bullet-level ACE credit assignment + utility-aware `L1`/`L2` prompt filtering, sub-millisecond cross-session `session_search` (`2.0 µs` @ 1K episodes + `observations.jsonl`), watermarked idempotent lifecycle hooks, trace-mined zero-config GEPA + 10-slot implicit correction detector, and 25,000-node coverage-gated pure-synonym scale (`3.31 ms` p50)
 - [x] Hybrid Graph+RAG Fusion: structural contextual document chunker + zero-LLM `Passages <-> Entities` bipartite Tri-Graph, pure-`std` `Int8`-quantized HNSW vector index (`100%` R@10 @ `25 µs`, `9.9×` vs exact), 2-phase `ArchRAG` attributed hierarchical communities + MMR Global/Dual/DRIFT search (`100%` vs `40%` local-only), `G-Retriever` `PCST` bridge recovery, `PathRAG` ascending-reliability flow pruning, and `KAG` compound sub-question decomposition
 - [x] `v0.6.0` `OpenViking` + `Microsoft GraphRAG` Synthesis: Cross-turn `dedup_turns` (`-80%` repeat-turn tokens), Two-Phase `session commit` (`ov_wm_v2` + `memory_diff.json`), 6-Category `User`/`Agent` Memory Taxonomy + Event time-decay protection, Composite 3-Scope `TypedQuery` Planner, Deterministic Entity Resolution (`WAL` ↔ `Write-Ahead Log`), `LazyGraphRAG` lowercase noun-phrase extraction + relevance budget `q`, Top-Down Dynamic Community Selection subtree pruning, Structured Bi-Temporal Covariate Claims + verifiable `[Data: Nodes (...); ...]` citations, and Zero-LLM Corpus Auto-Tuning (`auto-tune`)
-- [x] 29-track comparative benchmark suite scaling to 25,000+ nodes & 42-tool MCP server (schema v7)
+- [x] `v0.7.0` Algorithmic Purification & Closed-Loop Self-Tuning: Persisted `CorpusProfile` (`hub_stopwords` wired into live `chunker`, tuned `relevance_budget_q` & HNSW `ef_search` wired into `graph_rag`), normalized Shannon dispersion entropy + graph-structural risks (`SkillFailsUnder`/`DocDriftsFrom`/`Contradicts`/`Disputed`), live corpus-affinity multi-scope & procedural routing, Ontology+IDF domain-agnostic slot extraction, JSON numeric Z-score + Drain masked log-template rarity anomaly detection, graph-structural design patterns, token-boundary DOX deontic checks, and live ontology semantic cliques
+- [x] 30-track comparative benchmark suite scaling to 25,000+ nodes & 42-tool MCP server (schema v7)
 - [ ] Optional TLS (`https://`) feature flag for remote OpenAI/Anthropic embedding & extraction APIs
 - [ ] Published crates.io release & Homebrew tap formula for one-line global installs
 
@@ -497,8 +499,8 @@ Design ideas and algorithmic inspirations synthesized from across the AI agent &
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- MARKDOWN LINKS & IMAGES -->
-[release-shield]: https://img.shields.io/badge/version-v0.6.0-F97316?style=for-the-badge
-[release-url]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.6.0
+[release-shield]: https://img.shields.io/badge/version-v0.7.0-F97316?style=for-the-badge
+[release-url]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.7.0
 [repo-url]: https://github.com/aswin402/agent_wiki_rs
 [zero-deps-shield]: https://img.shields.io/badge/dependencies-0_crates-10B981?style=for-the-badge
 [contributors-shield]: https://img.shields.io/github/contributors/aswin402/agent_wiki_rs.svg?style=for-the-badge

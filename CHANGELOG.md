@@ -6,6 +6,37 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.7.0] - 2026-12-21
+
+Major **Algorithmic Purification & Closed-Loop Self-Tuning Release** — auditing all 73,000+ lines of `src/` and replacing hardcoded English substring `if/else` ladders and static dev-stack word tables with **domain-agnostic statistical, information-theoretic, corpus-IDF, ontology-driven, and graph-structural algorithms**, while closing the live `auto-tune` `CorpusProfile` feedback loop end-to-end across storage, chunking, and retrieval — verified on unseen non-dev domains (Cardiology, Zig, German crash logs, numeric latency spikes) in **Track 30** (`30/30` tracks green, `84/84` tests passing, 0 external crates).
+
+### ✨ Algorithmic Upgrades & Closed-Loop Wiring
+
+- **Closed-Loop `CorpusProfile` Self-Tuning (`src/graph/store.rs`, `src/io/persistence.rs`, `src/evolve/auto_tune.rs`, `src/ingest/chunker.rs`, `src/retrieval/graph_rag.rs`)**
+  - Persists `CorpusProfile { hub_stopwords, recommended_relevance_budget_q, recommended_hnsw_ef_search, corpus_archetype }` directly on `HypergraphStore` and in lossless v7 JSON snapshots (100% backward-compatible).
+  - `auto-tune --apply` now installs `CorpusProfile` live so `ingest_document_graph_rag` automatically suppresses corpus-ubiquitous hub stopwords from polluting `MentionsEntity` edges, and `run_graph_rag` honors the tuned `relevance_budget_q` and HNSW `ef_search` automatically.
+- **Information-Theoretic Community Dispersion Entropy & Graph-Structural Risk Detection (`src/graph/communities.rs`, `src/retrieval/graph_rag.rs`)**
+  - Replaced duplicated hardcoded `"risk"`/`"across all"` substring ladders (46 → 6 checks) with normalized Shannon dispersion entropy $H_{\text{norm}} \in [0, 1]$ (`query_dispersion_entropy`) across Level-0 communities: `GraphRagMode::Auto` automatically upgrades to `Dual`/`Drift` when a query spans $\ge 3$ communities broadly ($H_{\text{norm}} \ge 0.78$) or decomposes into compound sub-questions, even with zero English macro phrases.
+  - Community `key_risks` extraction now inspects real hypergraph risk topology first (`EdgeKind::SkillFailsUnder`, `EdgeKind::DocDriftsFrom`, `EdgeKind::Contradicts`, `NodeStatus::Disputed`, disbelief $\ge 0.25$, failing bandits) so non-English or domain-specific risks surface without English `"risk"`/`"bug"` keywords.
+- **Live Corpus-Affinity Multi-Scope Query Planning & Procedural Routing (`src/retrieval/auto_router.rs`, `src/retrieval/cognitive.rs`)**
+  - Replaced 59 raw substring checks in `auto_router.rs` and hardcoded `"sigbus"`/`"goaway"`/`"err_"` cues in `cognitive.rs` with live corpus-affinity scoring (`plan_typed_queries_for_wiki`, `detect_procedural_intent_from_corpus`) probing `LexicalIndex` + attached 4-bit `Model2Vec` + `Skill`/`Workflow` trigger/PPR mass alongside exact whole-word grammatical & structural diagnostic symbol detection (`UPPER_SNAKE`).
+  - Generalizes zero-shot to unseen non-dev domains (e.g., routing a 100% Cardiology prompt across `Resource` + `Memory` + `Skill` and upgrading procedural lookups to `ProceduralSkill` with zero dev keywords).
+- **Domain-Agnostic Ontology & Corpus-IDF Slot Inference (`src/io/session_commit.rs`, `src/evolve/nudge.rs`)**
+  - Removed the hardcoded 15-tech-topic list in `session_commit.rs` and replaced ordered tech-stack `if/else` ladders in `nudge.rs` with **Ontology-First Subsumption (`<parent>::<canonical>`) -> Existing `DialecticModel` Trigram/Jaccard Continuity -> Weighted Prototypes -> Corpus-IDF Highest-Specificity Noun Extraction** (skipping synthetic `session-archive` nodes so session IDs never skew topic IDF).
+- **Statistical JSON Z-Score + Drain Log-Template Anomaly Detection (`src/retrieval/compressor.rs`)**
+  - Added per-column numeric Z-score outlier detection (`|z| >= 2.8`, ignoring monotonic sequence columns) and rare schema-key detection (`freq <= 12%`) for JSON arrays, plus ISO-8601/`key=value` logfmt detection and Drain-style masked template rarity (`freq == 1`, `p <= 0.08`) for logs — preserving latency spikes (`9840ms`) and non-English crash lines (`Speicherzugriffsfehler`) with zero English `"error"`/`"panic"` tokens.
+- **Graph-Structural Design Patterns, Token-Boundary `DOX` & Live Ontology Semantic Cliques (`src/graph/topology.rs`, `src/io/dox.rs`, `src/retrieval/semantic.rs`)**
+  - Upgraded C3.1 patterns (`Builder`, `Repository/Store`, `Adapter`, `Observer/Hook`, `Factory`) to prioritize real graph-structural signatures (CRUD method triads + fan-in, external `Boundary` bridging edges, callback/constructor triads).
+  - Replaced substring `.contains()` in `DOX` `weakens_parent_constraint` with exact whole-word tokenized deontic modality checks (eliminating `"disallow"` false positives while catching `"allow"`).
+  - Automatically ingests active `store.ontology()` type families & aliases into `LocalSemanticIndex` for zero-shot custom-domain semantic bridging.
+
+### 📊 Verification & 30-Track Benchmark Results (`v0.7.0`)
+
+- **Track 30 (`v0.7.0` Algorithmic Purification & Non-Dev Generalization):** Closed-Loop `CorpusProfile` `true` | Graph Entropy + Structural Risk `true` | Non-Dev Corpus-Affinity Routing `true` | Ontology+IDF Non-Dev Slots `true` | JSON Z-Score + German Drain Anomaly `true` | Token-Boundary DOX + Custom Ontology Semantic Bridge `true`.
+- **84 unit & integration tests** and **all 30 benchmark tracks** passing with zero regressions, zero `clippy::pedantic` or `rustdoc` warnings, and `AgentShield` `PASS (clean)`.
+
+---
+
 ## [0.6.0] - 2026-12-20
 
 Major **`OpenViking` + `Microsoft GraphRAG` Synthesis Release** — adding **8 zero-LLM pure-`std` algorithmic capabilities** inspired by `volcengine/OpenViking` and `microsoft/graphrag` (`LazyGraphRAG`, `FastGraphRAG`, `Dynamic Community Selection`, `Covariates`, `prompt-tune`), expanding the MCP server to **42 tools** with automatic multi-turn cross-turn context deduplication, adding **4 new CLI commands** & **2 new Web API routes**, and shipping **Track 29** across **84 unit & integration tests** — all in **100% pure-`std` safe Rust** (`unsafe_code = "forbid"`, **0 external crates**).

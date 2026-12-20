@@ -554,6 +554,15 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert!(t29.cross_turn_dedup_savings >= 0.45);
     assert!(t29.session_commit_and_diff_ok);
     assert!(t29.composite_typed_query_ok);
+
+    // Track 30: v0.7.0 Algorithmic Purification & Zero-Hardcoding Non-Dev Generalization.
+    let t30 = &summary.track30_v070_algorithmic;
+    assert!(t30.corpus_profile_closed_loop_ok);
+    assert!(t30.graph_entropy_and_structural_risk_ok);
+    assert!(t30.corpus_affinity_routing_non_dev_ok);
+    assert!(t30.idf_and_ontology_slots_non_dev_ok);
+    assert!(t30.statistical_anomaly_non_english_and_zscore_ok);
+    assert!(t30.dox_token_boundary_and_ontology_semantic_ok);
 }
 
 #[test]

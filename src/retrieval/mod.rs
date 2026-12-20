@@ -21,7 +21,8 @@ pub mod vfs;
 
 pub use auto_router::{
     AutoAskReport, IntentClassification, PlannedQueryResult, QueryTargetScope, ScopedHit,
-    SearchIntent, TypedQuery, auto_ask, classify_query_intent, plan_typed_queries, run_planned_ask,
+    SearchIntent, TypedQuery, auto_ask, classify_query_intent, plan_typed_queries,
+    plan_typed_queries_for_wiki, run_planned_ask,
 };
 pub use cognitive::{QueryRequest, RetrievalEngine, RetrievalResult, RetrievalWeights, ScoredNode};
 pub use compressor::{

@@ -17,7 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::graph::{
-    EntityResolutionConfig, HypergraphStore, match_entity_titles, resolve_duplicate_entities,
+    CorpusProfile, EntityResolutionConfig, HypergraphStore, match_entity_titles,
+    resolve_duplicate_entities,
 };
 use crate::model::{NodeKind, NodeStatus, OntologySchema, OntologyType, Timestamp};
 use crate::retrieval::tokenizer::for_each_token;
@@ -302,7 +303,8 @@ pub fn auto_tune_corpus(
         mean_degree,
     };
 
-    // 6. Optionally apply non-destructive ontology bootstrap & entity resolution to `store`.
+    // 6. Optionally apply non-destructive ontology bootstrap, persisted `CorpusProfile`
+    //    (live hub-stopword suppression + budget-`q` + HNSW `ef_search`), and entity resolution.
     let mut entities_merged = 0_usize;
     if cfg.apply_to_store {
         if !discovered_ontology_edges.is_empty() {
@@ -324,6 +326,13 @@ pub fn auto_tune_corpus(
             }
             store.set_ontology(ont);
         }
+        let installed_profile = CorpusProfile {
+            hub_stopwords: hub_stopwords.iter().map(|(t, _, _)| t.clone()).collect(),
+            recommended_relevance_budget_q: profile.recommended_relevance_budget_q,
+            recommended_hnsw_ef_search: profile.recommended_hnsw_ef_search,
+            corpus_archetype: profile.corpus_archetype.to_string(),
+        };
+        store.set_corpus_profile(installed_profile);
         let er = resolve_duplicate_entities(store, EntityResolutionConfig::default(), now);
         entities_merged = er.entities_merged;
         store.record_log(

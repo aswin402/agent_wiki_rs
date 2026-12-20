@@ -581,6 +581,9 @@ pub fn ingest_document_graph_rag(
     }
 
     // 3. Extract contextual passages and wire the Bipartite Tri-Graph.
+    //    Honor persisted `CorpusProfile::hub_stopwords` installed by `auto_tune_corpus --apply`
+    //    so corpus-ubiquitous noise words never form super-hub Entity nodes!
+    let hub_stopwords: BTreeSet<String> = store.corpus_profile().hub_stopwords.clone();
     let passages = chunk_document_structurally(title, body, cfg);
     let mut passage_ids: Vec<NodeId> = Vec::with_capacity(passages.len());
     let mut resolved_entities: BTreeSet<NodeId> = BTreeSet::new();
@@ -640,6 +643,15 @@ pub fn ingest_document_graph_rag(
             let mut seen_eids = BTreeSet::new();
             for ent_name in &p.entities {
                 let key = ent_name.trim().to_ascii_lowercase();
+                if !hub_stopwords.is_empty()
+                    && (hub_stopwords.contains(&key)
+                        || key
+                            .split(|c: char| !c.is_alphanumeric())
+                            .filter(|w| !w.is_empty())
+                            .all(|w| hub_stopwords.contains(w)))
+                {
+                    continue;
+                }
                 let eid =
                     if let Some(existing) = resolve_entity_surface_form(&entity_index, ent_name) {
                         existing

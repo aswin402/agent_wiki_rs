@@ -303,7 +303,25 @@ pub fn detect_content_type(raw: &str) -> ContentType {
             code_signals += 1;
         }
         let low = t.to_ascii_lowercase();
-        if low.starts_with('[')
+        let has_iso_ts = t.len() >= 19
+            && t.as_bytes()[4] == b'-'
+            && t.as_bytes()[7] == b'-'
+            && t.as_bytes()[0..4].iter().all(u8::is_ascii_digit)
+            && t.as_bytes()[5..7].iter().all(u8::is_ascii_digit)
+            && t.as_bytes()[8..10].iter().all(u8::is_ascii_digit);
+        let kv_pairs = t
+            .split_whitespace()
+            .filter(|tok| {
+                tok.split_once('=').is_some_and(|(k, v)| {
+                    !k.is_empty()
+                        && !v.is_empty()
+                        && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                })
+            })
+            .count();
+        if has_iso_ts
+            || kv_pairs >= 2
+            || low.starts_with('[')
             || low.contains(" info ")
             || low.contains(" warn ")
             || low.contains(" error ")
@@ -367,8 +385,9 @@ fn crush_json(raw: &str, cache_key: &str, cfg: &CompressConfig) -> (String, usiz
         for i in n.saturating_sub(cfg.keep_tail)..n {
             keep_indices.insert(i);
         }
+        let stat_outliers = detect_statistical_json_outliers(items);
         for (i, item) in items.iter().enumerate() {
-            if is_anomalous_json(item) {
+            if is_anomalous_json(item) || stat_outliers.contains(&i) {
                 keep_indices.insert(i);
                 anomaly_indices.insert(i);
             } else if !focus_terms.is_empty() && json_matches_terms(item, &focus_terms) {
@@ -504,8 +523,27 @@ fn crush_log(raw: &str, cache_key: &str, cfg: &CompressConfig) -> (String, usize
         keep.insert(i);
     }
 
-    for (i, (_, line, _)) in deduped.iter().enumerate() {
-        let is_anom = is_anomaly_log_line(line);
+    // Pass 2: Drain-style masked log-template frequency table for statistical surprise detection
+    // (preserves rare / non-English / novel crash lines even without English `"error"` tokens!).
+    let mut template_freq: BTreeMap<String, usize> = BTreeMap::new();
+    let mut max_template_freq = 0_usize;
+    for (_, line, count) in &deduped {
+        let tmpl = mask_log_template(line);
+        if !tmpl.is_empty() {
+            let entry = template_freq.entry(tmpl).or_insert(0);
+            *entry += *count;
+            max_template_freq = max_template_freq.max(*entry);
+        }
+    }
+    let use_template_rarity = total >= 8 && max_template_freq >= 3;
+
+    for (i, (_, line, count)) in deduped.iter().enumerate() {
+        let tmpl_rare = use_template_rarity && *count == 1 && {
+            let tmpl = mask_log_template(line);
+            let f = template_freq.get(&tmpl).copied().unwrap_or(0);
+            f == 1 && (f as f64 / total as f64) <= 0.08 && !line.trim().is_empty()
+        };
+        let is_anom = is_anomaly_log_line(line) || tmpl_rare;
         let is_focus = !focus_terms.is_empty() && text_matches_terms(line, &focus_terms);
         if is_anom {
             anomalies += 1;
@@ -726,6 +764,123 @@ fn is_anomalous_json(val: &JsonValue) -> bool {
         JsonValue::String(s) => is_anomaly_log_line(s),
         _ => false,
     }
+}
+
+/// Statistical JSON array outlier detector (domain- and language-agnostic!):
+/// 1. **Numeric Z-Score Outliers (`|z| >= 2.8`):** Flags rows with extreme latency, memory,
+///    price, or metric spikes across uniform numeric fields (ignoring monotonic ID columns).
+/// 2. **Schema-Entropy Outliers:** Flags rows containing rare extra keys appearing in `< 15%`
+///    of records (e.g. a non-English fault field or unexpected diagnostic payload).
+fn detect_statistical_json_outliers(items: &[JsonValue]) -> BTreeSet<usize> {
+    let mut outliers = BTreeSet::new();
+    let n = items.len();
+    if n < 6 {
+        return outliers;
+    }
+
+    let mut num_cols: BTreeMap<&str, Vec<(usize, f64)>> = BTreeMap::new();
+    let mut key_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut obj_count = 0_usize;
+
+    for (idx, item) in items.iter().enumerate() {
+        if let JsonValue::Object(map) = item {
+            obj_count += 1;
+            for (k, v) in map {
+                *key_counts.entry(k.as_str()).or_insert(0) += 1;
+                if let JsonValue::Number(val) = v
+                    && val.is_finite()
+                {
+                    num_cols.entry(k.as_str()).or_default().push((idx, *val));
+                }
+            }
+        }
+    }
+
+    if obj_count < 6 {
+        return outliers;
+    }
+
+    // 1. Numeric Z-Score outlier detection (excluding strictly monotonic sequence columns).
+    for (col_name, vals) in num_cols {
+        let kl = col_name.to_ascii_lowercase();
+        if matches!(
+            kl.as_str(),
+            "id" | "idx" | "index" | "seq" | "line" | "ts" | "timestamp"
+        ) {
+            continue;
+        }
+        if vals.len() < 6 {
+            continue;
+        }
+        let is_monotonic =
+            vals.windows(2).all(|w| w[1].1 >= w[0].1) || vals.windows(2).all(|w| w[1].1 <= w[0].1);
+        if is_monotonic && (vals.last().map_or(0.0, |v| v.1) - vals[0].1).abs() > 0.0 {
+            // Check whether increments are nearly uniform (pure sequence counter).
+            let diffs: Vec<f64> = vals.windows(2).map(|w| (w[1].1 - w[0].1).abs()).collect();
+            let max_d = diffs.iter().copied().fold(0.0_f64, f64::max);
+            let min_d = diffs.iter().copied().fold(f64::INFINITY, f64::min);
+            if max_d <= min_d * 1.25 + 1e-6 {
+                continue;
+            }
+        }
+        let m = vals.len() as f64;
+        let mean = vals.iter().map(|(_, v)| *v).sum::<f64>() / m;
+        let var = vals.iter().map(|(_, v)| (*v - mean).powi(2)).sum::<f64>() / m;
+        let std = var.sqrt();
+        if std <= 1e-6 {
+            continue;
+        }
+        for (idx, v) in vals {
+            if ((v - mean).abs() / std) >= 2.8 {
+                outliers.insert(idx);
+            }
+        }
+    }
+
+    // 2. Rare extra schema-key outlier detection (`key_freq / obj_count <= 0.12`).
+    let rare_keys: BTreeSet<&str> = key_counts
+        .into_iter()
+        .filter(|&(_, cnt)| cnt <= 2 && (cnt as f64 / obj_count as f64) <= 0.12)
+        .map(|(k, _)| k)
+        .collect();
+    if !rare_keys.is_empty() {
+        for (idx, item) in items.iter().enumerate() {
+            if let JsonValue::Object(map) = item
+                && map.keys().any(|k| rare_keys.contains(k.as_str()))
+            {
+                outliers.insert(idx);
+            }
+        }
+    }
+
+    outliers
+}
+
+/// Drain-style structural log template masker replacing numbers, hex addresses, IPs, and UUIDs
+/// with `<*>` so identical structural log events collapse cleanly for rarity/IDF scoring.
+fn mask_log_template(line: &str) -> String {
+    let norm = normalize_log_line(line);
+    let mut parts = Vec::new();
+    for raw in norm.split_whitespace() {
+        let has_digit = raw.chars().any(|c| c.is_ascii_digit());
+        let is_hex = raw.starts_with("0x") || raw.starts_with("0X");
+        if is_hex
+            || (has_digit
+                && raw.chars().all(|c| {
+                    c.is_ascii_hexdigit() || matches!(c, '-' | '.' | ':' | ',' | '/' | '[' | ']')
+                }))
+        {
+            parts.push("<*>");
+        } else if let Some((lhs, rhs)) = raw.split_once('=')
+            && rhs.chars().any(|c| c.is_ascii_digit())
+        {
+            parts.push(lhs);
+            parts.push("=<*>");
+        } else {
+            parts.push(raw);
+        }
+    }
+    parts.join(" ")
 }
 
 fn is_anomaly_log_line(line: &str) -> bool {

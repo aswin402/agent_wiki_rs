@@ -17,7 +17,7 @@ pub use entity_resolution::{
     EntityMergeRecord, EntityResolutionConfig, EntityResolutionReport, jaro_winkler,
     match_entity_titles, resolve_duplicate_entities, resolve_entity_surface_form,
 };
-pub use store::{EpisodeOutcome, EpisodeRecord, HypergraphStore, LogEntry};
+pub use store::{CorpusProfile, EpisodeOutcome, EpisodeRecord, HypergraphStore, LogEntry};
 pub use topology::{
     ArchitectureTopology, CodeLayer, DEFAULT_COMPLEXITY_THRESHOLD, DesignPatternFinding,
     ImpactReport, ModuleMetrics, analyze_impact, analyze_topology, detect_design_patterns,

@@ -1,6 +1,6 @@
 //! Indexed in-memory store for the bi-temporal attributed hypergraph.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::error::{Result, WikiError};
@@ -84,6 +84,31 @@ pub struct LogEntry {
     pub summary: String,
 }
 
+/// Persisted corpus-adaptive runtime parameters installed by `auto_tune_corpus`
+/// (`--apply`) and consumed live during chunker entity extraction and Graph+RAG retrieval.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CorpusProfile {
+    /// Corpus-ubiquitous tokens (`df >= 28%`) suppressed from auto-extracted `Entity` hubs.
+    pub hub_stopwords: BTreeSet<String>,
+    /// Auto-tuned `LazyGraphRAG` relevance-test budget `q` (`0` = unset).
+    pub recommended_relevance_budget_q: usize,
+    /// Auto-tuned HNSW `ef_search` beam width (`0` = unset).
+    pub recommended_hnsw_ef_search: usize,
+    /// Detected corpus archetype (`"codebase"`, `"knowledge_wiki"`, `"hybrid"`, or `""`).
+    pub corpus_archetype: String,
+}
+
+impl CorpusProfile {
+    /// Returns `true` when no corpus-adaptive profile has been installed yet.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.hub_stopwords.is_empty()
+            && self.recommended_relevance_budget_q == 0
+            && self.recommended_hnsw_ef_search == 0
+            && self.corpus_archetype.is_empty()
+    }
+}
+
 /// Core bi-temporal attributed hypergraph database with deterministic `BTreeMap` indices.
 #[derive(Debug, Clone, Default)]
 pub struct HypergraphStore {
@@ -118,6 +143,8 @@ pub struct HypergraphStore {
     dialectic_model: DialecticModel,
     /// Self-evolved tool schema descriptions (`tool_name -> refined description`).
     tool_descriptions: BTreeMap<String, String>,
+    /// Persisted corpus-adaptive tuning profile installed by `auto_tune_corpus --apply`.
+    corpus_profile: CorpusProfile,
     /// Monotonic revision counter bumped on mutations (used for index invalidation).
     revision: u64,
 }
@@ -383,6 +410,18 @@ impl HypergraphStore {
     pub fn remove_tool_description(&mut self, tool: &str) -> Option<String> {
         self.revision = self.revision.saturating_add(1);
         self.tool_descriptions.remove(tool)
+    }
+
+    /// Returns the persisted corpus-adaptive tuning [`CorpusProfile`].
+    #[must_use]
+    pub const fn corpus_profile(&self) -> &CorpusProfile {
+        &self.corpus_profile
+    }
+
+    /// Installs or updates the persisted [`CorpusProfile`] and bumps store revision.
+    pub fn set_corpus_profile(&mut self, profile: CorpusProfile) {
+        self.corpus_profile = profile;
+        self.revision = self.revision.saturating_add(1);
     }
 
     /// `MemLifecycle` TTL sweep: archives all active/candidate nodes whose `expires_at <= now`.

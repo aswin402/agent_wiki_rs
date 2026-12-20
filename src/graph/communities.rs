@@ -113,11 +113,121 @@ impl CommunityHierarchy {
         out
     }
 
+    /// Computes the normalized Shannon dispersion entropy `H_norm in [0.0, 1.0]` of `q_toks`
+    /// across Level-0 communities alongside the count of communities with positive overlap.
+    ///
+    /// High dispersion entropy (`>= 0.72` across `>= 3` communities) mathematically identifies a
+    /// broad cross-domain query purely from graph topology & vocabulary distribution without any
+    /// hardcoded English cue phrases.
+    #[must_use]
+    pub fn query_dispersion_entropy(&self, q_toks: &BTreeSet<String>) -> (f64, usize) {
+        if q_toks.is_empty() {
+            return (0.0, 0);
+        }
+        let l0 = self.reports_at_level(0);
+        if l0.len() < 2 {
+            return (0.0, usize::from(!l0.is_empty()));
+        }
+        let mut weights: Vec<f64> = Vec::with_capacity(l0.len());
+        for rep in &l0 {
+            let mut hits = 0_usize;
+            for kw in &rep.top_keywords {
+                if q_toks.contains(kw) {
+                    hits += 2;
+                }
+            }
+            for (_, name) in &rep.key_entities {
+                for_each_token(name, |t| {
+                    if q_toks.contains(t) {
+                        hits += 1;
+                    }
+                });
+            }
+            if hits > 0 {
+                weights.push(hits as f64);
+            }
+        }
+        let matched = weights.len();
+        if matched < 2 {
+            return (0.0, matched);
+        }
+        let total: f64 = weights.iter().sum();
+        if total <= 0.0 {
+            return (0.0, 0);
+        }
+        let mut entropy = 0.0_f64;
+        for w in weights {
+            let p = w / total;
+            if p > 0.0 {
+                entropy -= p * p.ln();
+            }
+        }
+        let max_entropy = (matched as f64).ln().max(1e-9);
+        ((entropy / max_entropy).clamp(0.0, 1.0), matched)
+    }
+
+    /// Unified token + Shannon-dispersion analyzer shared by `rank_for_query` and
+    /// `select_communities_dynamic` (eliminates duplicated hardcoded substring checks).
+    fn analyze_query_profile(&self, query: &str) -> (BTreeSet<String>, bool, bool, f64) {
+        const RISK_STEMS: &[&str] = &[
+            "risk", "pitfall", "incident", "failure", "fail", "bug", "vuln", "drift", "problem",
+            "outage", "deadlock", "conflict",
+        ];
+        const MACRO_WORDS: &[&str] = &[
+            "theme",
+            "themes",
+            "overview",
+            "across",
+            "overall",
+            "summarize",
+            "summary",
+            "architecture",
+            "primary",
+            "major",
+            "domains",
+            "corpus",
+        ];
+
+        let mut q_toks: BTreeSet<String> = BTreeSet::new();
+        for_each_token(query, |t| {
+            q_toks.insert(t.to_string());
+        });
+        let raw_words: BTreeSet<String> = query
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_ascii_lowercase)
+            .collect();
+
+        let wants_risks = raw_words
+            .iter()
+            .any(|w| RISK_STEMS.iter().any(|stem| w.starts_with(stem)));
+
+        let (dispersion_entropy, matched_comms) = self.query_dispersion_entropy(&q_toks);
+        let lexical_macro = raw_words.iter().any(|w| MACRO_WORDS.contains(&w.as_str()))
+            || (raw_words.contains("all")
+                && (raw_words.contains("domains")
+                    || raw_words.contains("modules")
+                    || raw_words.contains("across")
+                    || raw_words.contains("risks")
+                    || raw_words.contains("themes")));
+        // Information-theoretic macro detection: broad overlap across >= 3 communities with
+        // high Shannon dispersion entropy triggers macro breadth automatically!
+        let structural_macro = matched_comms >= 3 && dispersion_entropy >= 0.78;
+        let wants_macro_overview = lexical_macro || structural_macro;
+
+        (
+            q_toks,
+            wants_risks,
+            wants_macro_overview,
+            dispersion_entropy,
+        )
+    }
+
     /// Ranks communities against `query` using IDF-weighted keyword, entity, claim & risk matching.
     ///
-    /// When `query` is broad/thematic (e.g., `"top risks and architecture themes across all docs"`),
-    /// communities are also boosted by risk/claim coverage and structural breadth so Global Search
-    /// surfaces diverse corpus-wide themes rather than collapsing onto one narrow cluster.
+    /// Combines lexical grounding with normalized cross-community Shannon dispersion entropy and
+    /// graph-structural risk coverage so Global Search surfaces diverse corpus-wide themes
+    /// rather than collapsing onto one narrow cluster.
     #[must_use]
     pub fn rank_for_query(
         &self,
@@ -125,30 +235,8 @@ impl CommunityHierarchy {
         level: Option<u8>,
         top_k: usize,
     ) -> Vec<(&CommunityReport, f64)> {
-        let mut q_toks: BTreeSet<String> = BTreeSet::new();
-        for_each_token(query, |t| {
-            q_toks.insert(t.to_string());
-        });
-
-        let low = query.to_ascii_lowercase();
-        let wants_risks = low.contains("risk")
-            || low.contains("pitfall")
-            || low.contains("incident")
-            || low.contains("failure")
-            || low.contains("bug")
-            || low.contains("vuln")
-            || low.contains("drift")
-            || low.contains("problem");
-        let wants_macro_overview = low.contains("theme")
-            || low.contains("overview")
-            || low.contains("across")
-            || low.contains("all ")
-            || low.contains("overall")
-            || low.contains("summarize")
-            || low.contains("architecture")
-            || low.contains("main ")
-            || low.contains("primary")
-            || low.contains("major");
+        let (q_toks, wants_risks, wants_macro_overview, _dispersion) =
+            self.analyze_query_profile(query);
 
         let pool: Vec<&CommunityReport> = self
             .reports
@@ -281,29 +369,8 @@ impl CommunityHierarchy {
         if self.reports.is_empty() || top_k == 0 || relevance_budget_q == 0 {
             return DynamicCommunitySelection::default();
         }
-        let mut q_toks: BTreeSet<String> = BTreeSet::new();
-        for_each_token(query, |t| {
-            q_toks.insert(t.to_string());
-        });
-        let low = query.to_ascii_lowercase();
-        let wants_risks = low.contains("risk")
-            || low.contains("pitfall")
-            || low.contains("incident")
-            || low.contains("failure")
-            || low.contains("bug")
-            || low.contains("vuln")
-            || low.contains("drift")
-            || low.contains("problem");
-        let wants_macro_overview = low.contains("theme")
-            || low.contains("overview")
-            || low.contains("across")
-            || low.contains("all ")
-            || low.contains("overall")
-            || low.contains("summarize")
-            || low.contains("architecture")
-            || low.contains("main ")
-            || low.contains("primary")
-            || low.contains("major");
+        let (q_toks, wants_risks, wants_macro_overview, _dispersion) =
+            self.analyze_query_profile(query);
 
         let max_size = self
             .reports
@@ -1011,25 +1078,49 @@ fn synthesize_community_report(
                 format!("{} — {}", node.title, first_line(&node.content.digest, 110)),
             ));
         }
-        // Scan for risk / pitfall / incident / drift / failure statements.
-        let low = node.content.full.to_ascii_lowercase();
-        let is_risky = low.contains("risk")
-            || low.contains("pitfall")
-            || low.contains("outage")
-            || low.contains("incident")
-            || low.contains("exhaust")
-            || low.contains("bottleneck")
-            || low.contains("drift")
-            || low.contains("vulnerab")
-            || low.contains("deadlock")
-            || low.contains("fail")
-            || node.tags.iter().any(|t| {
-                matches!(
-                    t.to_ascii_lowercase().as_str(),
-                    "pitfall" | "risk" | "incident" | "security" | "drift"
-                )
+        // Detect risks structurally from the hypergraph FIRST (language/domain-agnostic!):
+        // incident `SkillFailsUnder`/`DocDriftsFrom`/`Contradicts` edges, `Disputed` epistemic
+        // status, high Subjective Logic disbelief, or empirically failing skill bandits —
+        // complemented by whole-token risk stem signals on prose/tags.
+        let has_structural_risk = node.status == NodeStatus::Disputed
+            || node.opinion.disbelief >= 0.25
+            || (node.bandit.trials >= 2
+                && (node.bandit.alpha / (node.bandit.alpha + node.bandit.beta).max(1e-9)) < 0.45)
+            || store.incident_edges(nid).iter().any(|&eid| {
+                store.edge(eid).is_some_and(|e| {
+                    matches!(
+                        e.kind,
+                        EdgeKind::SkillFailsUnder | EdgeKind::DocDriftsFrom | EdgeKind::Contradicts
+                    )
+                })
             });
-        if is_risky && key_risks.len() < 4 {
+        let risk_node_stems: &[&str] = &[
+            "risk",
+            "pitfall",
+            "outage",
+            "incident",
+            "exhaust",
+            "bottleneck",
+            "drift",
+            "vulnerab",
+            "deadlock",
+            "fail",
+        ];
+        let has_lexical_risk = !has_structural_risk
+            && (node.tags.iter().any(|t| {
+                let tl = t.to_ascii_lowercase();
+                risk_node_stems.iter().any(|s| tl.starts_with(s)) || tl == "security"
+            }) || node
+                .content
+                .full
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|w| {
+                    w.len() >= 4 && {
+                        let wl = w.to_ascii_lowercase();
+                        risk_node_stems.iter().any(|s| wl.starts_with(s))
+                    }
+                }));
+        if (has_structural_risk || has_lexical_risk) && key_risks.len() < 4 {
             let snippet = format!("{}: {}", node.title, first_line(&node.content.digest, 110));
             if seen_risks.insert(snippet.to_ascii_lowercase()) {
                 key_risks.push(snippet);

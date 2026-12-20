@@ -306,13 +306,36 @@ impl LocalSemanticIndex {
             return;
         }
 
-        // Build synonym clique lookup table.
+        // Build synonym clique lookup table (cold-start dev prior + live domain `OntologySchema`
+        // families so custom non-dev domains gain immediate zero-shot semantic bridging too!).
         for (g_idx, group) in DEV_SYNONYM_GROUPS.iter().enumerate() {
             for &word in *group {
                 for tok in tokenize(word) {
                     let list = self.synonym_groups.entry(tok).or_default();
                     if !list.contains(&g_idx) {
                         list.push(g_idx);
+                    }
+                }
+            }
+        }
+        let mut next_group = DEV_SYNONYM_GROUPS.len();
+        if !store.ontology().is_empty() {
+            for ty in store.ontology().types.values() {
+                let g_id = next_group;
+                next_group += 1;
+                let mut family_terms: Vec<&str> = vec![ty.name.as_str()];
+                for a in &ty.aliases {
+                    family_terms.push(a.as_str());
+                }
+                if let Some(ref parent) = ty.parent {
+                    family_terms.push(parent.as_str());
+                }
+                for term in family_terms {
+                    for tok in tokenize(term) {
+                        let list = self.synonym_groups.entry(tok).or_default();
+                        if !list.contains(&g_id) {
+                            list.push(g_id);
+                        }
                     }
                 }
             }

@@ -771,35 +771,57 @@ pub fn lint_store_dox_contracts(store: &HypergraphStore) -> Vec<DoxViolation> {
 }
 
 /// Detects when a child rule explicitly attempts to relax, skip, bypass, or permit something
-/// prohibited/mandated by a root/parent hard constraint!
+/// prohibited/mandated by a root/parent hard constraint using exact whole-word deontic modality
+/// tokenization (zero substring `.contains()` false positives such as `"disallow"` matching `"allow"`).
 fn weakens_parent_constraint(parent_rule: &str, child_rule: &str) -> bool {
-    let p_low = parent_rule.to_ascii_lowercase();
-    let c_low = child_rule.to_ascii_lowercase();
+    let p_words: Vec<String> = parent_rule
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let c_words: Vec<String> = child_rule
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let p_set: BTreeSet<&str> = p_words.iter().map(String::as_str).collect();
+    let c_set: BTreeSet<&str> = c_words.iter().map(String::as_str).collect();
+    let has_bigram =
+        |ws: &[String], a: &str, b: &str| ws.windows(2).any(|w| w[0] == a && w[1] == b);
 
-    let parent_prohibits = p_low.contains("never ")
-        || p_low.contains("forbid")
-        || p_low.contains("do not ")
-        || p_low.contains("must not ")
-        || p_low.contains("zero external");
-    let parent_mandates = p_low.contains("must ") || p_low.contains("always ");
+    let parent_prohibits = p_set.contains("never")
+        || p_set.contains("forbid")
+        || p_set.contains("forbidden")
+        || p_set.contains("forbids")
+        || p_set.contains("prohibit")
+        || p_set.contains("prohibited")
+        || has_bigram(&p_words, "do", "not")
+        || has_bigram(&p_words, "must", "not")
+        || has_bigram(&p_words, "zero", "external");
+    let parent_mandates = (p_set.contains("must") && !has_bigram(&p_words, "must", "not"))
+        || p_set.contains("always");
 
-    let child_relaxes = c_low.contains("allow ")
-        || c_low.contains("permit ")
-        || c_low.contains("skip ")
-        || c_low.contains("bypass ")
-        || c_low.contains("optional")
-        || c_low.contains("disable ")
-        || c_low.contains("ignore parent")
-        || c_low.contains("may use ")
-        || c_low.contains("override ");
+    let child_relaxes = c_set.contains("allow")
+        || c_set.contains("allowed")
+        || c_set.contains("allows")
+        || c_set.contains("permit")
+        || c_set.contains("permitted")
+        || c_set.contains("skip")
+        || c_set.contains("bypass")
+        || c_set.contains("optional")
+        || c_set.contains("disable")
+        || c_set.contains("disabled")
+        || c_set.contains("override")
+        || has_bigram(&c_words, "ignore", "parent")
+        || has_bigram(&c_words, "may", "use");
 
     if !(child_relaxes && (parent_prohibits || parent_mandates)) {
         return false;
     }
 
     // Require shared domain anchor token (>= 4 chars, non-stopword) to avoid false positives!
-    let p_tokens = domain_tokens(&p_low);
-    let c_tokens = domain_tokens(&c_low);
+    let p_tokens = domain_tokens(&parent_rule.to_ascii_lowercase());
+    let c_tokens = domain_tokens(&child_rule.to_ascii_lowercase());
     p_tokens.intersection(&c_tokens).count() >= 1
 }
 

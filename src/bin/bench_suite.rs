@@ -1,4 +1,4 @@
-//! CLI runner for the 29-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 30-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v0.6.0 (OpenViking + GraphRAG)",
+        "AgentWiki v0.7.0 (Algorithmic Purification)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 29-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 30-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -590,5 +590,23 @@ fn main() {
         t29.cross_turn_dedup_savings * 100.0,
         t29.session_commit_and_diff_ok,
         t29.composite_typed_query_ok
+    );
+
+    let t30 = &summary.track30_v070_algorithmic;
+    println!(
+        "\nTRACK 30: v0.7.0 Algorithmic Purification & Zero-Hardcoding Generalization (Non-Dev Domains)"
+    );
+    println!("{}", "-".repeat(84));
+    println!(
+        "  Closed-Loop CorpusProfile: {} | Graph Entropy + Structural Risk: {} | Non-Dev Corpus-Affinity Routing: {}",
+        t30.corpus_profile_closed_loop_ok,
+        t30.graph_entropy_and_structural_risk_ok,
+        t30.corpus_affinity_routing_non_dev_ok
+    );
+    println!(
+        "  Ontology+IDF Non-Dev Slots: {} | Z-Score + Non-English Drain Anomaly: {} | Token DOX + Onto Semantic: {}",
+        t30.idf_and_ontology_slots_non_dev_ok,
+        t30.statistical_anomaly_non_english_and_zscore_ok,
+        t30.dox_token_boundary_and_ontology_semantic_ok
     );
 }

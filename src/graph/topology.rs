@@ -434,7 +434,57 @@ pub fn detect_design_patterns(
         }
     }
 
-    // 3. Symbol & Module structural heuristics: Builder, Repository/Store, Adapter, Observer/Hook, Factory.
+    // 3. Graph-structural + behavioral signature detection: Builder, Repository/Store, Adapter,
+    //    Observer/Hook, and Factory (prioritizing actual graph edges & method triads over names!).
+    let mut caller_in_degree: BTreeMap<NodeId, usize> = BTreeMap::new();
+    let mut touches_boundary: BTreeSet<NodeId> = BTreeSet::new();
+    let mut cross_sub_targets: BTreeMap<NodeId, BTreeSet<String>> = BTreeMap::new();
+    let mut mod_sub_map: BTreeMap<NodeId, String> = BTreeMap::new();
+    for m in modules {
+        mod_sub_map.insert(m.node_id, m.subsystem.clone());
+    }
+    for edge in store.edges() {
+        if matches!(edge.kind, EdgeKind::CodeCalls | EdgeKind::CodeImports)
+            && let (Some(src), Some(dst)) = (
+                edge.participants
+                    .iter()
+                    .find(|p| p.role == ParticipantRole::Subject)
+                    .map(|p| p.node),
+                edge.participants
+                    .iter()
+                    .find(|p| p.role == ParticipantRole::Object)
+                    .map(|p| p.node),
+            )
+        {
+            *caller_in_degree.entry(dst).or_insert(0) += 1;
+            if let Some(sub) = mod_sub_map.get(&dst) {
+                cross_sub_targets
+                    .entry(src)
+                    .or_default()
+                    .insert(sub.clone());
+            }
+            if store.node(dst).is_some_and(|n| {
+                n.title.starts_with("Boundary ") || n.tags.iter().any(|t| t == "boundary")
+            }) {
+                touches_boundary.insert(src);
+            }
+        }
+        if edge.kind == EdgeKind::CodeDefines {
+            let has_boundary = edge.participants.iter().any(|p| {
+                store.node(p.node).is_some_and(|n| {
+                    n.title.starts_with("Boundary ") || n.tags.iter().any(|t| t == "boundary")
+                })
+            });
+            if has_boundary {
+                for p in &edge.participants {
+                    if p.role == ParticipantRole::Subject {
+                        touches_boundary.insert(p.node);
+                    }
+                }
+            }
+        }
+    }
+
     for node in store.nodes() {
         if node.status != NodeStatus::Active {
             continue;
@@ -446,8 +496,9 @@ pub fn detect_design_patterns(
             let is_mod = node.title.starts_with("Module ");
             let with_count = low_body.matches("fn with_").count()
                 + low_body.matches("def with_").count()
-                + low_body.matches(".with_").count();
-            if (low_title.contains("builder") || low_title.contains("draft") || with_count >= 3)
+                + low_body.matches(".with_").count()
+                + low_body.matches("fn set_").count();
+            if (with_count >= 3 || low_title.contains("builder") || low_title.contains("draft"))
                 && seen.insert(("Builder", node.id))
             {
                 findings.push(DesignPatternFinding {
@@ -455,60 +506,97 @@ pub fn detect_design_patterns(
                     node_id: node.id,
                     title: node.title.clone(),
                     evidence: format!(
-                        "Fluent builder/draft construction (`with_*` count={with_count})"
+                        "Fluent builder/draft construction (`with_*`/`set_*` count={with_count})"
                     ),
-                    confidence: 0.85,
+                    confidence: if with_count >= 3 { 0.92 } else { 0.84 },
                 });
             }
 
-            if (low_title.contains("store") || low_title.contains("repository"))
-                && !low_title.contains("restore")
+            // Structural Repository/Store: CRUD method triad + caller fan-in OR explicit store node.
+            let crud_ops = [
+                "fn get",
+                "fn insert",
+                "fn save",
+                "fn load",
+                "fn delete",
+                "fn query",
+                "fn upsert",
+            ]
+            .iter()
+            .filter(|pat| low_body.contains(*pat))
+            .count();
+            let in_deg = caller_in_degree.get(&node.id).copied().unwrap_or(0);
+            if ((crud_ops >= 2 && in_deg >= 1)
+                || ((low_title.contains("store") || low_title.contains("repository"))
+                    && !low_title.contains("restore")))
                 && seen.insert(("Repository/Store", node.id))
             {
                 findings.push(DesignPatternFinding {
                     pattern: "Repository/Store",
                     node_id: node.id,
                     title: node.title.clone(),
-                    evidence: "Centralized indexed state & query store".to_string(),
-                    confidence: 0.88,
+                    evidence: format!(
+                        "Centralized indexed state store (crud_ops={crud_ops}, callers={in_deg})"
+                    ),
+                    confidence: if crud_ops >= 2 { 0.91 } else { 0.86 },
                 });
             }
 
-            if (low_title.contains("adapter")
-                || low_title.contains("mcp")
-                || low_title.contains("http"))
-                && is_mod
+            // Structural Adapter: module bridging an external Boundary node and internal logic.
+            let is_boundary_bridge = is_mod && touches_boundary.contains(&node.id);
+            if (is_boundary_bridge
+                || (is_mod
+                    && (low_title.contains("adapter")
+                        || low_title.contains("mcp")
+                        || low_title.contains("http"))))
                 && seen.insert(("Adapter", node.id))
             {
                 findings.push(DesignPatternFinding {
                     pattern: "Adapter",
                     node_id: node.id,
                     title: node.title.clone(),
-                    evidence: "External protocol / boundary adapter module".to_string(),
-                    confidence: 0.82,
+                    evidence: if is_boundary_bridge {
+                        "Graph-verified external boundary bridge module".to_string()
+                    } else {
+                        "External protocol / boundary adapter module".to_string()
+                    },
+                    confidence: if is_boundary_bridge { 0.90 } else { 0.82 },
                 });
             }
 
-            if (low_title.contains("hook") || low_title.contains("observer"))
-                && is_mod
+            // Structural Observer/Hook: event-callback handler triad (`on_*`/`hook_*`) or cross-subsystem dispatcher.
+            let hook_methods = low_body.matches("fn on_").count()
+                + low_body.matches("fn hook_").count()
+                + low_body.matches("fn handle_").count();
+            let cross_subs = cross_sub_targets.get(&node.id).map_or(0, BTreeSet::len);
+            if is_mod
+                && (hook_methods >= 2
+                    || (low_title.contains("hook") || low_title.contains("observer")))
                 && seen.insert(("Observer/Hook", node.id))
             {
                 findings.push(DesignPatternFinding {
                     pattern: "Observer/Hook",
                     node_id: node.id,
                     title: node.title.clone(),
-                    evidence: "Event-driven lifecycle hook / observer handler".to_string(),
-                    confidence: 0.86,
+                    evidence: format!(
+                        "Event-driven lifecycle observer/hook module (handlers={hook_methods}, subsystems={cross_subs})"
+                    ),
+                    confidence: if hook_methods >= 2 { 0.90 } else { 0.85 },
                 });
             }
 
-            if low_title.contains("factory") && seen.insert(("Factory", node.id)) {
+            // Structural Factory: >= 2 typed constructor methods (`create_*`/`make_*`/`from_*`) or Factory title.
+            let ctor_ops = low_body.matches("fn create_").count()
+                + low_body.matches("fn make_").count()
+                + low_body.matches("fn from_").count();
+            if (ctor_ops >= 2 || low_title.contains("factory")) && seen.insert(("Factory", node.id))
+            {
                 findings.push(DesignPatternFinding {
                     pattern: "Factory",
                     node_id: node.id,
                     title: node.title.clone(),
-                    evidence: "Factory constructor abstraction".to_string(),
-                    confidence: 0.84,
+                    evidence: format!("Factory constructor abstraction (ctors={ctor_ops})"),
+                    confidence: if ctor_ops >= 2 { 0.88 } else { 0.84 },
                 });
             }
         }

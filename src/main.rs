@@ -2277,6 +2277,6 @@ fn print_usage() {
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
            mcp                                                       Run stdio MCP JSON-RPC 2.0 server (42 tools + Graph+RAG + MemR3 + PageIndex + cross-turn dedup + 4-bit auto-attach)\n\n\
-         Run `cargo run --release --bin agent-wiki-bench` for the 29-track benchmark suite."
+         Run `cargo run --release --bin agent-wiki-bench` for the 30-track benchmark suite."
     );
 }

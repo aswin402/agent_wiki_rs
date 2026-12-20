@@ -181,7 +181,7 @@ pub fn run_mcp_stdio(
                         "serverInfo",
                         JsonValue::object(vec![
                             ("name", JsonValue::String("agent-wiki-rs".to_string())),
-                            ("version", JsonValue::String("0.6.0".to_string())),
+                            ("version", JsonValue::String("0.7.0".to_string())),
                         ]),
                     ),
                 ]),

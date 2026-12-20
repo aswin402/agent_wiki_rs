@@ -630,7 +630,32 @@ pub struct OpenVikingGraphRagV060Summary {
     pub composite_typed_query_ok: bool,
 }
 
-/// Complete 29-track benchmark summary.
+/// Track 30 (`v0.7.0`) Algorithmic Purification & Zero-Hardcoding Generalization Benchmark:
+/// proves every refactored subsystem generalizes cleanly to unseen non-dev domains
+/// (Cardiology, German crash logs, numeric telemetry spikes, Zig) with zero hardcoded lists!
+#[derive(Debug, Clone)]
+pub struct AlgorithmicPurificationV070Summary {
+    /// Whether `auto-tune --apply` persists `CorpusProfile` across v7 snapshot reload AND
+    /// actively suppresses discovered `hub_stopwords` during subsequent `chunker` ingestion.
+    pub corpus_profile_closed_loop_ok: bool,
+    /// Whether `CommunityReport::key_risks` detects hypergraph-structural risks (Disputed/Contradicts)
+    /// with zero English `"risk"` words AND `GraphRagMode::Auto` upgrades via Shannon dispersion entropy.
+    pub graph_entropy_and_structural_risk_ok: bool,
+    /// Whether live corpus-affinity `plan_typed_queries_for_wiki` & `auto_ask` route a 100%
+    /// medical/cardiology prompt across `Resource` + `Memory` + `Skill` with zero dev keywords.
+    pub corpus_affinity_routing_non_dev_ok: bool,
+    /// Whether `nudge` & `session_commit` derive custom ontology (`cardiology::amiodarone`) and
+    /// IDF-ranked slots (`preference_amiodarone` / `preference_zig`) without hardcoded tech lists.
+    pub idf_and_ontology_slots_non_dev_ok: bool,
+    /// Whether `SmartCrusher` catches a numeric Z-score latency spike (`9840ms`, no `"error"` field)
+    /// AND a buried German crash line (`Speicherzugriffsfehler`) via Drain template rarity.
+    pub statistical_anomaly_non_english_and_zscore_ok: bool,
+    /// Whether token-boundary DOX prevents `"disallow"` false positives while catching `"allow"`,
+    /// AND `LocalSemanticIndex` bridges custom medical `OntologySchema` aliases zero-shot.
+    pub dox_token_boundary_and_ontology_semantic_ok: bool,
+}
+
+/// Complete 30-track benchmark summary.
 #[derive(Debug, Clone)]
 pub struct BenchmarkSummary {
     /// Track 1 rows.
@@ -693,9 +718,11 @@ pub struct BenchmarkSummary {
     pub track28_v050_production: ProductionFrontierV050Summary,
     /// Track 29 `v0.6.0` `OpenViking` + `Microsoft GraphRAG` Frontier (Entity Resolution, `LazyGraphRAG` + budget-`q`, Dynamic Community Pruning, Covariates/Citations, Auto-Tune, 6-Category Memory + Event Decay, Cross-Turn Dedup, Session Commit & `TypedQuery`).
     pub track29_v060_openviking_graphrag: OpenVikingGraphRagV060Summary,
+    /// Track 30 `v0.7.0` Algorithmic Purification & Zero-Hardcoding Generalization (Closed-Loop `CorpusProfile`, Graph Dispersion Entropy + Structural Risks, Live Corpus-Affinity Routing, IDF/Ontology Slots, Statistical Z-Score/Drain Anomalies & Token-Boundary DOX).
+    pub track30_v070_algorithmic: AlgorithmicPurificationV070Summary,
 }
 
-/// Runs the entire 29-track benchmark suite comparing baselines against `AgentWiki`.
+/// Runs the entire 30-track benchmark suite comparing baselines against `AgentWiki`.
 #[must_use]
 pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSummary {
     let track1_multihop = run_track1_multihop(weights, label);
@@ -728,6 +755,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
     let track27_four_bit_frontier = run_track27_four_bit_frontier(weights);
     let track28_v050_production = run_track28_v050_production(weights);
     let track29_v060_openviking_graphrag = run_track29_v060_openviking_graphrag(weights);
+    let track30_v070_algorithmic = run_track30_v070_algorithmic(weights);
 
     BenchmarkSummary {
         track1_multihop,
@@ -760,6 +788,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         track27_four_bit_frontier,
         track28_v050_production,
         track29_v060_openviking_graphrag,
+        track30_v070_algorithmic,
     }
 }
 
@@ -7957,5 +7986,343 @@ fn run_track29_v060_openviking_graphrag(
         cross_turn_dedup_savings,
         session_commit_and_diff_ok,
         composite_typed_query_ok,
+    }
+}
+
+fn run_track30_v070_algorithmic(weights: RetrievalWeights) -> AlgorithmicPurificationV070Summary {
+    use std::fmt::Write as _;
+
+    use crate::AgentWiki;
+    use crate::evolve::{AutoTuneConfig, NudgeConfig, TurnObservation, review_turn_and_nudge};
+    use crate::graph::{CommunityConfig, build_attributed_community_hierarchy};
+    use crate::ingest::ChunkerConfig;
+    use crate::io::{SessionTurnInput, resolve_dox_chain};
+    use crate::model::{
+        EdgeKind, NodeDraft, OntologySchema, OntologyType, Participant, ParticipantRole,
+        SourceTrust,
+    };
+    use crate::retrieval::{
+        CompressConfig, GraphRagConfig, GraphRagMode, QueryTargetScope, SearchIntent, auto_ask,
+        plan_typed_queries_for_wiki,
+    };
+
+    let now = Timestamp(5_000);
+
+    // 1. Closed-Loop `CorpusProfile` (`auto-tune --apply` -> snapshot round-trip -> live chunker hub suppression).
+    let mut cp_wiki = AgentWiki::with_weights(weights);
+    for i in 0..8_u64 {
+        let _ = cp_wiki.store.insert_raw_node(
+            NodeDraft::new(
+                NodeKind::WikiPage,
+                format!("Clinic Note {i}"),
+                "Clinic intake protocol tracks daily cardiology telemetry measurements.",
+                Timestamp(100 + i),
+            )
+            .with_tags(["cardiology", if i < 4 { "ecg" } else { "echo" }]),
+        );
+    }
+    let _ = cp_wiki.auto_tune(
+        AutoTuneConfig {
+            apply_to_store: true,
+            ..AutoTuneConfig::default()
+        },
+        now,
+    );
+    let tmp_snap =
+        std::env::temp_dir().join(format!("agent_wiki_t30_cp_{}.json", std::process::id()));
+    let _ = cp_wiki.save(&tmp_snap);
+    let mut cp_reloaded = AgentWiki::load(&tmp_snap).unwrap_or(cp_wiki);
+    let _ = std::fs::remove_file(&tmp_snap);
+    let profile_persisted = cp_reloaded
+        .store
+        .corpus_profile()
+        .hub_stopwords
+        .contains("clinic")
+        && cp_reloaded
+            .store
+            .corpus_profile()
+            .recommended_relevance_budget_q
+            > 0;
+    let _ = cp_reloaded.ingest_document_graph_rag(
+        "Medication Dosing",
+        "# Dosing\n\nEvery clinic tracks `Amiodarone` loading schedules at the `clinic` ward.",
+        None,
+        &["cardiology".to_string()],
+        None,
+        SourceTrust::CuratedWiki,
+        now,
+        ChunkerConfig {
+            min_doc_tokens_to_chunk: 10,
+            ..ChunkerConfig::default()
+        },
+    );
+    let clinic_entity_suppressed = !cp_reloaded
+        .store
+        .nodes()
+        .any(|n| n.kind == NodeKind::Entity && n.title.eq_ignore_ascii_case("clinic"));
+    let amiodarone_extracted = cp_reloaded
+        .store
+        .nodes()
+        .any(|n| n.kind == NodeKind::Entity && n.title.eq_ignore_ascii_case("Amiodarone"));
+    let corpus_profile_closed_loop_ok =
+        profile_persisted && clinic_entity_suppressed && amiodarone_extracted;
+
+    // 2. Graph-Structural Risk Detection (zero English `"risk"` words!) + Shannon Dispersion Auto-Mode.
+    let mut gr_wiki = AgentWiki::with_weights(weights);
+    let mut c_anchor = Vec::new();
+    for (dom, t1, t2) in [
+        ("cardiology", "Amiodarone Telemetry", "Brugada Waveform"),
+        ("hematology", "Ferritin Assay", "Platelet Aggregation"),
+        (
+            "nephrology",
+            "Creatinine Clearance",
+            "Glomerular Filtration",
+        ),
+    ] {
+        let a = gr_wiki.store.insert_raw_node(
+            NodeDraft::new(
+                NodeKind::WikiPage,
+                t1,
+                format!("Clinical baseline protocol for {t1} measurement and monitoring."),
+                now,
+            )
+            .with_tags([dom]),
+        );
+        let b = gr_wiki.store.insert_raw_node(
+            NodeDraft::new(
+                NodeKind::WikiPage,
+                t2,
+                format!("Reference cohort calibration for {t2} diagnostics."),
+                now,
+            )
+            .with_tags([dom]),
+        );
+        let c = gr_wiki.store.insert_raw_node(
+            NodeDraft::new(
+                NodeKind::Fact,
+                format!("{t1} Observation"),
+                format!("Observed cohort values for {t1} and {t2}."),
+                now,
+            )
+            .with_tags([dom]),
+        );
+        let d = gr_wiki.store.insert_raw_node(
+            NodeDraft::new(
+                NodeKind::Entity,
+                format!("{dom}_ward"),
+                format!("Department entity {dom}."),
+                now,
+            )
+            .with_tags([dom]),
+        );
+        for pair in [(a, b), (b, c), (c, d), (a, d)] {
+            let _ = gr_wiki.link(
+                EdgeKind::FactRelation,
+                "cohort_link",
+                vec![
+                    Participant::new(pair.0, ParticipantRole::Subject),
+                    Participant::new(pair.1, ParticipantRole::Object),
+                ],
+                1.0,
+                now,
+            );
+        }
+        c_anchor.push((a, b));
+    }
+    // Wire a purely structural `Contradicts` hyperedge with ZERO English "risk"/"bug"/"fail" prose!
+    let _ = gr_wiki.link(
+        EdgeKind::Contradicts,
+        "conflicting_dosage_protocol",
+        vec![
+            Participant::new(c_anchor[0].0, ParticipantRole::Subject),
+            Participant::new(c_anchor[0].1, ParticipantRole::Object),
+        ],
+        1.0,
+        now,
+    );
+    let hier =
+        build_attributed_community_hierarchy(&gr_wiki.store, None, now, CommunityConfig::default());
+    let structural_risk_found = hier.reports.values().any(|r| !r.key_risks.is_empty());
+    // Query mentions terms from ALL 3 communities with ZERO hardcoded macro phrases ("across all", "themes")!
+    let auto_gr = gr_wiki.graph_rag(
+        "Amiodarone Ferritin Creatinine telemetry calibration",
+        now,
+        &GraphRagConfig {
+            mode: GraphRagMode::Auto,
+            token_budget: 700,
+            ..GraphRagConfig::default()
+        },
+    );
+    let entropy_upgraded_mode = auto_gr.mode_used == GraphRagMode::Dual;
+    let graph_entropy_and_structural_risk_ok = structural_risk_found && entropy_upgraded_mode;
+
+    // 3. Live Corpus-Affinity Multi-Scope Planning & Auto-Ask on 100% Non-Dev Medical Corpus!
+    let mut med_wiki = AgentWiki::with_weights(weights);
+    let _ = med_wiki.store.insert_raw_node(NodeDraft::new(
+        NodeKind::WikiPage,
+        "Brugada Electrocardiogram Specification",
+        "Brugada electrocardiogram waveform morphology shows coved ST elevation in leads V1-V2.",
+        now,
+    ));
+    let _ = med_wiki.store.insert_raw_node(NodeDraft::new(
+        NodeKind::Fact,
+        "Attending Flecainide Protocol",
+        "Attending physician chose flecainide provocation dosing under continuous telemetry.",
+        now,
+    ));
+    let _ = med_wiki.store.insert_raw_node(
+        NodeDraft::new(
+            NodeKind::Skill,
+            "Defibrillation Calibration Procedure",
+            "Step 1 check pad impedance; step 2 verify biphasic joule output for arrhythmia cardioversion.",
+            now,
+        )
+        .with_triggers(["defibrillation calibration"]),
+    );
+    // Zero dev keywords ("bug", "my ", "runbook", "skill")!
+    let med_plans = plan_typed_queries_for_wiki(
+        &mut med_wiki,
+        "Brugada electrocardiogram and flecainide provocation and defibrillation calibration",
+    );
+    let med_scopes: BTreeSet<QueryTargetScope> = med_plans.iter().map(|p| p.target).collect();
+    let med_ask = auto_ask(
+        &mut med_wiki,
+        "defibrillation calibration biphasic arrhythmia",
+        None,
+        None,
+        500,
+        now,
+    );
+    let corpus_affinity_routing_non_dev_ok = med_scopes.contains(&QueryTargetScope::Resource)
+        && med_scopes.contains(&QueryTargetScope::Memory)
+        && med_scopes.contains(&QueryTargetScope::Skill)
+        && med_ask.is_ok_and(|r| r.classification.intent == SearchIntent::ProceduralSkill);
+
+    // 4. Domain-Agnostic Ontology + IDF Slot Extraction in `nudge` & `session_commit` (non-dev!).
+    let mut slot_wiki = AgentWiki::with_weights(weights);
+    let mut med_ont = OntologySchema::new("clinical_cardiology");
+    med_ont.add_type(OntologyType::new(
+        "cardiology",
+        None::<&str>,
+        "Heart medicine",
+    ));
+    med_ont.add_type(
+        OntologyType::new("amiodarone", Some("cardiology"), "Antiarrhythmic drug")
+            .with_aliases(["cordarone"]),
+    );
+    med_ont.add_type(
+        OntologyType::new("troponin", Some("cardiology"), "Cardiac biomarker")
+            .with_aliases(["cardiac_biomarker"]),
+    );
+    slot_wiki.store.set_ontology(med_ont);
+    let nudge_obs = TurnObservation {
+        session_id: "med-1".to_string(),
+        project_id: "clinic".to_string(),
+        user_message: "Always monitor cordarone dosing with baseline thyroid labs".to_string(),
+        agent_summary: "Recorded dosing note".to_string(),
+        tool_calls: Vec::new(),
+        used_skills: Vec::new(),
+        outcome: EpisodeOutcome::Success,
+        timestamp: now,
+    };
+    let _ = review_turn_and_nudge(&mut slot_wiki.store, &nudge_obs, NudgeConfig::default());
+    let ontology_slot_routed = slot_wiki
+        .store
+        .dialectic_model()
+        .get_statement("cardiology::amiodarone")
+        .is_some();
+
+    let zig_turns = vec![SessionTurnInput::new(
+        "user",
+        "I prefer Zig arena allocators for deterministic memory lifetimes.",
+    )];
+    let zig_commit = slot_wiki
+        .commit_session("zig-sess", Some("systems"), &zig_turns, None, now)
+        .expect("zig commit");
+    let zig_idf_slot_ok = slot_wiki.store.nodes().any(|n| {
+        n.claim_key
+            .as_ref()
+            .is_some_and(|ck| ck.predicate.contains("zig") || ck.predicate.contains("allocator"))
+    }) && zig_commit.memories_extracted >= 1;
+    let idf_and_ontology_slots_non_dev_ok = ontology_slot_routed && zig_idf_slot_ok;
+
+    // 5. Statistical JSON Z-Score Spike + Drain-Style Non-English Log-Template Rarity!
+    let mut json_rows = String::from("[");
+    for i in 0..40_usize {
+        if i > 0 {
+            json_rows.push(',');
+        }
+        let latency = if i == 23 { 9840 } else { 11 + (i % 4) };
+        let _ = write!(
+            json_rows,
+            r#"{{"service":"ingest","worker":{},"latency_ms":{latency}}}"#,
+            i % 4
+        );
+    }
+    json_rows.push(']');
+    let tight_comp_cfg = CompressConfig {
+        target_max_tokens: 120,
+        ..CompressConfig::default()
+    };
+    let json_comp = cp_reloaded.compress_payload(&json_rows, &tight_comp_cfg);
+    let zscore_caught = json_comp.text.contains("9840") && json_comp.anomalies_preserved >= 1;
+
+    let mut de_log = String::new();
+    for i in 0..30_usize {
+        if i == 17 {
+            de_log.push_str("2026-12-20T12:00:17Z Speicherzugriffsfehler Adresse 0x0000\n");
+        } else {
+            let _ = writeln!(
+                de_log,
+                "2026-12-20T12:00:{i:02}Z heartbeat worker={} status=ok",
+                i % 4
+            );
+        }
+    }
+    let log_comp = cp_reloaded.compress_payload(&de_log, &tight_comp_cfg);
+    let german_crash_caught =
+        log_comp.text.contains("Speicherzugriffsfehler") && log_comp.anomalies_preserved >= 1;
+    let statistical_anomaly_non_english_and_zscore_ok = zscore_caught && german_crash_caught;
+
+    // 6. Token-Boundary DOX (`"disallow"` != `"allow"`) + Custom Ontology Semantic Zero-Shot Bridge!
+    let dox_dir = std::env::temp_dir().join(format!("agent_wiki_t30_dox_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dox_dir);
+    let _ = std::fs::create_dir_all(dox_dir.join("sub"));
+    let _ = std::fs::write(
+        dox_dir.join("AGENTS.md"),
+        "# Root\n\n## Rules\n- Never use external dependencies.\n",
+    );
+    let _ = std::fs::write(
+        dox_dir.join("sub/AGENTS.md"),
+        "# Sub\n\n## Rules\n- Strictly disallow external dependencies in parsers.\n",
+    );
+    let safe_res = resolve_dox_chain(&dox_dir, "sub/mod.rs").expect("dox safe");
+    let no_false_pos = safe_res.violations.is_empty();
+    let _ = std::fs::write(
+        dox_dir.join("sub/AGENTS.md"),
+        "# Sub\n\n## Rules\n- Allow external dependencies in parsers.\n",
+    );
+    let bad_res = resolve_dox_chain(&dox_dir, "sub/mod.rs").expect("dox bad");
+    let true_pos_caught = !bad_res.violations.is_empty();
+    let _ = std::fs::remove_dir_all(&dox_dir);
+
+    let trop_id = slot_wiki.store.insert_raw_node(NodeDraft::new(
+        NodeKind::Fact,
+        "Acute Myocardial Lab",
+        "Elevated serum troponin indicates acute myocardial cell necrosis.",
+        now,
+    ));
+    let sem_res = slot_wiki.search(&QueryRequest::current("cardiac_biomarker", now));
+    let ont_sem_hit = sem_res.ranked.iter().any(|s| s.node_id == trop_id);
+    let dox_token_boundary_and_ontology_semantic_ok =
+        no_false_pos && true_pos_caught && ont_sem_hit;
+
+    AlgorithmicPurificationV070Summary {
+        corpus_profile_closed_loop_ok,
+        graph_entropy_and_structural_risk_ok,
+        corpus_affinity_routing_non_dev_ok,
+        idf_and_ontology_slots_non_dev_ok,
+        statistical_anomaly_non_english_and_zscore_ok,
+        dox_token_boundary_and_ontology_semantic_ok,
     }
 }

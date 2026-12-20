@@ -417,7 +417,7 @@ fn apply_or_queue_nudge(
 ) -> Result<()> {
     match nudge.kind {
         NudgeKind::UpdateUserModel => {
-            let slot = infer_preference_slot(&nudge.content);
+            let slot = infer_preference_slot(store, &nudge.content);
             let target = MutationTarget::UserModel(slot.clone());
             if require_approval
                 && store
@@ -722,190 +722,276 @@ fn extract_user_correction(msg: &str) -> Option<String> {
     }
 }
 
-fn infer_preference_slot(text: &str) -> String {
+/// Domain-agnostic preference slot inference combining:
+/// 1. **Live `OntologySchema` Subsumption:** If a token maps to an ontology type with a parent
+///    (e.g., `amiodarone is_a cardiology`, `zig is_a language`), emits `<parent>::<type>`.
+/// 2. **Existing `DialecticModel` Slot Continuity:** Reuses an existing user/env slot when token
+///    Jaccard + char-trigram cosine exceeds `0.32` so follow-up corrections update the same slot.
+/// 3. **Weighted Canonical Workspace Prototypes** (highest-overlap wins instead of ordered if/else).
+/// 4. **Corpus-IDF Highest-Specificity Noun Fallback:** Picks the rarest, highest-IDF domain term
+///    rather than grabbing an arbitrary first word.
+fn infer_preference_slot(store: &HypergraphStore, text: &str) -> String {
+    const FILLER: &[&str] = &[
+        "always", "never", "dont", "instead", "prefer", "actually", "please", "switched",
+        "migrated", "moved", "replaced", "forgot", "skipped", "should", "wrong", "from", "with",
+        "that", "this", "use", "using", "run", "keep", "write", "the", "and", "for", "not", "our",
+        "your", "when", "into", "over", "only", "make", "sure",
+    ];
+    const SLOT_PROTOTYPES: &[(&str, &[&str])] = &[
+        (
+            "tooling::package_manager",
+            &[
+                "bun", "npm", "pnpm", "yarn", "cargo", "uv", "pip", "poetry", "conda", "brew",
+            ],
+        ),
+        (
+            "workflow::verification",
+            &[
+                "test",
+                "tests",
+                "pytest",
+                "jest",
+                "vitest",
+                "clippy",
+                "lint",
+                "fmt",
+                "format",
+                "typecheck",
+                "mypy",
+                "ruff",
+                "eslint",
+                "prettier",
+                "ci",
+            ],
+        ),
+        (
+            "architecture::database",
+            &[
+                "postgres",
+                "postgresql",
+                "sqlite",
+                "mysql",
+                "redis",
+                "dragonfly",
+                "valkey",
+                "mongo",
+                "mongodb",
+                "dynamodb",
+                "firestore",
+                "supabase",
+                "database",
+                "sql",
+            ],
+        ),
+        (
+            "workflow::git",
+            &[
+                "commit",
+                "commits",
+                "branch",
+                "rebase",
+                "merge",
+                "squash",
+                "pr",
+                "push",
+                "git",
+                "changelog",
+                "tag",
+                "pull",
+            ],
+        ),
+        (
+            "style::communication",
+            &[
+                "brief", "concise", "verbose", "markdown", "emoji", "bullet", "summary", "terse",
+                "caveman",
+            ],
+        ),
+        (
+            "security::policy",
+            &[
+                "secret",
+                "secrets",
+                "token",
+                "auth",
+                "oauth",
+                "jwt",
+                "tls",
+                "https",
+                "sanitize",
+                "rbac",
+                "backup",
+                "backups",
+                "production",
+                "prod",
+            ],
+        ),
+        (
+            "ops::deployment",
+            &[
+                "deploy",
+                "canary",
+                "rollback",
+                "staging",
+                "terraform",
+                "helm",
+                "aws",
+                "gcp",
+                "vercel",
+                "cloudflare",
+                "nginx",
+            ],
+        ),
+        (
+            "architecture::api",
+            &[
+                "rest",
+                "graphql",
+                "grpc",
+                "trpc",
+                "websocket",
+                "http",
+                "fastapi",
+                "axum",
+                "actix",
+                "express",
+                "nextjs",
+                "endpoint",
+                "port",
+            ],
+        ),
+        (
+            "tooling::runtime",
+            &[
+                "node",
+                "deno",
+                "python",
+                "rust",
+                "tokio",
+                "docker",
+                "podman",
+                "kubernetes",
+                "k8s",
+                "vite",
+                "webpack",
+                "turbopack",
+                "esbuild",
+            ],
+        ),
+        (
+            "style::code",
+            &[
+                "btreemap",
+                "hashmap",
+                "unsafe",
+                "unwrap",
+                "async",
+                "sync",
+                "typing",
+                "types",
+                "snake_case",
+                "camelcase",
+                "docstring",
+            ],
+        ),
+    ];
+
     let low = text.to_ascii_lowercase();
-    let words: BTreeSet<&str> = low
+    let words_vec: Vec<&str> = low
         .split(|c: char| !c.is_alphanumeric() && c != '_')
         .filter(|w| !w.is_empty())
         .collect();
-    let has_any = |keys: &[&str]| keys.iter().any(|k| words.contains(*k));
+    let words: BTreeSet<&str> = words_vec.iter().copied().collect();
 
-    if has_any(&[
-        "bun", "npm", "pnpm", "yarn", "cargo", "uv", "pip", "poetry", "conda", "brew",
-    ]) {
-        return "tooling::package_manager".to_string();
-    }
-    if has_any(&[
-        "test",
-        "tests",
-        "pytest",
-        "jest",
-        "vitest",
-        "clippy",
-        "lint",
-        "fmt",
-        "format",
-        "typecheck",
-        "mypy",
-        "ruff",
-        "eslint",
-        "prettier",
-        "ci",
-    ]) {
-        return "workflow::verification".to_string();
-    }
-    if has_any(&[
-        "postgres",
-        "postgresql",
-        "sqlite",
-        "mysql",
-        "redis",
-        "dragonfly",
-        "valkey",
-        "mongo",
-        "mongodb",
-        "dynamodb",
-        "firestore",
-        "supabase",
-        "database",
-        "sql",
-    ]) {
-        return "architecture::database".to_string();
-    }
-    if has_any(&[
-        "commit",
-        "commits",
-        "branch",
-        "rebase",
-        "merge",
-        "squash",
-        "pr",
-        "push",
-        "git",
-        "changelog",
-        "tag",
-    ]) || low.contains("pull request")
-    {
-        return "workflow::git".to_string();
-    }
-    if has_any(&[
-        "brief", "concise", "verbose", "markdown", "emoji", "bullet", "summary", "terse", "caveman",
-    ]) {
-        return "style::communication".to_string();
-    }
-    if has_any(&[
-        "secret",
-        "secrets",
-        "token",
-        "auth",
-        "oauth",
-        "jwt",
-        "tls",
-        "https",
-        "sanitize",
-        "rbac",
-        "backup",
-        "backups",
-        "production",
-        "prod",
-    ]) {
-        return "security::policy".to_string();
-    }
-    if has_any(&[
-        "deploy",
-        "canary",
-        "rollback",
-        "staging",
-        "terraform",
-        "helm",
-        "aws",
-        "gcp",
-        "vercel",
-        "cloudflare",
-        "nginx",
-    ]) {
-        return "ops::deployment".to_string();
-    }
-    if has_any(&[
-        "rest",
-        "graphql",
-        "grpc",
-        "trpc",
-        "websocket",
-        "http",
-        "fastapi",
-        "axum",
-        "actix",
-        "express",
-        "nextjs",
-        "endpoint",
-        "port",
-    ]) || low.contains("next.js")
-    {
-        return "architecture::api".to_string();
-    }
-    if has_any(&[
-        "node",
-        "deno",
-        "python",
-        "rust",
-        "tokio",
-        "docker",
-        "podman",
-        "kubernetes",
-        "k8s",
-        "vite",
-        "webpack",
-        "turbopack",
-        "esbuild",
-    ]) {
-        return "tooling::runtime".to_string();
-    }
-    if has_any(&[
-        "btreemap",
-        "hashmap",
-        "unsafe",
-        "unwrap",
-        "async",
-        "sync",
-        "typing",
-        "types",
-        "snake_case",
-        "camelcase",
-        "docstring",
-    ]) {
-        return "style::code".to_string();
+    // 1. Live `OntologySchema` subsumption (`child is_a parent` -> `parent::child`).
+    if !store.ontology().is_empty() {
+        for &w in &words_vec {
+            if w.len() >= 3
+                && !FILLER.contains(&w)
+                && let Some(canon) = store.ontology().canonicalize(w)
+            {
+                if let Some(ty) = store.ontology().types.get(&canon)
+                    && let Some(ref parent) = ty.parent
+                {
+                    let p_key = parent.trim().to_ascii_lowercase().replace(' ', "_");
+                    if !p_key.is_empty() {
+                        return format!("{p_key}::{canon}");
+                    }
+                }
+                return format!("domain::{canon}");
+            }
+        }
     }
 
-    let first_kw = low
-        .split(|c: char| !c.is_alphanumeric())
-        .find(|w| {
-            w.len() >= 4
-                && !matches!(
-                    *w,
-                    "always"
-                        | "never"
-                        | "dont"
-                        | "instead"
-                        | "prefer"
-                        | "actually"
-                        | "please"
-                        | "switched"
-                        | "migrated"
-                        | "moved"
-                        | "replaced"
-                        | "forgot"
-                        | "skipped"
-                        | "should"
-                        | "wrong"
-                        | "from"
-                        | "with"
-                        | "that"
-                        | "this"
-                )
-        })
-        .unwrap_or("general");
-    format!("preference::{first_kw}")
+    // 2. Existing `DialecticModel` slot continuity via token overlap + char-trigram cosine.
+    let mut best_existing: Option<(String, f64)> = None;
+    let q_tri = crate::retrieval::tokenizer::char_trigram_weights(&low);
+    for entry in store.dialectic_model().entries() {
+        let e_low = format!("{} {}", entry.slot, entry.statement).to_ascii_lowercase();
+        let e_words: BTreeSet<&str> = e_low
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|w| w.len() >= 3 && !FILLER.contains(w))
+            .collect();
+        let q_clean: BTreeSet<&str> = words
+            .iter()
+            .copied()
+            .filter(|w| w.len() >= 3 && !FILLER.contains(w))
+            .collect();
+        let jaccard = if q_clean.is_empty() || e_words.is_empty() {
+            0.0
+        } else {
+            q_clean.intersection(&e_words).count() as f64
+                / q_clean.union(&e_words).count().max(1) as f64
+        };
+        let e_tri = crate::retrieval::tokenizer::char_trigram_weights(&e_low);
+        let tri_cos = crate::retrieval::tokenizer::sparse_cosine(&q_tri, &e_tri);
+        let sim = 0.55 * jaccard + 0.45 * tri_cos;
+        if sim >= 0.34 && best_existing.as_ref().is_none_or(|(_, s)| sim > *s) {
+            best_existing = Some((entry.slot.clone(), sim));
+        }
+    }
+    if let Some((slot, _)) = best_existing {
+        return slot;
+    }
+
+    // 3. Weighted canonical workspace prototypes (highest match density wins!).
+    let mut best_proto: Option<(&str, usize)> = None;
+    for &(slot_name, proto_words) in SLOT_PROTOTYPES {
+        let hits = proto_words.iter().filter(|k| words.contains(*k)).count();
+        if hits > 0 && best_proto.is_none_or(|(_, best_h)| hits > best_h) {
+            best_proto = Some((slot_name, hits));
+        }
+    }
+    if let Some((slot_name, _)) = best_proto {
+        return slot_name.to_string();
+    }
+
+    // 4. Corpus-IDF fallback: pick the highest-specificity (rarest) domain noun across `store`!
+    let total_nodes = (store.node_count().max(1) as f64) + 1.0;
+    let mut best_idf_word: Option<(&str, f64)> = None;
+    for &w in &words_vec {
+        if w.len() < 3 || FILLER.contains(&w) || w.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let mut df = 0_usize;
+        for node in store.nodes() {
+            if node.title.to_ascii_lowercase().contains(w)
+                || node.tags.iter().any(|t| t.eq_ignore_ascii_case(w))
+            {
+                df += 1;
+            }
+        }
+        let score =
+            (total_nodes / (df as f64 + 1.0)).ln().max(0.1) + (w.len().min(14) as f64) * 0.04;
+        if best_idf_word.is_none_or(|(_, best_s)| score > best_s) {
+            best_idf_word = Some((w, score));
+        }
+    }
+
+    match best_idf_word {
+        Some((kw, _)) => format!("preference::{kw}"),
+        None => "preference::general".to_string(),
+    }
 }
 
 fn compact_title(s: &str) -> String {

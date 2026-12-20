@@ -15,7 +15,7 @@
 //!   entity/risk follow-up sub-queries, followed by deep local PCST/PathRAG drill-down into
 //!   exact passages & `file:line` citations.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::graph::{
@@ -172,60 +172,70 @@ pub struct GraphRagResult {
 }
 
 /// Deterministically classifies the optimal [`GraphRagMode`] when `GraphRagMode::Auto` is used.
+/// Selects the optimal [`GraphRagMode`] for `query` using exact whole-word grammatical/structural
+/// intent signals (compound comparisons, multi-domain breadth, analytical synthesis).
+///
+/// Inside [`run_graph_rag`], `GraphRagMode::Auto` further refines this decision dynamically using
+/// real community **Shannon dispersion entropy** across the live hypergraph!
 #[must_use]
 pub fn select_graph_rag_mode(query: &str) -> GraphRagMode {
-    let low = query.trim().to_ascii_lowercase();
-    let global_cues = [
-        "across all",
-        "across the",
-        "overall themes",
-        "primary themes",
-        "main themes",
-        "major risks",
-        "primary risks",
-        "top risks",
-        "summarize the entire",
-        "high-level overview",
-        "corpus-wide",
-        "all domains",
-        "all modules",
-        "big picture",
-    ];
-    let drift_cues = [
-        "and give specific",
-        "with concrete",
-        "and cite",
-        "and trace",
-        "root cause across",
-        "how do",
-        "compare ",
-        "difference between",
-        "differ from",
-        "versus ",
-        " vs ",
-        "interact with",
-        "end-to-end",
-    ];
-    let dual_cues = [
-        "themes and",
-        "overview and",
-        "risks and",
-        "architecture of",
-        "patterns in",
-        "why did",
-    ];
+    let words: Vec<String> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if words.is_empty() {
+        return GraphRagMode::Local;
+    }
+    let wset: BTreeSet<&str> = words.iter().map(String::as_str).collect();
+    let has_bigram = |a: &str, b: &str| words.windows(2).any(|w| w[0] == a && w[1] == b);
 
-    let has_global = global_cues.iter().any(|c| low.contains(c));
-    let has_drift = drift_cues.iter().any(|c| low.contains(c));
-    let has_dual = dual_cues.iter().any(|c| low.contains(c));
+    // Compound comparison / multi-entity interaction / trace structure -> DRIFT.
+    let has_comparison = wset.contains("compare")
+        || wset.contains("versus")
+        || wset.contains("vs")
+        || has_bigram("difference", "between")
+        || has_bigram("differ", "from")
+        || has_bigram("interact", "with")
+        || has_bigram("end", "to")
+        || (wset.contains("how") && (wset.contains("do") || wset.contains("does")));
 
-    if has_global && has_drift {
+    let has_specific_grounding = wset.contains("cite")
+        || wset.contains("trace")
+        || wset.contains("concrete")
+        || wset.contains("specific")
+        || has_bigram("root", "cause");
+
+    // Corpus-wide macro synthesis structure -> Global.
+    let has_macro_quantifier = (wset.contains("across")
+        && (wset.contains("all") || wset.contains("the") || wset.contains("domains")))
+        || has_bigram("all", "domains")
+        || has_bigram("all", "modules")
+        || has_bigram("overall", "themes")
+        || has_bigram("primary", "themes")
+        || has_bigram("main", "themes")
+        || has_bigram("major", "risks")
+        || has_bigram("primary", "risks")
+        || has_bigram("top", "risks")
+        || has_bigram("big", "picture")
+        || has_bigram("corpus", "wide")
+        || (wset.contains("summarize") && (wset.contains("entire") || wset.contains("all")))
+        || has_bigram("high", "level");
+
+    // Combined macro + targeted entity synthesis -> Dual.
+    let has_dual_structure = wset.contains("architecture")
+        || wset.contains("patterns")
+        || has_bigram("why", "did")
+        || ((wset.contains("themes") || wset.contains("overview") || wset.contains("risks"))
+            && wset.contains("and"));
+
+    if has_macro_quantifier && (has_comparison || has_specific_grounding) {
         GraphRagMode::Drift
-    } else if has_global {
+    } else if has_macro_quantifier {
         GraphRagMode::Global
-    } else if has_drift {
+    } else if has_comparison || has_specific_grounding {
         GraphRagMode::Drift
-    } else if has_dual {
+    } else if has_dual_structure {
         GraphRagMode::Dual
     } else {
         GraphRagMode::Local
@@ -347,13 +357,55 @@ pub fn run_graph_rag(
     cfg: &GraphRagConfig,
 ) -> GraphRagResult {
     let budget = cfg.token_budget.max(120);
-    let mode_used = match cfg.mode {
+    // Honor persisted `CorpusProfile` installed by `auto_tune_corpus --apply` whenever the caller
+    // left defaults unchanged (explicit caller overrides always take priority!).
+    let default_q = GraphRagConfig::default().relevance_budget_q;
+    let effective_budget_q = if cfg.relevance_budget_q == default_q
+        && store.corpus_profile().recommended_relevance_budget_q > 0
+    {
+        store.corpus_profile().recommended_relevance_budget_q
+    } else {
+        cfg.relevance_budget_q
+    };
+    let tuned_ef_search = (store.corpus_profile().recommended_hnsw_ef_search > 0)
+        .then_some(store.corpus_profile().recommended_hnsw_ef_search);
+
+    let mut mode_used = match cfg.mode {
         GraphRagMode::Auto => select_graph_rag_mode(query),
         other => other,
     };
 
     // 1. Decompose compound comparison / multi-clause queries into focused sub-questions.
     let mut sub_questions = decompose_compound_query(query);
+    if cfg.mode == GraphRagMode::Auto
+        && mode_used == GraphRagMode::Local
+        && sub_questions.len() >= 2
+    {
+        mode_used = GraphRagMode::Drift;
+    }
+    // Information-theoretic auto-upgrade: when `mode == Auto` and the query disperses broadly
+    // across >= 3 Level-0 communities (`H_norm >= 0.78`), automatically engage `Dual` community
+    // synthesis purely from graph entropy — zero hardcoded English phrases required!
+    if cfg.mode == GraphRagMode::Auto
+        && mode_used == GraphRagMode::Local
+        && store.node_count() >= 12
+    {
+        let mut q_toks = BTreeSet::new();
+        crate::retrieval::tokenizer::for_each_token(query, |t| {
+            q_toks.insert(t.to_string());
+        });
+        let hier = get_or_build_community_hierarchy(
+            store,
+            engine,
+            cfg.agent_id.as_deref(),
+            now,
+            cfg.community,
+        );
+        let (dispersion, matched_comms) = hier.query_dispersion_entropy(&q_toks);
+        if matched_comms >= 3 && dispersion >= 0.78 {
+            mode_used = GraphRagMode::Dual;
+        }
+    }
     if sub_questions.is_empty() {
         return GraphRagResult {
             mode_used,
@@ -405,7 +457,7 @@ pub fn run_graph_rag(
             let dyn_sel = hier.select_communities_dynamic(
                 query,
                 cfg.top_communities.max(2),
-                cfg.relevance_budget_q.max(4),
+                effective_budget_q.max(4),
             );
             communities_pruned = dyn_sel.communities_pruned;
             communities_expanded = dyn_sel.communities_expanded;
@@ -428,7 +480,7 @@ pub fn run_graph_rag(
 
         // DRIFT / LazyGraphRAG Iterative Deepening Primer: derive targeted follow-up sub-queries
         // from top community entities & risks scaled by remaining relevance budget `q`!
-        let remaining_q = cfg.relevance_budget_q.saturating_sub(relevance_tests_used);
+        let remaining_q = effective_budget_q.saturating_sub(relevance_tests_used);
         let max_followups = if remaining_q >= 24 { 3 } else { 2 };
         if mode_used == GraphRagMode::Drift && sub_questions.len() == 1 && remaining_q > 0 {
             let mut followups: Vec<String> = Vec::new();
@@ -502,7 +554,7 @@ pub fn run_graph_rag(
         // Fuse HNSW dense vector hits via RRF when embeddings are indexed!
         if cfg.use_hnsw_vectors && !engine.vector_index.is_empty() {
             let qv = local_dense_embed(sq, engine.vector_index.dim());
-            let vec_hits = engine.vector_index.search(&qv, 10, None);
+            let vec_hits = engine.vector_index.search(&qv, 10, tuned_ef_search);
             for (rank, (nid, sim)) in vec_hits.into_iter().enumerate() {
                 if sim < 0.25 {
                     continue;

@@ -10,7 +10,7 @@ use crate::evolve::{
     ApprovalStatus, Instinct, InstinctScope, MutationRecord, MutationTarget, PreferenceEntry,
     RejectedEdit,
 };
-use crate::graph::{EpisodeOutcome, EpisodeRecord, HypergraphStore};
+use crate::graph::{CorpusProfile, EpisodeOutcome, EpisodeRecord, HypergraphStore};
 use crate::ingest::SyncManifest;
 use crate::io::json::JsonValue;
 use crate::model::{
@@ -518,6 +518,36 @@ pub fn save_full_snapshot(
     ];
     if !store.ontology().is_empty() {
         root_fields.push(("ontology", store.ontology().to_json()));
+    }
+    if !store.corpus_profile().is_empty() {
+        let prof = store.corpus_profile();
+        root_fields.push((
+            "corpus_profile",
+            JsonValue::object(vec![
+                (
+                    "hub_stopwords",
+                    JsonValue::Array(
+                        prof.hub_stopwords
+                            .iter()
+                            .cloned()
+                            .map(JsonValue::String)
+                            .collect(),
+                    ),
+                ),
+                (
+                    "recommended_relevance_budget_q",
+                    JsonValue::Number(prof.recommended_relevance_budget_q as f64),
+                ),
+                (
+                    "recommended_hnsw_ef_search",
+                    JsonValue::Number(prof.recommended_hnsw_ef_search as f64),
+                ),
+                (
+                    "corpus_archetype",
+                    JsonValue::String(prof.corpus_archetype.clone()),
+                ),
+            ]),
+        ));
     }
     let root = JsonValue::object(root_fields);
 
@@ -1169,6 +1199,42 @@ pub fn load_full_snapshot(path: impl AsRef<Path>) -> Result<(HypergraphStore, Sy
             if let Some(s) = desc.as_str() {
                 store.set_tool_description(tool.clone(), s.to_string());
             }
+        }
+    }
+
+    if let Some(cp) = root.field("corpus_profile") {
+        let mut hub_stopwords = BTreeSet::new();
+        if let Some(arr) = cp.field("hub_stopwords").and_then(JsonValue::as_array) {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    let clean = s.trim().to_ascii_lowercase();
+                    if !clean.is_empty() {
+                        hub_stopwords.insert(clean);
+                    }
+                }
+            }
+        }
+        let recommended_relevance_budget_q = cp
+            .field("recommended_relevance_budget_q")
+            .and_then(JsonValue::as_u64)
+            .unwrap_or(0) as usize;
+        let recommended_hnsw_ef_search = cp
+            .field("recommended_hnsw_ef_search")
+            .and_then(JsonValue::as_u64)
+            .unwrap_or(0) as usize;
+        let corpus_archetype = cp
+            .field("corpus_archetype")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("")
+            .to_string();
+        let profile = CorpusProfile {
+            hub_stopwords,
+            recommended_relevance_budget_q,
+            recommended_hnsw_ef_search,
+            corpus_archetype,
+        };
+        if !profile.is_empty() {
+            store.set_corpus_profile(profile);
         }
     }
 

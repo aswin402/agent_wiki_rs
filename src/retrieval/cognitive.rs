@@ -440,12 +440,18 @@ impl RetrievalEngine {
         active_candidates.dedup();
 
         let ref_time = req.temporal.reference_time();
-        let procedural_intent = detect_procedural_intent(&req.query);
         let procedural_only =
             !req.kind_filter.is_empty() && req.kind_filter.iter().all(|k| k.is_procedural());
         let has_procedural_candidate = active_candidates
             .iter()
             .any(|&id| store.node(id).is_some_and(|n| n.kind.is_procedural()));
+        let procedural_intent = detect_procedural_intent_from_corpus(
+            store,
+            &req.query,
+            &seed_signals,
+            &ppr_scores,
+            has_procedural_candidate,
+        );
 
         let mut scored = Vec::with_capacity(active_candidates.len());
         let w = self.weights;
@@ -837,41 +843,95 @@ fn is_likely_vocative_address(body_lower: &str, name: &str) -> bool {
         || body_lower.starts_with(&name_comma)
 }
 
-/// Lightweight deterministic detector for troubleshooting / procedural / action queries.
-fn detect_procedural_intent(query: &str) -> bool {
-    const CUES: &[&str] = &[
-        "err_",
-        "sigbus",
-        "oom",
-        "deadlock",
-        "crash",
-        "fail",
-        "abort",
-        "spike",
-        "stall",
-        "mismatch",
-        "goaway",
-        "busy",
-        "throw",
-        "seeing",
-        "getting",
-        "hit ",
-        "build",
-        "config",
-        "need ",
-        "running ",
-        "how to ",
-        "how do ",
-        "how can ",
-        "how should ",
-        "how would ",
-        "fix",
-        "debug",
-        "deploy",
-        "migrate",
-        "procedure",
-        "guide",
-    ];
-    let q = query.to_ascii_lowercase();
-    CUES.iter().any(|cue| q.contains(cue))
+/// Corpus-driven + structural procedural intent detector (zero hardcoded domain error names).
+///
+/// Combines:
+/// 1. **Live Hypergraph Procedural Affinity:** Whether an active `Skill`/`Workflow` matched an
+///    explicit trigger (`trigger_hit > 0`), strong lexical seed (`fused >= 0.42`), or received
+///    multi-hop `SkillAppliesTo`/`WorkflowStep` PPR diffusion (`ppr >= 0.25`).
+/// 2. **Grammatical / Diagnostic Structure:** Procedural question syntax (`how to/do/can/should`,
+///    `steps to`, `fix`, `debug`, `procedure`) or structural diagnostic codes (all-caps
+///    `UPPER_SNAKE` tokens like `ERR_...` / `ECONN...` / `SIG...`).
+fn detect_procedural_intent_from_corpus(
+    store: &HypergraphStore,
+    query: &str,
+    seed_signals: &BTreeMap<NodeId, crate::retrieval::lexical::SeedSignals>,
+    ppr_scores: &BTreeMap<NodeId, f64>,
+    has_procedural_candidate: bool,
+) -> bool {
+    if has_procedural_candidate {
+        let mut proc_trigger_or_graph = false;
+        let mut max_proc_lex = 0.0_f64;
+        let mut max_fact_lex = 0.0_f64;
+
+        for (&nid, sig) in seed_signals {
+            if let Some(node) = store.node(nid) {
+                if node.kind.is_procedural() {
+                    if sig.trigger_hit > 0.0 {
+                        proc_trigger_or_graph = true;
+                    }
+                    max_proc_lex = max_proc_lex.max(sig.fused);
+                } else {
+                    max_fact_lex = max_fact_lex.max(sig.fused);
+                }
+            }
+        }
+        if !proc_trigger_or_graph {
+            for (&nid, &ppr) in ppr_scores {
+                if ppr >= 0.28
+                    && store
+                        .node(nid)
+                        .is_some_and(|n| n.kind.is_procedural() && n.status == NodeStatus::Active)
+                {
+                    proc_trigger_or_graph = true;
+                    break;
+                }
+            }
+        }
+        if proc_trigger_or_graph || (max_proc_lex >= 0.45 && max_proc_lex >= 0.72 * max_fact_lex) {
+            return true;
+        }
+    }
+
+    // Structural diagnostic symbol detection (`UPPER_SNAKE` error code or 4..=12 char ALL-CAPS
+    // fault identifier with underscore/digits, zero hardcoded error names!).
+    let has_diagnostic_code = query.split_whitespace().any(|raw| {
+        let tok = raw.trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
+        tok.len() >= 4
+            && tok.contains('_')
+            && tok
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+            && tok.chars().any(|c| c.is_ascii_uppercase())
+    });
+    if has_diagnostic_code {
+        return true;
+    }
+
+    // Exact whole-word procedural question grammar (no substring `.contains()`).
+    let words: Vec<String> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let has_how_bigram = words.windows(2).any(|w| {
+        (w[0] == "how" && matches!(w[1].as_str(), "to" | "do" | "can" | "should" | "would"))
+            || (w[0] == "steps" && w[1] == "to")
+    });
+    let has_action_verb = words.iter().any(|w| {
+        matches!(
+            w.as_str(),
+            "fix"
+                | "debug"
+                | "troubleshoot"
+                | "deploy"
+                | "migrate"
+                | "procedure"
+                | "runbook"
+                | "playbook"
+                | "workflow"
+                | "guide"
+        )
+    });
+    has_how_bigram || has_action_verb
 }
