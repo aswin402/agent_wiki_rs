@@ -18,7 +18,7 @@ use agent_wiki_rs::ingest::ChunkerConfig;
 use agent_wiki_rs::io::{
     HarnessTarget, MemCubeExportConfig, PreCompactRequest, SkillPackageConfig, SkillPackageTarget,
     StagedFile, ToolObservation, WalOp, WatchConfig, WatchState, WikiVerbosity,
-    generate_harness_hooks_config, hook_observe, hook_pre_compact,
+    generate_harness_hooks_config, generate_mcp_server_config, hook_observe, hook_pre_compact,
     hook_session_end_with_observations, hook_session_start, list_staged_proposals, run_mcp_stdio,
     serve_web_ui, wal_path_for, watch_loop,
 };
@@ -56,13 +56,284 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             wiki.save(&db_path)?;
             println!("Initialized AgentWiki store at {}", db_path.display());
         }
+        "setup" => {
+            let target_raw = args.get(1).map_or("claude", String::as_str);
+            let target = HarnessTarget::parse(target_raw);
+            let workspace = PathBuf::from(flag_value(&args, "--dir").unwrap_or("."));
+            let project = flag_value(&args, "--project").map_or_else(
+                || {
+                    workspace
+                        .canonicalize()
+                        .ok()
+                        .and_then(|p| {
+                            p.file_name()
+                                .and_then(|n| n.to_str())
+                                .map(ToString::to_string)
+                        })
+                        .unwrap_or_else(|| "default".to_string())
+                },
+                ToString::to_string,
+            );
+            let setup_db = if env::var("AGENT_WIKI_DB").is_ok() {
+                db_path.clone()
+            } else {
+                workspace.join(".agent_wiki/store.json")
+            };
+            let setup_dir = setup_db
+                .parent()
+                .map_or_else(|| workspace.join(".agent_wiki"), PathBuf::from)
+                .join("setup");
+            fs::create_dir_all(&setup_dir)?;
+
+            let mut wiki = load_or_new(&setup_db)?;
+            let now = now_ts();
+            let rep = wiki.sync_dir(&workspace, now)?;
+            wiki.save(&setup_db)?;
+
+            // Optional 4-bit Model2Vec quantize/copy + persistent `.rq4` HNSW pre-warm!
+            let mut installed_model: Option<PathBuf> = None;
+            let mut rq4_vecs = 0_usize;
+            if let Some(model_arg) = flag_value(&args, "--model") {
+                let src = std::path::Path::new(model_arg);
+                let dst_m2v4 = setup_db
+                    .parent()
+                    .unwrap_or_else(|| std::path::Path::new("."))
+                    .join("model.m2v4");
+                let model = if src.is_dir() {
+                    let m = Model2VecModel::load_dir(src)?;
+                    m.save_q4(&dst_m2v4)?;
+                    m
+                } else {
+                    let m = Model2VecModel::load_q4(src)?;
+                    if src != dst_m2v4 {
+                        fs::copy(src, &dst_m2v4)?;
+                    }
+                    m
+                };
+                let rq4_path = setup_db.with_extension("rq4");
+                let (n_vecs, _) = wiki.attach_local_model2vec(model, Some(&rq4_path))?;
+                rq4_vecs = n_vecs;
+                installed_model = Some(dst_m2v4);
+            } else if let Some((_, n_vecs, _)) = wiki.auto_attach_local_model2vec(&setup_db) {
+                rq4_vecs = n_vecs;
+                let sibling = setup_db
+                    .parent()
+                    .unwrap_or_else(|| std::path::Path::new("."))
+                    .join("model.m2v4");
+                if sibling.exists() {
+                    installed_model = Some(sibling);
+                }
+            }
+
+            let bin_str = env::current_exe()
+                .ok()
+                .and_then(|p| p.to_str().map(ToString::to_string))
+                .unwrap_or_else(|| "agent-wiki".to_string());
+            let hooks_json = generate_harness_hooks_config(target, &bin_str, &project);
+            let db_str = setup_db.to_string_lossy().to_string();
+            let model_str = installed_model
+                .as_ref()
+                .map(|p| p.to_string_lossy().to_string());
+            let mcp_json = generate_mcp_server_config(&bin_str, &db_str, model_str.as_deref());
+
+            let hooks_out = setup_dir.join(format!("{}_hooks.json", target.as_str()));
+            let mcp_out = setup_dir.join(format!("{}_mcp.json", target.as_str()));
+            fs::write(&hooks_out, &hooks_json)?;
+            fs::write(&mcp_out, &mcp_json)?;
+
+            let skills_dir = setup_dir.join("skills");
+            let pkg_target = match target {
+                HarnessTarget::ClaudeCode => SkillPackageTarget::Claude,
+                HarnessTarget::CodexCli => SkillPackageTarget::Codex,
+                HarnessTarget::OpenCode => SkillPackageTarget::OpenCode,
+                HarnessTarget::Cursor => SkillPackageTarget::Cursor,
+            };
+            let pkg_rep = wiki.package_skills(
+                &skills_dir,
+                &SkillPackageConfig {
+                    target: pkg_target,
+                    project_scope: Some(project.clone()),
+                    ..SkillPackageConfig::default()
+                },
+            )?;
+
+            let shield = wiki.shield_scan();
+            println!(
+                "AgentWiki Setup Complete [harness={}, project={}]",
+                target.as_str(),
+                project
+            );
+            println!(
+                "  Store:   {} ({} nodes, {} edges; synced {} files, {} symbols)",
+                setup_db.display(),
+                wiki.store.node_count(),
+                wiki.store.edge_count(),
+                rep.files_synced,
+                rep.symbols_extracted
+            );
+            if let Some(ref mp) = installed_model {
+                println!(
+                    "  4-Bit:   {} + {} ({} RaBitQ-4bit HNSW vectors cached)",
+                    mp.display(),
+                    setup_db.with_extension("rq4").display(),
+                    rq4_vecs
+                );
+            } else {
+                println!(
+                    "  4-Bit:   0-model pure-std mode (optional: pass `--model <potion.m2v4|hf_dir>` for 4.51 MB neural lift)"
+                );
+            }
+            println!("  Hooks:   {}", hooks_out.display());
+            println!("  MCP:     {}", mcp_out.display());
+            println!(
+                "  Skills:  {} ({} skill files packaged)",
+                skills_dir.display(),
+                pkg_rep.files_written.len()
+            );
+            println!(
+                "  Shield:  {} ({} findings across {} nodes)",
+                if shield.findings.is_empty() {
+                    "PASS (clean)"
+                } else {
+                    "WARN"
+                },
+                shield.findings.len(),
+                shield.nodes_scanned
+            );
+        }
+        "doctor" => {
+            let workspace = PathBuf::from(flag_value(&args, "--dir").unwrap_or("."));
+            let mut critical_fail = false;
+            println!("AgentWiki Doctor — Operational Health Check");
+            println!("-------------------------------------------");
+
+            // 1. Store & Snapshot
+            if !db_path.exists() && !wal_path_for(&db_path).exists() {
+                println!(
+                    "[WARN] Store:        not initialized at {} (run `agent-wiki setup <claude|codex|opencode|cursor>`)",
+                    db_path.display()
+                );
+                return Ok(());
+            }
+            let wiki = load_or_new(&db_path)?;
+            println!(
+                "[PASS] Store:        {} ({} nodes, {} edges, rev={})",
+                db_path.display(),
+                wiki.store.node_count(),
+                wiki.store.edge_count(),
+                wiki.store.revision()
+            );
+
+            // 2. WAL Durability
+            let wal = AgentWiki::inspect_wal(&db_path)?;
+            println!(
+                "[PASS] WAL:          {} (pending_records={}, corrupted={}, {} bytes)",
+                if wal.wal_exists {
+                    "active"
+                } else {
+                    "clean/compacted"
+                },
+                wal.pending_records,
+                wal.corrupted_lines,
+                wal.wal_bytes
+            );
+
+            // 3. 4-Bit Model2Vec & `.rq4` HNSW Cache
+            if let Some(model) = AgentWiki::discover_local_model2vec(&db_path) {
+                let rq4_path = db_path.with_extension("rq4");
+                let content_fp = wiki.store.active_content_fingerprint();
+                let rq4_status = if rq4_path.exists()
+                    && let Ok((idx, cached_fp, _)) =
+                        agent_wiki_rs::retrieval::Rabitq4BitHnswIndex::load_rq4(&rq4_path)
+                {
+                    if cached_fp == content_fp {
+                        format!("synced ({} vecs, <5ms cold start)", idx.len())
+                    } else {
+                        "stale (auto-rebuilds on next search/sync)".to_string()
+                    }
+                } else {
+                    "not built yet (auto-builds on next search/sync)".to_string()
+                };
+                println!(
+                    "[PASS] 4-Bit Neural: `{}` (Q4 {:.2} MB RAM, dim={}) | .rq4 cache: {rq4_status}",
+                    model.model_name(),
+                    model.weight_bytes() as f64 / (1024.0 * 1024.0),
+                    model.dim()
+                );
+            } else {
+                println!(
+                    "[INFO] 4-Bit Neural: not attached (0-model pure-std mode; set AGENT_WIKI_M2V or place .agent_wiki/model.m2v4)"
+                );
+            }
+
+            // 4. AgentShield Security
+            let shield = wiki.shield_scan();
+            if shield.findings.is_empty() {
+                println!(
+                    "[PASS] AgentShield:  clean (0 findings across {} nodes)",
+                    shield.nodes_scanned
+                );
+            } else {
+                critical_fail = true;
+                println!(
+                    "[FAIL] AgentShield:  {} security findings detected (run `agent-wiki shield --quarantine`)",
+                    shield.findings.len()
+                );
+            }
+
+            // 5. Structural Lint (11 checks)
+            let lint = wiki.lint(now_ts(), LintConfig::default());
+            let health_pct = lint.health_score() * 100.0;
+            let lint_tag = if health_pct >= 70.0 { "PASS" } else { "WARN" };
+            println!(
+                "[{lint_tag}] Lint:         health={health_pct:.0}/100 (conflicts={}, broken_links={}, orphans={}, stale={})",
+                lint.conflicts.len(),
+                lint.broken_links.len(),
+                lint.orphans.len(),
+                lint.stale_nodes.len()
+            );
+
+            // 6. Doc-vs-Code Drift
+            let drift = wiki.detect_drift(DriftConfig::default());
+            println!(
+                "[{}] Drift:        {} doc-vs-code drift findings",
+                if drift.findings.is_empty() {
+                    "PASS"
+                } else {
+                    "INFO"
+                },
+                drift.findings.len()
+            );
+
+            // 7. DOX Hierarchical AGENTS.md
+            let dox = AgentWiki::verify_dox(&workspace, &[])?;
+            println!(
+                "[{}] DOX:          {} contracts verified ({} violations)",
+                if dox.violations.is_empty() {
+                    "PASS"
+                } else {
+                    "WARN"
+                },
+                dox.contracts_found,
+                dox.violations.len()
+            );
+
+            if critical_fail {
+                process::exit(1);
+            }
+        }
         "sync" => {
             let dir = args.get(1).map_or(".", String::as_str);
             let mut wiki = load_or_new(&db_path)?;
             let rep = wiki.sync_dir(dir, now_ts())?;
             wiki.save(&db_path)?;
+            let m2v_note = wiki
+                .auto_attach_local_model2vec(&db_path)
+                .map_or_else(String::new, |(name, n, _)| {
+                    format!(", rq4_cache={n} vecs ({name})")
+                });
             println!(
-                "Synced '{}': scanned={}, synced={} (code={}, symbols={}, calls={}, boundaries={}, tables={}, artifacts={}, tests={}, openapi={}, notebooks={}, llms_links={}), skipped={}, claims={}, edges={}, unresolved={}",
+                "Synced '{}': scanned={}, synced={} (code={}, symbols={}, calls={}, boundaries={}, tables={}, artifacts={}, tests={}, openapi={}, notebooks={}, llms_links={}), skipped={}, claims={}, edges={}, unresolved={}{m2v_note}",
                 dir,
                 rep.files_scanned,
                 rep.files_synced,
@@ -138,7 +409,7 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 eprintln!("Usage: agent-wiki search <query> [top_k]");
                 process::exit(2);
             }
-            let mut wiki = load_or_new(&db_path)?;
+            let mut wiki = load_with_local_model(&db_path)?;
             let top_k = args
                 .get(2)
                 .and_then(|s| s.parse::<usize>().ok())
@@ -169,7 +440,7 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 eprintln!("Usage: agent-wiki pack <query> [token_budget] [--cache-aligned]");
                 process::exit(2);
             }
-            let mut wiki = load_or_new(&db_path)?;
+            let mut wiki = load_with_local_model(&db_path)?;
             let cache_aligned = args.iter().any(|a| a == "--cache-aligned");
             let budget = args
                 .iter()
@@ -513,7 +784,7 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 .get(1)
                 .and_then(|s| s.parse::<u16>().ok())
                 .unwrap_or(7878);
-            let mut wiki = load_or_new(&db_path)?;
+            let mut wiki = load_with_local_model(&db_path)?;
             serve_web_ui(&mut wiki, &format!("127.0.0.1:{port}"))?;
         }
         "export-wiki" => {
@@ -1674,7 +1945,7 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 .unwrap_or(900);
             let agent = flag_value(&args, "--agent").map(ToString::to_string);
             let project = flag_value(&args, "--project").map(ToString::to_string);
-            let mut wiki = load_or_new(&db_path)?;
+            let mut wiki = load_with_local_model(&db_path)?;
             let res = wiki.graph_rag(
                 query,
                 now_ts(),
@@ -1718,7 +1989,7 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 .clamp(1, 5);
             let agent_id = flag_value(&args[2..], "--agent").map(ToString::to_string);
             let project_scope = flag_value(&args[2..], "--project").map(ToString::to_string);
-            let mut wiki = load_or_new(&db_path)?;
+            let mut wiki = load_with_local_model(&db_path)?;
             let res = wiki.memr3(
                 query,
                 now_ts(),
@@ -1808,7 +2079,7 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             );
         }
         "mcp" => {
-            let mut wiki = load_or_new(&db_path)?;
+            let mut wiki = load_with_local_model(&db_path)?;
             run_mcp_stdio(
                 &mut wiki.store,
                 &mut wiki.engine,
@@ -1833,6 +2104,12 @@ fn load_or_new(path: &PathBuf) -> agent_wiki_rs::error::Result<AgentWiki> {
     }
 }
 
+fn load_with_local_model(path: &PathBuf) -> agent_wiki_rs::error::Result<AgentWiki> {
+    let mut wiki = load_or_new(path)?;
+    let _ = wiki.auto_attach_local_model2vec(path);
+    Ok(wiki)
+}
+
 fn now_ts() -> Timestamp {
     Timestamp(
         SystemTime::now()
@@ -1852,7 +2129,9 @@ fn print_usage() {
         "agent-wiki: Bi-Temporal Hypergraph Knowledge & Self-Improvement Engine\n\n\
          COMMANDS:\n  \
            init                                                      Create an empty store\n  \
-           sync [dir]                                                Incrementally ingest Markdown + 8-lang code + SQL + CI/Docker + OpenAPI + .ipynb + llms.txt + tests\n  \
+           setup <claude|codex|opencode|cursor> [--model <m2v4|dir>] One-command workspace sync + 4-bit .rq4 cache + harness hooks/MCP/skills setup\n  \
+           doctor [--dir <workspace>]                                7-point operational health check (store, WAL, 4-bit .rq4, Shield, Lint, Drift, DOX)\n  \
+           sync [dir]                                                Parallel pure-std ingest (Markdown + 8-lang code w/ bodies + SQL + CI + OpenAPI + .ipynb)\n  \
            ingest-transcript <file>                                  Extract bi-temporal claims & causal links from transcript\n  \
            retain <kind> <title> <body> [--wal]                      Retain a fact|wiki|entity|skill|workflow|raw node (optional O(1) WAL append)\n  \
            wal-status                                                Inspect snapshot + companion append-only WAL status & pending records\n  \
@@ -1906,7 +2185,7 @@ fn print_usage() {
            compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (drift, how-to guides, llms.txt, static HTML)\n  \
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (36 tools + Graph+RAG + WAL + side-channel + self-improvement)\n\n\
-         Run `cargo run --release --bin agent-wiki-bench` for the 26-track benchmark suite."
+           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (38 tools + Graph+RAG + MemR3 + PageIndex + 4-bit auto-attach)\n\n\
+         Run `cargo run --release --bin agent-wiki-bench` for the 28-track benchmark suite."
     );
 }

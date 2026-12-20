@@ -1,6 +1,6 @@
-# Iterative Benchmark Log (`v1` → `v17`)
+# Iterative Benchmark Log (`v1` → `v19`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 26-track Rust benchmark suite (`cargo run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 28-track Rust benchmark suite (`cargo run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
@@ -24,7 +24,19 @@ Every architectural decision in `agent_wiki_rs` was verified through a repeatabl
 | **T23: Adversarial 2K-Node OS-Context Stress** | — | — | — | — | — | *0% deep VFS / 3 FP / 58% router* | 100% (`225µs` warm) / 0 FP / 100% | 100% (`222.8µs` warm) / 0 FP / 100% | 100% (`225.3µs` warm) / 0 FP / 100% | **100% (`241.2µs` warm) / 0 FP / 100% / Exact** |
 | **T24: `Evo-Memory` 50-Task Lifelong Self-Improvement** | 0.0% (Stateless) | 0.0% (Collapse) | — | — | — | — | — | 40→100% / 2.8→1.0 / 100% ACE / +0.575 GEPA | 40→100% / 2.8→1.0 / 100% ACE / +0.575 GEPA | **40→100% / 2.8→1.0 steps / 100% ACE / +0.575 GEPA / 3/3 Goodhart** |
 | **T25: Autonomous Loop & 25K Pure-Synonym Scale** | — | — | — | — | — | — | — | — | Pre-Sleep / Exact / 100%@`2µs` / 25K `3.31ms` | **Pre-Sleep / Exact / 100%@`2.0µs` / `+1.000` / 100% / 25K `2.92ms`** |
-| **T26: Hybrid Graph+RAG Fusion (`Tri-Graph`, `PCST`/`PathRAG`, `Global`/`DRIFT`, `Int8` HNSW)** | 75% (Naive Chunk) | 40% (Local-Only) | — | — | — | — | — | — | — | **100% Chunk / 100% Bridge & Prune / 100% Global / 100% HNSW @ `25µs` (`9.9×`) / Exact** |
+| **T26: Hybrid Graph+RAG Fusion (`Tri-Graph`, `PCST`/`PathRAG`, `Global`/`DRIFT`, `Int8` HNSW)** | 75% (Naive Chunk) | 40% (Local-Only) | — | — | — | — | — | — | — | **100% Chunk / 100% Bridge & Prune / 100% Global / 100% HNSW @ `34µs` (`8.3×`) / Exact** |
+| **T27: 4-Bit Neural & Frontier IR (`Model2Vec-Q4`, `RaBitQ-4bit`, `MUVERA`, `TemporalAnchor`, `MemR³`, `PageIndex`, `BMW`)** | — | — | — | — | — | — | — | — | — | **`6.40×` (`0.9976` cos) / 100% @ `51µs` (`5.57×`) / Top-1 / 100% / Exact / Tree / Exact (18 blk skip)** |
+| **T28: `v0.5.0` Production Frontier (4-Bit `MaxSim`, `MemR³` SPO, Rich Code Bodies, `.rq4` Cache, Parallel Sync, Hot WAND)** | — | — | — | — | — | — | — | — | — | **Exact / 100.0% / Exact / Exact (`41µs` load) / Deterministic / Exact (`25K` p50 `1.09ms`)** |
+
+## v17 → v19 (`v0.4.0` → `v0.5.0`): 4-Bit `Model2Vec` + `ColBERT MaxSim`, `MemR³` SPO Abstention, Rich Code Bodies, `.rq4` Cache, Parallel Sync & Hot-Path `Block-Max WAND` (Tracks 27 & 28)
+
+- **v18 (`v0.4.0` — Track 27):** Added native pure-`std` Group-32 4-bit `Model2Vec` (`.safetensors` + `tokenizer.json` -> `potion-base-8M` in `4.51 MB` RAM, `6.40×` vs FP32, `0.9976` cosine fidelity), Extended `RaBitQ-4bit` HNSW (`WHT` + 1-bit POPCNT + 4-bit codes, `100.0%` R@10 @ `35–51 µs`, `5.57×` vs FP32), Google `MUVERA` Fixed-Dimensional `ColBERT`, write-time Gregorian `TemporalAnchor` (`100%`), `MemR³` reflective evidence-gap controller, `PageIndex` vectorless ToC tree, and score-exact 64-doc `Block-Max WAND`.
+- **v19 (`v0.5.0` — Track 28 + External & Live Codex Showdown):**
+  - **4-Bit `ColBERT MaxSim` + Single-Speaker Ownership:** Lifted `LoCoMo` (`1,536` QA) **`64.8% → 66.5%` Hit@5** (`74.8%` Hit@10, `59.3%` FullEv@5, `0.525` MRR, `McNemar b=118, c=29, p < 0.00001` vs BM25; `b=102, c=27, p < 0.00001` vs RRF) and `LongMemEval` (`500/500`) **`88.9% → 89.1%` Hit@5** (`77.6%` FullEv@5, `0.714` MRR, `p < 0.00001` vs BM25). Streaming content-word extraction cut `MaxSim` query latency `33%` (`2393 → 1596 µs` on LongMemEval, `1332 → 1054 µs` on LoCoMo).
+  - **`MemR³` SPO Co-Occurrence Abstention:** Exact whole-word/prefix corpus DF + CamelCase brands (`iPad`) + hyphenated numeric specifiers (`30-gallon`) + comparative two-branch grounding + 1st-person vs 2nd-person single-turn IDF speaker ownership caught **`33.4%` (`149/446`)** of `LoCoMo Cat-5` speaker-swap traps (`5.7%` false abstention on 1,536 answerable QA) and lifted `LongMemEval _abs` recall **`20.0% (6/30) → 36.7% (11/30)`** with `0%` rise in false abstention (`7.9%`).
+  - **Rich Polyglot Code-Symbol Bodies (`const` / `struct` / `enum` / `impl Default`):** Re-running the exact 6 `repo-*` Live OpenAI Codex CLI tasks lifted token savings **`11.3×`** from **`-1.8%` (`v0.3.1`) → `-20.4%` (`v0.5.0`)**, halved shell calls (`6 → 3`, `3/6` zero-tool), and accelerated wall-clock time **`1.44×`** (`111.7s → 77.5s`).
+  - **Isolated Live Multi-Session Self-Improvement Codex CLI A/B:** Stateless Session-2 Codex **`0.0%` (`0/3`)** (`305,846` tok, `36.7s`) → Self-Improved Session-2 Codex (`hook session-start` + `sleep-cycle` + `pack`) **`100.0%` (`3/3`)** (`48,624` tok, **`-84.1%`**, `15.2s`, **`2.42×`** faster).
+  - **Hot-Path `Block-Max WAND` + `.rq4` Content-Fingerprinted Cache + Parallel `std::thread::scope` Sync:** Cut **25,000-node Track 25 search p50 from `2.92 ms → 1.09 ms`** (`2.7×` faster), persisted `.rq4` cache survives JSON reload (`41.0 µs` warm load), and parallel sync verified 100% deterministic across 24-file test suites and `106`-file self-dogfooding (`849` symbols, `AgentShield` `PASS (clean)` across `1,215` nodes, `doctor` 7/7 clean).
 
 ## v16 → v17 (`v0.3.0`): Hybrid Graph+RAG Fusion & Track 26 (`Tri-Graph`, `Int8` HNSW, `ArchRAG` Communities, `PCST`/`PathRAG`, `Global`/`DRIFT`)
 

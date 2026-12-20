@@ -24,7 +24,7 @@ use crate::io::json::JsonValue;
 use crate::model::{NodeDraft, NodeId, NodeKind, SourceTrust, Timestamp};
 use crate::retrieval::QueryRequest;
 
-/// Supported AI coding agent harnesses for automated hook config generation.
+/// Supported AI coding agent harnesses for automated hook & MCP config generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HarnessTarget {
     /// Anthropic Claude Code (`.claude/settings.json`).
@@ -33,16 +33,30 @@ pub enum HarnessTarget {
     CodexCli,
     /// `OpenCode` (`.opencode/hooks.json`).
     OpenCode,
+    /// Cursor IDE (`.cursor/hooks.json` & `.cursor/mcp.json`).
+    Cursor,
 }
 
 impl HarnessTarget {
-    /// Parses a CLI target label (`claude`, `codex`, `opencode`).
+    /// Parses a CLI target label (`claude`, `codex`, `opencode`, `cursor`).
     #[must_use]
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
             "codex" | "codex-cli" => Self::CodexCli,
             "opencode" | "open-code" => Self::OpenCode,
+            "cursor" => Self::Cursor,
             _ => Self::ClaudeCode,
+        }
+    }
+
+    /// Canonical lowercase target name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude",
+            Self::CodexCli => "codex",
+            Self::OpenCode => "opencode",
+            Self::Cursor => "cursor",
         }
     }
 }
@@ -564,7 +578,7 @@ pub fn generate_harness_hooks_config(
     let end_cmd = format!("{binary_path} hook session-end {project_id}");
 
     let end_key = match target {
-        HarnessTarget::ClaudeCode => "Stop",
+        HarnessTarget::ClaudeCode | HarnessTarget::Cursor => "Stop",
         HarnessTarget::CodexCli | HarnessTarget::OpenCode => "SessionEnd",
     };
 
@@ -576,6 +590,35 @@ pub fn generate_harness_hooks_config(
             ("PreCompact", hook_entry(compact_cmd)),
             (end_key, hook_entry(end_cmd)),
         ]),
+    )])
+    .to_json_string()
+}
+
+/// Generates a ready-to-paste MCP server configuration JSON block for Claude Code, Codex,
+/// `OpenCode`, or Cursor wiring `agent-wiki mcp` with store and optional 4-bit `.m2v4` model paths.
+#[must_use]
+pub fn generate_mcp_server_config(
+    binary_path: &str,
+    db_path: &str,
+    model_path: Option<&str>,
+) -> String {
+    let mut env_fields = vec![("AGENT_WIKI_DB", JsonValue::String(db_path.to_string()))];
+    if let Some(m) = model_path {
+        env_fields.push(("AGENT_WIKI_M2V", JsonValue::String(m.to_string())));
+    }
+    JsonValue::object(vec![(
+        "mcpServers",
+        JsonValue::object(vec![(
+            "agent-wiki",
+            JsonValue::object(vec![
+                ("command", JsonValue::String(binary_path.to_string())),
+                (
+                    "args",
+                    JsonValue::Array(vec![JsonValue::String("mcp".to_string())]),
+                ),
+                ("env", JsonValue::object(env_fields)),
+            ]),
+        )]),
     )])
     .to_json_string()
 }

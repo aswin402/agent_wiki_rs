@@ -28,9 +28,9 @@ pub use dox::{
 };
 pub use hooks::{
     HarnessTarget, ObservationOutcome, PreCompactReport, PreCompactRequest, SessionEndReport,
-    ToolObservation, append_observation_jsonl, generate_harness_hooks_config, hook_observe,
-    hook_pre_compact, hook_session_end, hook_session_end_with_observations, hook_session_start,
-    read_observations_jsonl,
+    ToolObservation, append_observation_jsonl, generate_harness_hooks_config,
+    generate_mcp_server_config, hook_observe, hook_pre_compact, hook_session_end,
+    hook_session_end_with_observations, hook_session_start, read_observations_jsonl,
 };
 pub use http::HttpEmbedder;
 pub use json::JsonValue;

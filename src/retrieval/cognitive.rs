@@ -6,6 +6,7 @@
 //! 5. Bayesian Decision-Theoretic Expected Utility Routing (`rel^eta * bandit^kappa`) + Pitfalls
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::graph::{CommunityHierarchy, ConflictAlert, HypergraphStore};
 use crate::model::{NodeId, NodeKind, NodeStatus, RoutingMode, TemporalQuery, Timestamp};
@@ -13,6 +14,7 @@ use crate::retrieval::hypergraph_ppr::{
     HypergraphCache, HypergraphPprConfig, run_hypergraph_diffusion_cached,
 };
 use crate::retrieval::lexical::{Embedder, LexicalIndex, NoopEmbedder};
+use crate::retrieval::model2vec::Model2VecModel;
 use crate::retrieval::packer::{ContextPacket, PackerConfig, pack_context_for_agent};
 use crate::retrieval::semantic::{LocalSemanticIndex, expand_dev_synonym_terms_with_coverage};
 use crate::retrieval::session_search::SessionIndex;
@@ -227,6 +229,8 @@ pub struct RetrievalEngine {
     pub vector_index: HnswIndex,
     /// Pure-`std` Extended `RaBitQ-4bit` (`WHT` + 1-bit POPCNT + 4-bit codes) HNSW ANN index.
     pub rabitq_index: Rabitq4BitHnswIndex,
+    /// Optional attached 4-bit `Model2Vec` static neural embedder shared across CLI/MCP/Web/GraphRAG.
+    pub local_embedder: Option<Arc<Model2VecModel>>,
     /// Revision-, ACL-, and TTL-synced Attributed Community Hierarchy cache for Global/DRIFT `GraphRAG`.
     pub community_cache: Option<CachedCommunityHierarchy>,
 }
@@ -250,13 +254,19 @@ impl RetrievalEngine {
             session_cache: SessionIndex::new(),
             vector_index: HnswIndex::default(),
             rabitq_index: Rabitq4BitHnswIndex::default(),
+            local_embedder: None,
             community_cache: None,
         }
     }
 
-    /// Runs the 5-stage retrieval pipeline using the default zero-dependency embedder.
+    /// Runs the 5-stage retrieval pipeline using the attached 4-bit `Model2Vec` embedder if present,
+    /// or the default zero-dependency embedder otherwise.
     pub fn search(&mut self, store: &HypergraphStore, req: &QueryRequest) -> RetrievalResult {
-        self.search_with_embedder(store, req, &NoopEmbedder)
+        if let Some(m) = self.local_embedder.clone() {
+            self.search_with_embedder(store, req, m.as_ref())
+        } else {
+            self.search_with_embedder(store, req, &NoopEmbedder)
+        }
     }
 
     /// Runs the 5-stage retrieval pipeline with an optional external [`Embedder`].
@@ -573,6 +583,41 @@ impl RetrievalEngine {
                 .total_cmp(&a.score)
                 .then_with(|| a.node_id.cmp(&b.node_id))
         });
+
+        // Stage 3B: Single-Speaker Conversational Ownership Boost & 4-Bit Token-Level `ColBERT MaxSim` Reranking.
+        if !procedural_only && scored.len() >= 2 {
+            apply_single_speaker_ownership_boost(store, &req.query, &mut scored);
+
+            if q_emb.is_some() {
+                let pool_n = scored.len().min(20);
+                let doc_texts: Vec<&str> = scored[..pool_n]
+                    .iter()
+                    .map(|item| {
+                        store
+                            .node(item.node_id)
+                            .map_or("", |n| n.content.full.as_str())
+                    })
+                    .collect();
+                if let Some(ms_scores) = embedder.maxsim_batch(&req.query, &doc_texts) {
+                    let max_ms = ms_scores.iter().copied().fold(0.0_f64, f64::max);
+                    if max_ms > 0.05 {
+                        for (item, &ms) in scored[..pool_n].iter_mut().zip(ms_scores.iter()) {
+                            let ms_rel = (ms / max_ms).clamp(0.0, 1.0);
+                            let ms_signal = (0.55 * ms + 0.45 * ms_rel).clamp(0.0, 1.0);
+                            // Smooth scale-invariant multiplicative rerank (`0.84x .. 1.16x`):
+                            // lifts sharp token-level exact/synonym matches inside long multi-topic turns!
+                            item.score *= 0.84 + 0.32 * ms_signal;
+                        }
+                    }
+                }
+            }
+
+            scored.sort_by(|a, b| {
+                b.score
+                    .total_cmp(&a.score)
+                    .then_with(|| a.node_id.cmp(&b.node_id))
+            });
+        }
         scored.truncate(req.top_k);
 
         // O(1) slot-indexed conflict check ONLY on strongly matched top facts (zero O(N) full scan!).
@@ -678,6 +723,118 @@ impl RetrievalEngine {
             req.agent_id.as_deref(),
         )
     }
+}
+
+/// Applies a gentle ownership boost when a multi-party dialogue query explicitly targets
+/// a single known conversational speaker (e.g., `"What did Caroline paint?"`), preventing
+/// vocative greetings inside the other speaker's turns (`"Thanks, Caroline!"`) from
+/// overshadowing the named speaker's own turns. No-op for single-user or multi-speaker queries.
+fn apply_single_speaker_ownership_boost(
+    store: &HypergraphStore,
+    query: &str,
+    scored: &mut [ScoredNode],
+) {
+    let pool_n = scored.len().min(40);
+    let mut speakers: BTreeSet<String> = BTreeSet::new();
+    for item in &scored[..pool_n] {
+        if let Some(node) = store.node(item.node_id)
+            && let Some(spk) = extract_turn_speaker(&node.title)
+        {
+            speakers.insert(spk);
+        }
+    }
+    if speakers.len() < 2 {
+        return;
+    }
+
+    let q_words: BTreeSet<String> = query
+        .split_whitespace()
+        .map(|w| {
+            let clean = w.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'');
+            let clean = clean.strip_suffix("'s").unwrap_or(clean);
+            clean.to_ascii_lowercase()
+        })
+        .filter(|w| w.len() >= 2)
+        .collect();
+
+    let mentioned: Vec<&String> = speakers.iter().filter(|s| q_words.contains(*s)).collect();
+    if mentioned.len() != 1 {
+        return;
+    }
+    let target = mentioned[0].as_str();
+
+    for item in &mut scored[..pool_n] {
+        let Some(node) = store.node(item.node_id) else {
+            continue;
+        };
+        let Some(turn_spk) = extract_turn_speaker(&node.title) else {
+            continue;
+        };
+        if turn_spk == target {
+            item.score *= 1.07;
+        } else {
+            let body_l = node.content.full.to_ascii_lowercase();
+            let mentions_target = contains_ascii_word(&body_l, target);
+            let only_vocative = mentions_target && is_likely_vocative_address(&body_l, target);
+            if !mentions_target || only_vocative {
+                item.score *= 0.94;
+            }
+        }
+    }
+}
+
+/// Extracts a named conversational speaker from `"{Speaker} (t=...)"` titles, ignoring generic roles.
+pub(crate) fn extract_turn_speaker(title: &str) -> Option<String> {
+    let (prefix, rest) = title.split_once(" (t=")?;
+    if !rest.ends_with(')') {
+        return None;
+    }
+    let spk = prefix.trim().to_ascii_lowercase();
+    if spk.len() < 2
+        || matches!(
+            spk.as_str(),
+            "user" | "assistant" | "system" | "tool" | "human" | "agent" | "bot" | "ai"
+        )
+    {
+        return None;
+    }
+    Some(spk)
+}
+
+fn contains_ascii_word(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    let mut start = 0_usize;
+    while let Some(pos) = haystack[start..].find(needle) {
+        let abs = start + pos;
+        let left_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
+        let end = abs + needle.len();
+        let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        start = abs + 1;
+    }
+    false
+}
+
+/// Heuristic detecting vocative greetings (`"Thanks, Melanie!"`, `"Hey Caroline,"`, `"Yep, Mel!"`)
+/// where the addressee's name appears solely as direct address while the speaker talks about themselves.
+fn is_likely_vocative_address(body_lower: &str, name: &str) -> bool {
+    let comma_name = format!(", {name}");
+    let hey_name = format!("hey {name}");
+    let hi_name = format!("hi {name}");
+    let thanks_name = format!("thanks {name}");
+    let name_excl = format!("{name}!");
+    let name_comma = format!("{name},");
+    body_lower.contains(&comma_name)
+        || body_lower.contains(&hey_name)
+        || body_lower.contains(&hi_name)
+        || body_lower.contains(&thanks_name)
+        || body_lower.starts_with(&name_excl)
+        || body_lower.starts_with(&name_comma)
 }
 
 /// Lightweight deterministic detector for troubleshooting / procedural / action queries.

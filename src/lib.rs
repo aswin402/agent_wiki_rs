@@ -977,6 +977,84 @@ impl AgentWiki {
         count
     }
 
+    /// Attaches a 4-bit [`retrieval::Model2VecModel`] to `self.engine`, loading the companion
+    /// `.rq4` 4-bit `RaBitQ` HNSW binary cache in `< 5 ms` when its store revision and model
+    /// fingerprint match (or rebuilding & atomically saving `.rq4` otherwise).
+    ///
+    /// Returns `(indexed_vectors, cache_hit)`.
+    pub fn attach_local_model2vec(
+        &mut self,
+        model: retrieval::Model2VecModel,
+        rq4_cache_path: Option<&Path>,
+    ) -> Result<(usize, bool)> {
+        let content_fp = self.store.active_content_fingerprint();
+        let fp = model2vec_fingerprint(&model);
+        let mut cache_hit = false;
+
+        if let Some(path) = rq4_cache_path
+            && path.exists()
+            && let Ok((idx, cached_rev, cached_fp)) = retrieval::Rabitq4BitHnswIndex::load_rq4(path)
+            && cached_rev == content_fp
+            && cached_fp == fp
+            && idx.dim() == model.dim()
+        {
+            self.engine.rabitq_index = idx;
+            cache_hit = true;
+        }
+
+        let count = if cache_hit {
+            self.engine.rabitq_index.len()
+        } else {
+            let n = self.index_rabitq_4bit_with_embedder(&model);
+            if let Some(path) = rq4_cache_path {
+                let _ = self.engine.rabitq_index.save_rq4(path, content_fp, fp);
+            }
+            n
+        };
+
+        self.engine.local_embedder = Some(std::sync::Arc::new(model));
+        Ok((count, cache_hit))
+    }
+
+    /// Discovers a local 4-bit `Model2Vec` model from `AGENT_WIKI_M2V` (supports `.m2v4` file or
+    /// `HuggingFace` model dir) or a sibling `model.m2v4` next to `db_path`.
+    #[must_use]
+    pub fn discover_local_model2vec(db_path: &Path) -> Option<retrieval::Model2VecModel> {
+        if let Ok(raw) = std::env::var("AGENT_WIKI_M2V") {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                let p = Path::new(trimmed);
+                if p.is_dir() {
+                    if let Ok(m) = retrieval::Model2VecModel::load_dir(p) {
+                        return Some(m);
+                    }
+                } else if p.exists()
+                    && let Ok(m) = retrieval::Model2VecModel::load_q4(p)
+                {
+                    return Some(m);
+                }
+            }
+        }
+        let sibling = db_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("model.m2v4");
+        if sibling.exists() {
+            return retrieval::Model2VecModel::load_q4(&sibling).ok();
+        }
+        None
+    }
+
+    /// Automatically discovers and attaches any local 4-bit `Model2Vec` model + companion `.rq4`
+    /// HNSW binary cache for `db_path`. Returns `Some((model_name, vec_count, cache_hit))` if attached.
+    pub fn auto_attach_local_model2vec(&mut self, db_path: &Path) -> Option<(String, usize, bool)> {
+        let model = Self::discover_local_model2vec(db_path)?;
+        let name = model.model_name().to_string();
+        let rq4_path = db_path.with_extension("rq4");
+        let (count, hit) = self.attach_local_model2vec(model, Some(&rq4_path)).ok()?;
+        Some((name, count, hit))
+    }
+
     /// Runs the `MemR³` reflective evidence-gap retrieval & in-domain abstention controller.
     #[must_use]
     pub fn memr3(&mut self, query: &str, now: Timestamp, cfg: &MemR3Config) -> MemR3Result {
@@ -1005,4 +1083,23 @@ impl AgentWiki {
     pub fn export_wiki(&self, dir: impl AsRef<Path>) -> Result<usize> {
         io::export_markdown_wiki(&self.store, dir)
     }
+}
+
+pub(crate) fn model2vec_fingerprint(model: &retrieval::Model2VecModel) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in model.model_name().as_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    for v in [
+        model.vocab_size() as u64,
+        model.dim() as u64,
+        model.weight_bytes() as u64,
+    ] {
+        for b in v.to_le_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h
 }

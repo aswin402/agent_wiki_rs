@@ -92,6 +92,46 @@ pub fn run_mcp_stdio(
     manifest: &mut SyncManifest,
     snapshot_path: Option<&Path>,
 ) -> Result<()> {
+    // Auto-attach local 4-bit `Model2Vec` (`AGENT_WIKI_M2V` or sibling `.agent_wiki/model.m2v4`)
+    // plus persistent `.rq4` 4-bit `RaBitQ` HNSW cache if not already loaded!
+    if engine.local_embedder.is_none()
+        && let Some(snap) = snapshot_path
+        && let Some(model) = crate::AgentWiki::discover_local_model2vec(snap)
+    {
+        let rq4_path = snap.with_extension("rq4");
+        let content_fp = store.active_content_fingerprint();
+        let fp = crate::model2vec_fingerprint(&model);
+        let mut cache_hit = false;
+        if rq4_path.exists()
+            && let Ok((idx, cached_rev, cached_fp)) =
+                crate::retrieval::Rabitq4BitHnswIndex::load_rq4(&rq4_path)
+            && cached_rev == content_fp
+            && cached_fp == fp
+            && idx.dim() == model.dim()
+        {
+            engine.rabitq_index = idx;
+            cache_hit = true;
+        }
+        if !cache_hit {
+            engine.rabitq_index.clear();
+            for node in store.nodes() {
+                if node.status != crate::model::NodeStatus::Active {
+                    continue;
+                }
+                let text = if node.title.contains("(t=") {
+                    node.content.full.clone()
+                } else {
+                    format!("{}\n{}", node.title, node.content.full)
+                };
+                if let Some(v) = crate::retrieval::Embedder::embed(&model, &text) {
+                    engine.rabitq_index.upsert(node.id, &v);
+                }
+            }
+            let _ = engine.rabitq_index.save_rq4(&rq4_path, content_fp, fp);
+        }
+        engine.local_embedder = Some(std::sync::Arc::new(model));
+    }
+
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();

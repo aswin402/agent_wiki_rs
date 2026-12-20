@@ -580,7 +580,28 @@ pub struct FourBitNeuralFrontierSummary {
     pub bmw_blocks_skipped: usize,
 }
 
-/// Complete 27-track benchmark summary.
+/// Track 28 (`v0.5.0`) production frontier validation: 4-bit token-level `ColBERT MaxSim`
+/// reranking, `MemR³` SPO co-occurrence abstention, rich code-symbol bodies (`const`/`struct`/
+/// `enum`/`Default`), persistent `.rq4` 4-bit HNSW caching, parallel sync determinism & hot-path WAND.
+#[derive(Debug, Clone)]
+pub struct ProductionFrontierV050Summary {
+    /// Whether 4-bit `ColBERT MaxSim` reranking recovers a diluted multi-topic match above distractors.
+    pub maxsim_rerank_ok: bool,
+    /// Accuracy of `MemR³` SPO abstention across 5 traps (speaker-swap, 30-gallon numeric, CamelCase brand, comparative branch + answerable control).
+    pub spo_abstention_acc: f64,
+    /// Whether rich code-symbol extraction surfaces `const` literals, `struct` fields, `enum` variants & `impl Default` values directly in `pack`.
+    pub rich_symbol_bodies_ok: bool,
+    /// Persistent `.rq4` 4-bit HNSW binary cache load latency in microseconds + bit-identical search verification.
+    pub rq4_cache_load_us: f64,
+    /// Whether `.rq4` cache hit returned bit-identical search results with `cache_hit = true`.
+    pub rq4_cache_exact: bool,
+    /// Whether pure-`std` `std::thread::scope` parallel sync is 100% deterministic across repeated runs on 24 files.
+    pub parallel_sync_deterministic: bool,
+    /// Whether hot-path `Block-Max WAND` on `>= 2,048` docs preserves exact top-1 retrieval inside `score_query_fast`.
+    pub hotpath_wand_exact: bool,
+}
+
+/// Complete 28-track benchmark summary.
 #[derive(Debug, Clone)]
 pub struct BenchmarkSummary {
     /// Track 1 rows.
@@ -639,9 +660,11 @@ pub struct BenchmarkSummary {
     pub track26_hybrid_graph_rag: HybridGraphRagSummary,
     /// Track 27 `v0.4.0` 4-Bit Quantized Neural & Frontier IR (`Model2Vec-Q4`, `RaBitQ-4bit`, `MUVERA`, `TemporalAnchor`, `MemR³`, `PageIndex`, `BMW`).
     pub track27_four_bit_frontier: FourBitNeuralFrontierSummary,
+    /// Track 28 `v0.5.0` Production Frontier (4-Bit `MaxSim`, `MemR³` SPO, Rich Symbol Bodies, `.rq4` Cache, Parallel Sync & Hot-Path WAND).
+    pub track28_v050_production: ProductionFrontierV050Summary,
 }
 
-/// Runs the entire 27-track benchmark suite comparing baselines against `AgentWiki`.
+/// Runs the entire 28-track benchmark suite comparing baselines against `AgentWiki`.
 #[must_use]
 pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSummary {
     let track1_multihop = run_track1_multihop(weights, label);
@@ -672,6 +695,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
     let track25_autonomous_scale = run_track25_autonomous_loop_scale(weights);
     let track26_hybrid_graph_rag = run_track26_hybrid_graph_rag(weights);
     let track27_four_bit_frontier = run_track27_four_bit_frontier(weights);
+    let track28_v050_production = run_track28_v050_production(weights);
 
     BenchmarkSummary {
         track1_multihop,
@@ -702,6 +726,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         track25_autonomous_scale,
         track26_hybrid_graph_rag,
         track27_four_bit_frontier,
+        track28_v050_production,
     }
 }
 
@@ -7332,5 +7357,207 @@ fn run_track27_four_bit_frontier(weights: RetrievalWeights) -> FourBitNeuralFron
         pageindex_tree_ok,
         bmw_score_exact,
         bmw_blocks_skipped,
+    }
+}
+
+fn run_track28_v050_production(weights: RetrievalWeights) -> ProductionFrontierV050Summary {
+    use std::fs;
+
+    use crate::AgentWiki;
+    use crate::model::NodeDraft;
+    use crate::retrieval::{MemR3Action, MemR3Config, Model2VecModel, assess_evidence_abstention};
+
+    let synth_vec = |seed: u64, dim: usize| -> Vec<f32> {
+        let mut x = seed ^ 0x9E37_79B9_7F4A_7C15;
+        let mut v = Vec::with_capacity(dim);
+        for _ in 0..dim {
+            x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            let u = ((x >> 40) as f32 / (1_u32 << 24) as f32) * 2.0 - 1.0;
+            v.push(u);
+        }
+        v
+    };
+
+    // 1. 4-Bit Token-Level ColBERT MaxSim reranking recovers sharp multi-topic match.
+    let dim = 64_usize;
+    let vocab: Vec<(String, Vec<f32>)> = [
+        "ceramics",
+        "kiln",
+        "glaze",
+        "weather",
+        "groceries",
+        "commute",
+        "traffic",
+        "weekend",
+        "meeting",
+        "schedule",
+        "pottery",
+        "caroline",
+        "melanie",
+        "adoption",
+        "camping",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, w)| ((*w).to_string(), synth_vec((i as u64 + 1) * 733, dim)))
+    .collect();
+    let m2v = Model2VecModel::from_vocab_and_f32("t28-q4", vocab, true).expect("m2v");
+    let ms = m2v.maxsim_scores(
+        "ceramics kiln glaze",
+        &[
+            "weather groceries commute traffic weekend meeting schedule",
+            "weather groceries commute traffic weekend ceramics kiln glaze schedule",
+        ],
+    );
+    let maxsim_rerank_ok = ms[1] > ms[0] + 0.35;
+
+    // 2. MemR3 SPO Co-Occurrence Abstention (5 real trap/control checks).
+    let mut wiki_spo = AgentWiki::with_weights(weights);
+    let now = Timestamp(1_000);
+    let n_car = wiki_spo.store.insert_raw_node(NodeDraft::new(
+        NodeKind::Fact,
+        "Caroline (t=100)",
+        "Caroline: Thanks Melanie! I am researching adoption agencies for summer.",
+        Timestamp(100),
+    ));
+    let _ = wiki_spo.store.insert_raw_node(NodeDraft::new(
+        NodeKind::Fact,
+        "Melanie (t=101)",
+        "Melanie: My kids and I went camping at Pine Lake and built a Ferrari model.",
+        Timestamp(101),
+    ));
+    let _ = wiki_spo.store.insert_raw_node(NodeDraft::new(
+        NodeKind::Fact,
+        "Caroline (t=102)",
+        "Caroline: I bought an iPhone and a 20-gallon tank.",
+        Timestamp(102),
+    ));
+    let _ = wiki_spo.store.insert_raw_node(NodeDraft::new(
+        NodeKind::Fact,
+        "Melanie (t=103)",
+        "Melanie: Your aquarium setup sounds neat, Caroline!",
+        Timestamp(103),
+    ));
+    let mut spo_ok = 0_usize;
+    if wiki_spo
+        .memr3(
+            "What are Caroline's plans for adoption?",
+            now,
+            &MemR3Config::default(),
+        )
+        .action
+        == MemR3Action::Answer
+    {
+        spo_ok += 1;
+    }
+    for trap in [
+        "What are Melanie's plans for adoption?",
+        "How many fish are in my 30-gallon tank?",
+        "When did my iPad case arrive?",
+        "Which model did I finish first, the Ferrari or the Porsche?",
+    ] {
+        if assess_evidence_abstention(&wiki_spo.store, trap, &[n_car], false, 0.50).should_abstain {
+            spo_ok += 1;
+        }
+    }
+    let spo_abstention_acc = spo_ok as f64 / 5.0;
+
+    // 3. Rich Code-Symbol Body Extraction (`const` + `struct` + `enum` + `impl Default`) +
+    //    Pure-std `std::thread::scope` Parallel Sync Determinism over 24 generated files!
+    let tmp_root = std::env::temp_dir().join(format!("agent_wiki_t28_sync_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp_root);
+    fs::create_dir_all(tmp_root.join("src")).expect("mkdir src");
+    fs::write(
+        tmp_root.join("src/config.rs"),
+        "pub const CACHE_MAGIC: &[u8; 4] = b\"RQ4H\";\n\
+         pub struct EngineLimits {\n    pub max_hops: usize,\n    pub beam_width: usize,\n}\n\
+         impl Default for EngineLimits {\n    fn default() -> Self {\n        Self { max_hops: 3, beam_width: 48 }\n    }\n}\n\
+         pub enum GateVerdict {\n    Allow,\n    Abstain,\n}\n",
+    )
+    .expect("write config.rs");
+    for i in 0..23_usize {
+        fs::write(
+            tmp_root.join(format!("src/mod_{i:02}.rs")),
+            format!(
+                "//! Auto module {i}.\npub const MOD_{i}_LIMIT: usize = {};\npub fn compute_{i}(x: usize) -> usize {{ x + {i} }}\n",
+                i * 10 + 7
+            ),
+        )
+        .expect("write mod");
+    }
+
+    let mut w_sync1 = AgentWiki::with_weights(weights);
+    let r1 = w_sync1.sync_dir(&tmp_root, now).expect("sync1");
+    let mut w_sync2 = AgentWiki::with_weights(weights);
+    let r2 = w_sync2.sync_dir(&tmp_root, now).expect("sync2");
+    let _ = fs::remove_dir_all(&tmp_root);
+
+    let titles1: Vec<String> = w_sync1.store.nodes().map(|n| n.title.clone()).collect();
+    let titles2: Vec<String> = w_sync2.store.nodes().map(|n| n.title.clone()).collect();
+    let parallel_sync_deterministic =
+        r1 == r2 && w_sync1.store.node_count() == w_sync2.store.node_count() && titles1 == titles2;
+
+    let packed = w_sync1.pack(
+        &QueryRequest::current(
+            "EngineLimits default max_hops beam_width CACHE_MAGIC GateVerdict",
+            now,
+        ),
+        900,
+    );
+    let rich_symbol_bodies_ok = packed.rendered.contains("max_hops: 3")
+        && packed.rendered.contains("beam_width: 48")
+        && (packed.rendered.contains("RQ4H") || packed.rendered.contains("Abstain"));
+
+    // 4. Persistent `.rq4` 4-Bit RaBitQ HNSW Binary Cache round-trip & warm-start hit.
+    let rq4_path = std::env::temp_dir().join(format!("agent_wiki_t28_{}.rq4", std::process::id()));
+    let _ = fs::remove_file(&rq4_path);
+    let (n1, hit1) = wiki_spo
+        .attach_local_model2vec(m2v.clone(), Some(&rq4_path))
+        .expect("build rq4");
+    let q_res_1 = wiki_spo.search(&QueryRequest::current("Caroline adoption", now).with_top_k(3));
+    let mut wiki_spo2 = wiki_spo.clone();
+    wiki_spo2.engine.rabitq_index.clear();
+    wiki_spo2.engine.local_embedder = None;
+    let t_load = Instant::now();
+    let (n2, hit2) = wiki_spo2
+        .attach_local_model2vec(m2v, Some(&rq4_path))
+        .expect("load rq4");
+    let rq4_cache_load_us = t_load.elapsed().as_micros().max(1) as f64;
+    let _ = fs::remove_file(&rq4_path);
+    let q_res_2 = wiki_spo2.search(&QueryRequest::current("Caroline adoption", now).with_top_k(3));
+    let rq4_cache_exact = !hit1 && hit2 && n1 == n2 && q_res_1.ranked == q_res_2.ranked;
+
+    // 5. Hot-path Block-Max WAND inside `score_query_fast` on >= 2,048 docs.
+    let mut wiki_hot = AgentWiki::with_weights(weights);
+    let mut needle_id = NodeId(0);
+    for i in 0..2_200_u64 {
+        let body = if i == 1_337 {
+            "Quantum hypergraph photon_beacon verifier checksum ledger".to_string()
+        } else {
+            format!("Ordinary archived operational log record entry number {i}")
+        };
+        let id = wiki_hot.store.insert_raw_node(NodeDraft::new(
+            NodeKind::Fact,
+            format!("Record {i}"),
+            body,
+            Timestamp(100 + i),
+        ));
+        if i == 1_337 {
+            needle_id = id;
+        }
+    }
+    let hot_res = wiki_hot.search(
+        &QueryRequest::current("photon_beacon verifier checksum", Timestamp(3_000)).with_top_k(5),
+    );
+    let hotpath_wand_exact = hot_res.ranked.first().map(|s| s.node_id) == Some(needle_id);
+
+    ProductionFrontierV050Summary {
+        maxsim_rerank_ok,
+        spo_abstention_acc,
+        rich_symbol_bodies_ok,
+        rq4_cache_load_us,
+        rq4_cache_exact,
+        parallel_sync_deterministic,
+        hotpath_wand_exact,
     }
 }

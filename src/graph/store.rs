@@ -147,6 +147,32 @@ impl HypergraphStore {
         self.revision
     }
 
+    /// Computes a deterministic content fingerprint across all active nodes (invariant across
+    /// JSON snapshot save/reload cycles) for keying persistent vector caches such as `.rq4`.
+    #[must_use]
+    pub fn active_content_fingerprint(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix = |acc: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *acc ^= u64::from(b);
+                *acc = acc.wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        for node in self.nodes.values() {
+            if node.status != NodeStatus::Active {
+                continue;
+            }
+            mix(&mut h, &node.id.0.to_le_bytes());
+            mix(&mut h, node.title.as_bytes());
+            mix(&mut h, &(node.content.full.len() as u64).to_le_bytes());
+            mix(
+                &mut h,
+                node.content.full.as_bytes().get(..32).unwrap_or(&[]),
+            );
+        }
+        h
+    }
+
     /// Returns a node by ID.
     #[must_use]
     pub fn node(&self, id: NodeId) -> Option<&Node> {

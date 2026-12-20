@@ -156,42 +156,80 @@ pub fn sync_directory(
         },
     };
 
-    for (rel_path, abs_path) in files {
-        let Ok(raw) = fs::read_to_string(&abs_path) else {
-            continue;
-        };
-        let hash = fnv1a_64(raw.as_bytes());
-        if let Some(&(prev_hash, existing_id)) = state.manifest.entries.get(&rel_path)
-            && prev_hash == hash
-            && state.store.node(existing_id).is_some()
-        {
-            state.report.files_skipped += 1;
-            continue;
-        }
+    // Pass 1A: Read, content-hash, and parse changed files in parallel via pure-`std`
+    // `std::thread::scope`, then apply all mutations in exact path-sorted order for 100%
+    // bit-for-bit determinism (`NodeId`s, hyperedges, and manifest identical to sequential!).
+    let existing_hashes: BTreeMap<String, u64> = state
+        .manifest
+        .entries
+        .iter()
+        .filter(|&(_, &(_, nid))| state.store.node(nid).is_some())
+        .map(|(rel, &(h, _))| (rel.clone(), h))
+        .collect();
 
-        let path_ref = Path::new(&rel_path);
-        let is_markdown = path_ref
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
+    let prepared = parse_files_parallel(&files, &existing_hashes);
 
-        if is_markdown {
-            sync_markdown_file(&mut state, &rel_path, &raw, hash);
-        } else if is_llms_txt_file(path_ref) {
-            sync_llms_txt_file(&mut state, &rel_path, &raw, hash);
-        } else if is_openapi_file(path_ref) {
-            if let Some(parsed_oa) = parse_openapi_spec(&rel_path, &raw) {
-                sync_openapi_file(&mut state, &rel_path, &parsed_oa, hash);
+    // Pass 1B: Deterministic sequential mutation in sorted relative-path order.
+    for work in prepared {
+        match work {
+            PreparedFileWork::Unreadable => {}
+            PreparedFileWork::Skipped => {
+                state.report.files_skipped += 1;
             }
-        } else if is_ipynb_file(path_ref) {
-            if let Some(parsed_nb) = parse_ipynb(&rel_path, &raw) {
-                sync_ipynb_file(&mut state, &rel_path, &parsed_nb, hash);
+            PreparedFileWork::Markdown {
+                rel_path,
+                raw,
+                hash,
+            } => {
+                sync_markdown_file(&mut state, &rel_path, &raw, hash);
             }
-        } else if is_sql_file(path_ref) {
-            sync_sql_file(&mut state, &rel_path, &raw, hash);
-        } else if let Some(parsed_art) = parse_artifact_file(&rel_path, &raw) {
-            sync_artifact_file(&mut state, &rel_path, &parsed_art, hash);
-        } else if let Some(parsed_code) = parse_code_file(&rel_path, &raw) {
-            sync_code_file(&mut state, &rel_path, &raw, &parsed_code, hash);
+            PreparedFileWork::LlmsTxt {
+                rel_path,
+                raw,
+                hash,
+            } => {
+                sync_llms_txt_file(&mut state, &rel_path, &raw, hash);
+            }
+            PreparedFileWork::OpenApi {
+                rel_path,
+                parsed,
+                hash,
+            } => {
+                sync_openapi_file(&mut state, &rel_path, &parsed, hash);
+            }
+            PreparedFileWork::Ipynb {
+                rel_path,
+                parsed,
+                hash,
+            } => {
+                sync_ipynb_file(&mut state, &rel_path, &parsed, hash);
+            }
+            PreparedFileWork::Sql {
+                rel_path,
+                raw,
+                hash,
+            } => {
+                sync_sql_file(&mut state, &rel_path, &raw, hash);
+            }
+            PreparedFileWork::Artifact {
+                rel_path,
+                parsed,
+                hash,
+            } => {
+                sync_artifact_file(&mut state, &rel_path, &parsed, hash);
+            }
+            PreparedFileWork::Code {
+                rel_path,
+                raw,
+                parsed,
+                boundaries,
+                examples,
+                hash,
+            } => {
+                sync_code_file_preparsed(
+                    &mut state, &rel_path, &raw, &parsed, boundaries, examples, hash,
+                );
+            }
         }
     }
 
@@ -511,11 +549,13 @@ fn sync_markdown_file(state: &mut SyncState<'_>, rel_path: &str, raw: &str, hash
     state.report.files_synced += 1;
 }
 
-fn sync_code_file(
+fn sync_code_file_preparsed(
     state: &mut SyncState<'_>,
     rel_path: &str,
-    raw: &str,
+    _raw: &str,
     parsed: &crate::ingest::code_parser::ParsedCodeFile,
+    boundaries: Vec<crate::ingest::boundaries::BoundaryInterface>,
+    examples: Vec<crate::ingest::examples::TestExample>,
     hash: u64,
 ) {
     let mut body = format!(
@@ -528,11 +568,19 @@ fn sync_code_file(
     if !parsed.symbols.is_empty() {
         body.push_str("\n## Public Symbols\n");
         for sym in &parsed.symbols {
-            let _ = writeln!(
-                body,
-                "- `{}` `{}` ({rel_path}:{})",
-                sym.kind, sym.name, sym.line
-            );
+            if matches!(sym.kind, "const" | "static") {
+                let _ = writeln!(
+                    body,
+                    "- `{}` `{}` ({rel_path}:{}): `{}`",
+                    sym.kind, sym.name, sym.line, sym.signature
+                );
+            } else {
+                let _ = writeln!(
+                    body,
+                    "- `{}` `{}` ({rel_path}:{})",
+                    sym.kind, sym.name, sym.line
+                );
+            }
         }
     }
     if !parsed.imports.is_empty() {
@@ -598,30 +646,41 @@ fn sync_code_file(
     );
     register_path_keys(&mut state.title_or_path_index, rel_path, mod_id);
 
-    // Materialize grounded public symbols (`file:line`) linked via `CodeDefines` hyperedges.
-    for sym in parsed.symbols.iter().take(12) {
+    // Materialize grounded public symbols (`file:line`) with compact struct/enum/const/Default
+    // bodies linked via `CodeDefines` hyperedges so coding agents answer directly from packed context.
+    for sym in parsed.symbols.iter().take(24) {
         let loc = format!("{rel_path}:{}", sym.line);
+        let code_excerpt = if sym.body.is_empty() {
+            sym.signature.as_str()
+        } else {
+            sym.body.as_str()
+        };
         let sym_body = if sym.doc.is_empty() {
             format!(
-                "`{}` defined at `{loc}`:\n```text\n{}\n```",
-                sym.name, sym.signature
+                "`{}` ({}) defined at `{loc}`:\n```text\n{code_excerpt}\n```",
+                sym.name, sym.kind
             )
         } else {
             format!(
-                "{}\n\nDefined at `{loc}`:\n```text\n{}\n```",
-                sym.doc, sym.signature
+                "{}\n\nDefined at `{loc}`:\n```text\n{code_excerpt}\n```",
+                sym.doc
             )
         };
-        let sym_digest = format!(
-            "{} `{}` at `{loc}`{}",
-            sym.kind,
-            sym.name,
-            if sym.doc.is_empty() {
-                String::new()
-            } else {
-                format!(" — {}", sym.doc)
-            }
-        );
+        let inline_summary = compact_symbol_summary(sym, 180);
+        let sym_digest = if inline_summary.is_empty() {
+            format!(
+                "{} `{}` at `{loc}`{}",
+                sym.kind,
+                sym.name,
+                if sym.doc.is_empty() {
+                    String::new()
+                } else {
+                    format!(" — {}", sym.doc)
+                }
+            )
+        } else {
+            format!("{} `{}` at `{loc}`: {inline_summary}", sym.kind, sym.name)
+        };
         let sym_id = state.store.insert_raw_node(
             NodeDraft::new(NodeKind::Entity, sym.name.clone(), sym_body, state.now)
                 .with_digest(sym_digest)
@@ -671,7 +730,7 @@ fn sync_code_file(
     }
 
     // Extract external boundary interfaces (`CLI`, `HTTP`, `MCP`, `ENV`) with `file:line`.
-    for boundary in extract_boundaries(rel_path, raw) {
+    for boundary in boundaries {
         let b_title = format!("Boundary [{}] {}", boundary.kind.as_str(), boundary.name);
         let b_body = format!(
             "External `{}` boundary `{}` declared at `{}`.\n```text\n{}\n```",
@@ -714,10 +773,7 @@ fn sync_code_file(
     }
 
     // Extract runnable test-case usage examples (`Demonstrates` hyperedges, C3.2).
-    for ex in extract_test_examples(rel_path, parsed.language, raw)
-        .into_iter()
-        .take(12)
-    {
+    for ex in examples.into_iter().take(12) {
         let loc = format!("{}:{}", ex.file, ex.line);
         let mut ex_body = format!("Grounded usage example `{}` from `{loc}`.\n", ex.name);
         if !ex.exercised_symbols.is_empty() {
@@ -1291,6 +1347,195 @@ fn register_path_keys(index: &mut BTreeMap<String, NodeId>, rel: &str, id: NodeI
     if let Some(stem) = Path::new(&lower).file_stem().and_then(|s| s.to_str()) {
         index.entry(stem.to_string()).or_insert(id);
     }
+}
+
+enum PreparedFileWork {
+    Unreadable,
+    Skipped,
+    Markdown {
+        rel_path: String,
+        raw: String,
+        hash: u64,
+    },
+    LlmsTxt {
+        rel_path: String,
+        raw: String,
+        hash: u64,
+    },
+    OpenApi {
+        rel_path: String,
+        parsed: crate::ingest::examples::ParsedOpenApi,
+        hash: u64,
+    },
+    Ipynb {
+        rel_path: String,
+        parsed: crate::ingest::examples::ParsedNotebook,
+        hash: u64,
+    },
+    Sql {
+        rel_path: String,
+        raw: String,
+        hash: u64,
+    },
+    Artifact {
+        rel_path: String,
+        parsed: crate::ingest::artifacts::ParsedArtifact,
+        hash: u64,
+    },
+    Code {
+        rel_path: String,
+        raw: String,
+        parsed: crate::ingest::code_parser::ParsedCodeFile,
+        boundaries: Vec<crate::ingest::boundaries::BoundaryInterface>,
+        examples: Vec<crate::ingest::examples::TestExample>,
+        hash: u64,
+    },
+}
+
+fn parse_one_file(
+    rel_path: &str,
+    abs_path: &Path,
+    existing_hashes: &BTreeMap<String, u64>,
+) -> PreparedFileWork {
+    let Ok(raw) = fs::read_to_string(abs_path) else {
+        return PreparedFileWork::Unreadable;
+    };
+    let hash = fnv1a_64(raw.as_bytes());
+    if existing_hashes.get(rel_path).copied() == Some(hash) {
+        return PreparedFileWork::Skipped;
+    }
+
+    let path_ref = Path::new(rel_path);
+    let is_markdown = path_ref
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
+
+    if is_markdown {
+        PreparedFileWork::Markdown {
+            rel_path: rel_path.to_string(),
+            raw,
+            hash,
+        }
+    } else if is_llms_txt_file(path_ref) {
+        PreparedFileWork::LlmsTxt {
+            rel_path: rel_path.to_string(),
+            raw,
+            hash,
+        }
+    } else if is_openapi_file(path_ref) {
+        if let Some(parsed) = parse_openapi_spec(rel_path, &raw) {
+            PreparedFileWork::OpenApi {
+                rel_path: rel_path.to_string(),
+                parsed,
+                hash,
+            }
+        } else {
+            PreparedFileWork::Unreadable
+        }
+    } else if is_ipynb_file(path_ref) {
+        if let Some(parsed) = parse_ipynb(rel_path, &raw) {
+            PreparedFileWork::Ipynb {
+                rel_path: rel_path.to_string(),
+                parsed,
+                hash,
+            }
+        } else {
+            PreparedFileWork::Unreadable
+        }
+    } else if is_sql_file(path_ref) {
+        PreparedFileWork::Sql {
+            rel_path: rel_path.to_string(),
+            raw,
+            hash,
+        }
+    } else if let Some(parsed) = parse_artifact_file(rel_path, &raw) {
+        PreparedFileWork::Artifact {
+            rel_path: rel_path.to_string(),
+            parsed,
+            hash,
+        }
+    } else if let Some(parsed) = parse_code_file(rel_path, &raw) {
+        let boundaries = extract_boundaries(rel_path, &raw);
+        let examples = extract_test_examples(rel_path, parsed.language, &raw);
+        PreparedFileWork::Code {
+            rel_path: rel_path.to_string(),
+            raw,
+            parsed,
+            boundaries,
+            examples,
+            hash,
+        }
+    } else {
+        PreparedFileWork::Unreadable
+    }
+}
+
+/// Reads, hashes, and parses all candidate files using pure-`std` `std::thread::scope` workers,
+/// returning results in the **exact input order** for 100% deterministic store ingestion.
+fn parse_files_parallel(
+    files: &[(String, PathBuf)],
+    existing_hashes: &BTreeMap<String, u64>,
+) -> Vec<PreparedFileWork> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .clamp(1, 8);
+    if workers <= 1 || files.len() < 16 {
+        return files
+            .iter()
+            .map(|(rel, abs)| parse_one_file(rel, abs, existing_hashes))
+            .collect();
+    }
+
+    let chunk_size = files.len().div_ceil(workers);
+    let chunks: Vec<&[(String, PathBuf)]> = files.chunks(chunk_size).collect();
+    let chunk_outputs: Vec<Vec<PreparedFileWork>> = std::thread::scope(|s| {
+        let handles: Vec<_> = chunks
+            .into_iter()
+            .map(|chunk| {
+                s.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|(rel, abs)| parse_one_file(rel, abs, existing_hashes))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
+
+    let mut out = Vec::with_capacity(files.len());
+    for batch in chunk_outputs {
+        out.extend(batch);
+    }
+    out
+}
+
+fn compact_symbol_summary(
+    sym: &crate::ingest::code_parser::CodeSymbol,
+    max_chars: usize,
+) -> String {
+    if sym.body.is_empty() {
+        return String::new();
+    }
+    let flat: String = sym
+        .body
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && *l != "// ...")
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut out = String::new();
+    for (i, ch) in flat.chars().enumerate() {
+        if i >= max_chars {
+            out.push_str("...");
+            break;
+        }
+        out.push(ch);
+    }
+    out
 }
 
 pub(crate) fn fnv1a_64(bytes: &[u8]) -> u64 {

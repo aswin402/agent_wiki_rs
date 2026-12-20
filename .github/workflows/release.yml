@@ -1,4 +1,4 @@
-name: Release Prebuilt Binaries
+name: Release
 
 on:
   push:
@@ -8,12 +8,9 @@ on:
 permissions:
   contents: write
 
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
-  build:
-    name: Build (${{ matrix.target }})
+  build-release:
+    name: Build ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -22,10 +19,10 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             archive: tar.gz
-          - os: macos-14
+          - os: macos-latest
             target: aarch64-apple-darwin
             archive: tar.gz
-          - os: macos-14
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             archive: tar.gz
           - os: windows-latest
@@ -33,65 +30,48 @@ jobs:
             archive: zip
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
 
-      - name: Build release binaries
-        run: cargo build --release --target ${{ matrix.target }} --bins
+      - name: Cache Cargo build artifacts
+        uses: Swatinem/rust-cache@v2
 
-      - name: Package Unix tarball
+      - name: Build agent-wiki binary
+        run: cargo build --release --bin agent-wiki --target ${{ matrix.target }}
+
+      - name: Package Unix archive
         if: matrix.archive == 'tar.gz'
         shell: bash
         run: |
-          mkdir -p dist
-          cp target/${{ matrix.target }}/release/agent-wiki dist/
-          cp target/${{ matrix.target }}/release/agent-wiki-bench dist/
-          cp README.md LICENSE dist/ 2>/dev/null || cp README.md dist/
-          tar -czf "agent-wiki-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz" -C dist .
-          shasum -a 256 "agent-wiki-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz" > "agent-wiki-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz.sha256"
+          STAGE="agent-wiki-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          mkdir -p "$STAGE"
+          cp "target/${{ matrix.target }}/release/agent-wiki" "$STAGE/"
+          cp README.md LICENSE CHANGELOG.md "$STAGE/" 2>/dev/null || true
+          tar -czf "${STAGE}.tar.gz" "$STAGE"
+          sha256sum "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256"
 
       - name: Package Windows archive
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/agent-wiki.exe" dist/
-          Copy-Item "target/${{ matrix.target }}/release/agent-wiki-bench.exe" dist/
-          Copy-Item README.md dist/
-          $zipName = "agent-wiki-$($env:GITHUB_REF_NAME)-${{ matrix.target }}.zip"
-          Compress-Archive -Path dist/* -DestinationPath $zipName -Force
-          $hash = (Get-FileHash $zipName -Algorithm SHA256).Hash.ToLower()
-          "$hash  $zipName" | Out-File -Encoding ascii "$zipName.sha256"
+          $stage = "agent-wiki-$env:GITHUB_REF_NAME-${{ matrix.target }}"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target\${{ matrix.target }}\release\agent-wiki.exe" "$stage\"
+          foreach ($f in @("README.md", "LICENSE", "CHANGELOG.md")) {
+            if (Test-Path $f) { Copy-Item $f "$stage\" }
+          }
+          Compress-Archive -Path $stage -DestinationPath "$stage.zip"
+          (Get-FileHash "$stage.zip" -Algorithm SHA256).Hash.ToLower() + "  $stage.zip" | Set-Content "$stage.zip.sha256"
 
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+      - name: Upload release assets
+        uses: softprops/action-gh-release@v2
         with:
-          name: release-${{ matrix.target }}
-          path: |
+          files: |
             agent-wiki-*.tar.gz
             agent-wiki-*.tar.gz.sha256
             agent-wiki-*.zip
             agent-wiki-*.zip.sha256
-
-  publish:
-    name: Attach Binaries to GitHub Release
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download all release artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-          merge-multiple: true
-
-      - name: Upload assets to GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release upload "${GITHUB_REF_NAME}" artifacts/* --clobber || \
-          gh release create "${GITHUB_REF_NAME}" artifacts/* --title "${GITHUB_REF_NAME}" --generate-notes

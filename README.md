@@ -27,9 +27,9 @@
     <br />
     <a href="docs/EXTERNAL_BENCHMARK_SHOWDOWN.md">External Showdown</a>
     &middot;
-    <a href="docs/BENCHMARK_LOG.md">27-Track Benchmarks</a>
+    <a href="docs/BENCHMARK_LOG.md">28-Track Benchmarks</a>
     &middot;
-    <a href="CHANGELOG.md">Changelog (v0.4.0)</a>
+    <a href="CHANGELOG.md">Changelog (v0.5.0)</a>
     &middot;
     <a href="https://github.com/aswin402/agent_wiki_rs/issues/new">Report Bug</a>
     &middot;
@@ -157,9 +157,9 @@ flowchart TD
 <!-- BENCHMARKS -->
 ## Benchmarks
 
-Measured deterministically across **26 adversarial evaluation tracks** (`cargo run --release --bin agent-wiki-bench`) against standard harness baselines (`FlatBM25`, `HybridRRF`, `BinaryGraphPPR`). See the full `v1 → v17` iteration log in [docs/BENCHMARK_LOG.md](docs/BENCHMARK_LOG.md).
+Measured deterministically across **28 adversarial evaluation tracks** (`cargo run --release --bin agent-wiki-bench`) against standard harness baselines (`FlatBM25`, `HybridRRF`, `BinaryGraphPPR`). See the full `v1 → v19` iteration log in [docs/BENCHMARK_LOG.md](docs/BENCHMARK_LOG.md).
 
-| Track & Metric | FlatBM25 (FTS5-like) | HybridRRF (QMD-like) | BinaryGraphPPR (GraphRAG-like) | **`agent_wiki_rs` v0.3.0** |
+| Track & Metric | FlatBM25 (FTS5-like) | HybridRRF (QMD-like) | BinaryGraphPPR (GraphRAG-like) | **`agent_wiki_rs` v0.5.0** |
 |---|---:|---:|---:|---:|
 | **T1 — Multi-Hop Recall@5 / MRR / NDCG@10** | 44.4% / 0.173 / 0.275 | 47.2% / 0.179 / 0.272 | 80.6% / 0.319 / 0.516 | **100.0% / 0.944 / 0.961** |
 | **T1 — 3-Hop Hit@5 / Hub-Clean%** | 50.0% / 77.8% | 60.0% / 77.8% | 40.0% / 44.4% | **100.0% / 100.0%** |
@@ -192,21 +192,24 @@ Measured deterministically across **26 adversarial evaluation tracks** (`cargo r
 | **T22 — Ontology `is_a` / 6-Intent Router / ACL Leak / TTL / Prefetch@3** | — | — | — | **0→100% / 100% / 0.0% Leak / Exact / 100%** |
 | **T23 — Adversarial 2K-Node OS-Context (Deep-4 VFS / Ont FP / 12-Router / Drift+2nd / Cube / WAL+v6)** | — | — | — | **100% (`223µs` warm) / 0 FP / 100% / Exact / Exact** |
 | **T24 — `Evo-Memory` 50-Task Lifelong Self-Improvement (Wave 1→5 / Steps / ACE Collapse / GEPA / Goodhart / Ledger)** | 0.0% (Stateless) | 0.0% (Naive Collapse) | — | **40→100% / 2.8→1.0 / 100% / +0.575 / 3/3 Blocked / Exact** |
-| **T25 — Autonomous Loop (Bullet Credit / Hooks / `session_search` 1K / Trace GEPA / 6-Slot Implicit / 25K Synonym Scale)** | — | — | — | **Pre-Sleep Filtered / Exact / 100% @ `2.0µs` / `+1.000` / 100% / 100% @ `2.92ms`** |
-| **T26 — Hybrid Graph+RAG Fusion (Tri-Graph Chunks / PCST & PathRAG / 5-Domain Global / `Int8` HNSW 5K / Compound+BiTemp)** | 75.0% (Naive Chunks) | 40.0% (Local-Only) | — | **100% / 100% Bridge & Prune / 100% Global / 100% @ `24µs` (`10.9×`) / Exact** |
-| **T27 — 4-Bit Neural & Frontier IR (`Model2Vec-Q4` / `RaBitQ-4bit` HNSW 2.5K / `MUVERA` / `TemporalAnchor` / `MemR³` / `PageIndex` / `BMW`)** | — | — | — | **`6.40×` (`0.9976` cos) / 100% @ `35µs` (`5.57×`) / Top-1 / 100% / Exact / Tree / Exact (18 blk skip)** |
+| **T25 — Autonomous Loop (Bullet Credit / Hooks / `session_search` 1K / Trace GEPA / 6-Slot Implicit / 25K Synonym Scale)** | — | — | — | **Pre-Sleep Filtered / Exact / 100% @ `2.0µs` / `+1.000` / 100% / 100% @ `1.09ms`** |
+| **T26 — Hybrid Graph+RAG Fusion (Tri-Graph Chunks / PCST & PathRAG / 5-Domain Global / `Int8` HNSW 5K / Compound+BiTemp)** | 75.0% (Naive Chunks) | 40.0% (Local-Only) | — | **100% / 100% Bridge & Prune / 100% Global / 100% @ `34µs` (`8.3×`) / Exact** |
+| **T27 — 4-Bit Neural & Frontier IR (`Model2Vec-Q4` / `RaBitQ-4bit` HNSW 2.5K / `MUVERA` / `TemporalAnchor` / `MemR³` / `PageIndex` / `BMW`)** | — | — | — | **`6.40×` (`0.9976` cos) / 100% @ `51µs` (`5.57×`) / Top-1 / 100% / Exact / Tree / Exact (18 blk skip)** |
+| **T28 — `v0.5.0` Production Frontier (4-Bit `MaxSim` / `MemR³` SPO / Rich Code Bodies / `.rq4` Cache / Parallel Sync / Hot WAND)** | — | — | — | **Exact / 100.0% / Exact / Exact (`41µs` load) / Deterministic / Exact** |
 
-### Real-World External Datasets, 4-Bit `Model2Vec` (`4.51 MB` RAM) & Live OpenAI Codex CLI A/B (`v0.4.0`)
+### Real-World External Datasets, 4-Bit `Model2Vec` (`4.51 MB` RAM) & Live OpenAI Codex CLI A/B (`v0.5.0`)
 
 Full reproducible protocol, per-category tables, and honest limitation analysis live in [`docs/EXTERNAL_BENCHMARK_SHOWDOWN.md`](docs/EXTERNAL_BENCHMARK_SHOWDOWN.md):
 
 ![Real-World External Benchmark Showdown](assets/external_showdown.svg)
 
-| Real-World Evaluation | Baseline | `AgentWiki` *(0-Model Pure-`std`)* | `AgentWiki + 4-Bit potion-base-8M` *(`4.51 MB` RAM, Pure-`std`)* | Exact Paired Significance & Speed |
+| Real-World Evaluation | Baseline | `AgentWiki` *(0-Model Pure-`std`)* | `AgentWiki + 4-Bit potion-base-8M` *(`4.51 MB` RAM + 4-Bit `MaxSim`)* | Exact Paired Significance & Speed |
 |---|---|---|---|---|
-| **Official `LoCoMo`** *(ACL 2024 — 10 convs, 5,882 turns, `1,536` QA)* | `FlatBM25`: `60.8%` Hit@5 / `0.480` MRR<br>`HybridRRF`: `61.7%` Hit@5 / `0.486` MRR | `63.3%` Hit@5 · `71.4%` Hit@10<br>`0.494` MRR (`p=0.00015`) | **`64.8%`** Hit@5 · **`73.6%`** Hit@10<br>**`57.7%`** FullEv@5 · **`0.506`** MRR | **`McNemar p < 0.00001`** vs BM25 · **`p = 0.00003`** vs RRF<br>**`659 µs/query`** (`2.4×` faster) · **`98.7%`** context saved |
-| **Official `LongMemEval`** *(ICLR 2025 — all `500/500` instances, `80,305` turns)* | `FlatBM25`: `82.8%` Hit@5 / `0.632` MRR<br>`HybridRRF`: `84.3%` Hit@5 / `0.633` MRR | `86.0%` Hit@5 · `92.8%` Hit@10<br>`0.689` MRR (`p=0.00408`) | **`88.9%`** Hit@5 · **`94.0%`** Hit@10<br>**`76.6%`** FullEv@5 · **`0.708`** MRR | **`McNemar p < 0.00001`** vs BM25 · **`p = 0.00047`** vs RRF<br>**`352 µs/query`** (`4.4×` faster) · **`-21.4%`** tokens |
-| **Live OpenAI Codex CLI A/B** *(12 tasks, 24 real LLM runs)* | Vanilla Codex: `12/12` PASS<br>`468,051` tok · `15` tool calls · `187.5s` | Codex + AgentWiki: **`12/12` PASS**<br>**`348,714`** tok · **`7`** tool calls · **`147.8s`** | — | **`-25.5%`** total tokens (**`-49.7%`** on multi-session memory)<br>**`-53.3%`** tool calls (**`-87.5%`** on memory) · **`1.27×`–`1.65×`** faster |
+| **Official `LoCoMo`** *(ACL 2024 — 10 convs, `5,882` turns, `1,536` QA + `446` Cat-5 traps)* | `FlatBM25`: `60.7%` Hit@5 / `0.480` MRR<br>`HybridRRF`: `61.7%` Hit@5 / `0.486` MRR | `64.1%` Hit@5 · `72.5%` Hit@10<br>`0.510` MRR (`p < 0.00001`)<br>Cat-5 SPO: **`33.4%` (`149/446`)** | **`66.5%`** Hit@5 · **`74.8%`** Hit@10<br>**`59.3%`** FullEv@5 · **`0.525`** MRR | **`McNemar b=118, c=29, p < 0.00001`** vs BM25<br>**`b=102, c=27, p < 0.00001`** vs RRF · **`1.05 ms`** · **`98.7%`** context saved |
+| **Official `LongMemEval`** *(ICLR 2025 — all `500/500` instances, `80,305` turns)* | `FlatBM25`: `82.8%` Hit@5 / `0.632` MRR<br>`HybridRRF`: `84.3%` Hit@5 / `0.633` MRR | `86.0%` Hit@5 · `92.8%` Hit@10<br>`0.689` MRR (`p = 0.00408`)<br>`_abs` Recall: **`36.7%` (`11/30`)** | **`89.1%`** Hit@5 · **`94.0%`** Hit@10<br>**`77.6%`** FullEv@5 · **`0.714`** MRR | **`McNemar b=35, c=5, p < 0.00001`** vs BM25<br>**`p = 0.00043`** vs RRF · **`-20.5%`** tokens · `7.9%` false-abs |
+| **Live OpenAI Codex CLI — Codebase (`repo-*`)** *(6 tasks, `v0.5.0` rich bodies)* | Vanilla Codex: `6/6` PASS<br>`221,065` tok · `6` tool calls · `111.7s` | Codex + AgentWiki `v0.5.0`: **`6/6` PASS**<br>**`175,887`** tok · **`3`** tool calls · **`77.5s`** | — | **`-20.4%`** total tokens (up `11.3×` from `-1.8%` in `v0.3.1`!)<br>**`-50.0%`** shell calls (`3/6` zero-tool) · **`1.44×`** faster |
+| **Live OpenAI Codex CLI — Multi-Session Memory (`mem-*`)** *(6 tasks)* | Vanilla Codex: `6/6` PASS<br>`231,695` tok · `8` tool calls · `96.0s` | Codex + AgentWiki: **`6/6` PASS**<br>**`116,595`** tok · **`1`** tool call · **`58.1s`** | — | **`-49.7%`** total tokens (up to **`-74.6%`**)<br>**`-87.5%`** tool calls (`5/6` zero-tool) · **`1.65×`** faster |
+| **Live OpenAI Codex CLI — Multi-Session Self-Improvement** *(isolated 3-task Session 1→2)* | Stateless Session 2: **`0.0%`** (`0/3`)<br>`305,846` tok · `36.7s` avg | Self-Improved Session 2: **`100.0%`** (`3/3`)<br>**`48,624`** tok · **`15.2s`** avg | — | **`+100.0%`** pass rate (`b=3, c=0`, CI `[+1.0, +1.0]`)<br>**`-84.1%`** tokens (`6.29×` fewer) · **`2.42×`** faster |
 
 Reproduce offline, 4-bit neural & live external benchmarks:
 ```sh
@@ -248,7 +251,7 @@ bash benchmarks/run_live_codex_ab.sh /tmp/agent_wiki_ext_datasets /tmp/agent_wik
    ```sh
    cargo test
    ```
-4. Reproduce the full 26-track benchmark suite
+4. Reproduce the full 28-track benchmark suite
    ```sh
    cargo run --release --bin agent-wiki-bench
    ```
@@ -263,7 +266,11 @@ bash benchmarks/run_live_codex_ab.sh /tmp/agent_wiki_ext_datasets /tmp/agent_wik
 ### CLI Quickstart
 
 ```sh
-# 1. Incrementally ingest Markdown + 8-language code + tests + SQL + OpenAPI + .ipynb + llms.txt + CI/Docker
+# 0. One-command harness setup & 7-point operational health check (Claude / Codex / OpenCode / Cursor)
+./target/release/agent-wiki setup codex --dir . --model /path/to/potion-base-8M
+./target/release/agent-wiki doctor --dir .
+
+# 1. Parallel pure-std ingest (Markdown + 8-lang code w/ struct/enum/const/Default bodies + SQL + OpenAPI + .ipynb + CI)
 ./target/release/agent-wiki sync .
 
 # 2. Run 11-check structural/drift/DOX/ontology/security lint, Three-Stream Drift & AgentShield
@@ -483,8 +490,8 @@ Design ideas and algorithmic inspirations synthesized from across the AI agent &
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- MARKDOWN LINKS & IMAGES -->
-[release-shield]: https://img.shields.io/badge/version-v0.4.0-F97316?style=for-the-badge
-[release-url]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.4.0
+[release-shield]: https://img.shields.io/badge/version-v0.5.0-F97316?style=for-the-badge
+[release-url]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.5.0
 [repo-url]: https://github.com/aswin402/agent_wiki_rs
 [zero-deps-shield]: https://img.shields.io/badge/dependencies-0_crates-10B981?style=for-the-badge
 [contributors-shield]: https://img.shields.io/github/contributors/aswin402/agent_wiki_rs.svg?style=for-the-badge

@@ -534,6 +534,14 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert!(t27.pageindex_tree_ok);
     assert!(t27.bmw_score_exact);
     assert!(t27.bmw_blocks_skipped > 0);
+
+    let t28 = &summary.track28_v050_production;
+    assert!(t28.maxsim_rerank_ok);
+    assert_eq!(t28.spo_abstention_acc, 1.0);
+    assert!(t28.rich_symbol_bodies_ok);
+    assert!(t28.rq4_cache_exact);
+    assert!(t28.parallel_sync_deterministic);
+    assert!(t28.hotpath_wand_exact);
 }
 
 #[test]
@@ -1818,4 +1826,81 @@ fn v040_adversarial_regressions_q4_model2vec_rabitq_memr3_acl_pageindex_and_web_
     );
     assert_eq!(resp_p.status, 200);
     assert!(resp_p.body.contains("\"hits\":"));
+}
+
+#[test]
+fn v050_end_to_end_rq4_auto_attach_mcp_config_and_rich_symbol_bodies() {
+    use agent_wiki_rs::io::{
+        HarnessTarget, generate_harness_hooks_config, generate_mcp_server_config,
+    };
+    use agent_wiki_rs::retrieval::Model2VecModel;
+
+    let dir = temp_dir("v050_e2e");
+    let repo = dir.join("repo");
+    fs::create_dir_all(repo.join("src")).expect("mkdir src");
+    fs::write(
+        repo.join("src/limits.rs"),
+        "pub const MAX_RETRY_CAP: usize = 7;\n\
+         pub struct RetryPolicy {\n    pub backoff_ms: u64,\n    pub jitter: bool,\n}\n\
+         impl Default for RetryPolicy {\n    fn default() -> Self {\n        Self { backoff_ms: 250, jitter: true }\n    }\n}\n",
+    )
+    .expect("write limits.rs");
+
+    let db_path = dir.join("store.json");
+    let m2v_path = dir.join("model.m2v4");
+    let model = Model2VecModel::from_vocab_and_f32(
+        "v050-mini",
+        vec![
+            ("retry".to_string(), vec![1.0_f32; 64]),
+            ("policy".to_string(), vec![0.9_f32; 64]),
+            ("backoff".to_string(), vec![0.8_f32; 64]),
+            ("jitter".to_string(), vec![0.7_f32; 64]),
+        ],
+        true,
+    )
+    .expect("build m2v");
+    model.save_q4(&m2v_path).expect("save m2v4");
+
+    let mut wiki = AgentWiki::new();
+    let _ = wiki.sync_dir(&repo, Timestamp(100)).expect("sync");
+    wiki.save(&db_path).expect("save");
+
+    // 1. First auto-attach builds `.rq4` cache (`hit = false`), second hits warm cache (`hit = true`)!
+    let (name1, n1, hit1) = wiki
+        .auto_attach_local_model2vec(&db_path)
+        .expect("attach 1");
+    assert_eq!(name1, "v050-mini");
+    assert!(n1 >= 3);
+    assert!(!hit1);
+
+    let mut wiki2 = AgentWiki::load(&db_path).expect("reload");
+    let (name2, n2, hit2) = wiki2
+        .auto_attach_local_model2vec(&db_path)
+        .expect("attach 2");
+    assert_eq!(name2, "v050-mini");
+    assert_eq!(n2, n1);
+    assert!(hit2, "expected warm .rq4 binary cache hit after reload");
+
+    // 2. Packed context surfaces exact `Default` values and `const` literal directly!
+    let pkt = wiki2.pack(
+        &QueryRequest::current(
+            "RetryPolicy default backoff_ms jitter MAX_RETRY_CAP",
+            Timestamp(200),
+        ),
+        800,
+    );
+    assert!(pkt.rendered.contains("backoff_ms: 250"), "{}", pkt.rendered);
+    assert!(pkt.rendered.contains("jitter: true"), "{}", pkt.rendered);
+
+    // 3. Harness config generators support Cursor & MCP server JSON with AGENT_WIKI_M2V!
+    let hooks = generate_harness_hooks_config(HarnessTarget::Cursor, "agent-wiki", "demo");
+    assert!(hooks.contains("SessionStart") && hooks.contains("PreCompact"));
+    let mcp = generate_mcp_server_config(
+        "agent-wiki",
+        ".agent_wiki/store.json",
+        Some(".agent_wiki/model.m2v4"),
+    );
+    assert!(mcp.contains("mcpServers") && mcp.contains("AGENT_WIKI_M2V"));
+
+    let _ = fs::remove_dir_all(&dir);
 }

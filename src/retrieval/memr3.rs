@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 
 use crate::graph::HypergraphStore;
 use crate::model::{NodeId, Timestamp};
-use crate::retrieval::cognitive::{RetrievalEngine, ScoredNode};
+use crate::retrieval::cognitive::{RetrievalEngine, ScoredNode, extract_turn_speaker};
 use crate::retrieval::lexical::Embedder;
 use crate::retrieval::tokenizer::tokenize;
 use crate::retrieval::{NoopEmbedder, QueryRequest};
@@ -116,7 +116,8 @@ pub struct MemR3Result {
     pub rendered: String,
 }
 
-/// Runs the `MemR³` reflective evidence-gap loop using the default zero-dependency embedder.
+/// Runs the `MemR³` reflective evidence-gap loop using any attached 4-bit `Model2Vec` embedder
+/// or the default zero-dependency embedder.
 pub fn run_memr3(
     engine: &mut RetrievalEngine,
     store: &HypergraphStore,
@@ -124,7 +125,11 @@ pub fn run_memr3(
     now: Timestamp,
     cfg: &MemR3Config,
 ) -> MemR3Result {
-    run_memr3_with_embedder(engine, store, query, now, cfg, &NoopEmbedder)
+    if let Some(m) = engine.local_embedder.clone() {
+        run_memr3_with_embedder(engine, store, query, now, cfg, m.as_ref())
+    } else {
+        run_memr3_with_embedder(engine, store, query, now, cfg, &NoopEmbedder)
+    }
 }
 
 /// Runs the `MemR³` reflective evidence-gap loop with an optional [`Embedder`] (e.g. 4-bit `Model2Vec`).
@@ -275,8 +280,9 @@ pub fn run_memr3_with_embedder(
 }
 
 /// Evaluates whether retrieved evidence genuinely supports the query's decisive anchors
-/// (proper nouns, quoted phrases, specific numeric/domain entities) vs merely matching
-/// an in-domain cousin topic (e.g., `LongMemEval` `_abs` abstention traps).
+/// (proper nouns, CamelCase brands, quoted phrases, hyphenated numeric specifiers,
+/// comparative clauses, and multi-party SPO speaker-predicate binding) vs merely matching
+/// an in-domain cousin topic (`LongMemEval` `_abs`) or swapped speaker (`LoCoMo Cat 5`).
 #[must_use]
 pub fn assess_evidence_abstention(
     store: &HypergraphStore,
@@ -296,10 +302,10 @@ pub fn assess_evidence_abstention(
         };
     }
 
-    // Build unified token & lowercase text set across top-5 evidence nodes.
+    // Build unified token & lowercase text set across top-6 evidence nodes.
     let mut ev_tokens: BTreeSet<String> = BTreeSet::new();
     let mut ev_lower = String::new();
-    for &nid in evidence_ids.iter().take(5) {
+    for &nid in evidence_ids.iter().take(6) {
         if let Some(node) = store.node(nid) {
             for tok in tokenize(&node.title)
                 .into_iter()
@@ -315,76 +321,113 @@ pub fn assess_evidence_abstention(
         }
     }
 
-    // 1. Extract decisive anchors: mid-sentence proper nouns, quoted terms, and rare high-IDF nouns.
-    let mut decisive = extract_proper_and_quoted_anchors(query);
+    // 0. Check hyphenated numeric/unit specifiers (`30-gallon`, `15-inch`, `3-bedroom`):
+    //    if NO node in the entire store co-occurs both the number and unit, abstain cleanly!
+    for (spec_raw, num_part, unit_part) in extract_numeric_specifiers(query) {
+        let co_exists = store.nodes().any(|n| {
+            let body = n.content.full.to_ascii_lowercase();
+            contains_whole_word(&body, &num_part) && contains_word_prefix(&body, &unit_part)
+        });
+        if !co_exists {
+            return AbstentionVerdict {
+                should_abstain: true,
+                decisive_anchors: vec![spec_raw.clone()],
+                matched_anchors: Vec::new(),
+                missing_anchors: vec![spec_raw.clone()],
+                anchor_coverage: 0.0,
+                reason: format!("numeric/unit specifier `{spec_raw}` absent from memory store"),
+            };
+        }
+    }
+
+    // 1. Extract decisive anchors: mid-sentence proper nouns, CamelCase brands (`iPad`, `GitHub`),
+    //    quoted phrases, and rare high-IDF concrete nouns.
+    let proper_list = extract_proper_and_quoted_anchors(query);
+    let proper_set: BTreeSet<String> = proper_list.iter().cloned().collect();
+    let mut decisive = proper_list;
     let mut doc_freq_cache: BTreeMap<String, usize> = BTreeMap::new();
     let total_docs = store.node_count().max(1);
 
-    // Also include rare content words (appearing in <= 8% of store OR 0 times in the store!).
     for tok in tokenize(query) {
         if tok.len() >= 4 && !is_query_scaffolding_word(&tok) {
-            let df = *doc_freq_cache.entry(tok.clone()).or_insert_with(|| {
-                store
-                    .nodes()
-                    .filter(|n| {
-                        n.content.full.to_ascii_lowercase().contains(&tok)
-                            || n.title.to_ascii_lowercase().contains(&tok)
-                    })
-                    .count()
-            });
+            let df = *doc_freq_cache
+                .entry(tok.clone())
+                .or_insert_with(|| store_word_df(store, &tok));
             if (df == 0 || (df * 12 <= total_docs && tok.len() >= 5)) && !decisive.contains(&tok) {
                 decisive.push(tok);
             }
         }
     }
 
-    if decisive.is_empty() {
-        return AbstentionVerdict {
-            should_abstain: false,
-            decisive_anchors: Vec::new(),
-            matched_anchors: Vec::new(),
-            missing_anchors: Vec::new(),
-            anchor_coverage: 1.0,
-            reason: "general query with no missing decisive anchors".to_string(),
-        };
-    }
-
     let mut matched = Vec::new();
     let mut missing = Vec::new();
     let mut zero_corpus_proper_missing = 0_usize;
-
-    let proper_set: BTreeSet<String> = extract_proper_and_quoted_anchors(query)
-        .into_iter()
-        .collect();
+    let mut zero_corpus_concrete_missing = 0_usize;
 
     for anchor in &decisive {
         let a_toks = tokenize(anchor);
-        let hit = ev_lower.contains(anchor)
-            || (!a_toks.is_empty() && a_toks.iter().all(|t| ev_tokens.contains(t)));
+        let hit = if anchor.contains(' ') {
+            ev_lower.contains(anchor)
+                || (!a_toks.is_empty() && a_toks.iter().all(|t| ev_tokens.contains(t)))
+        } else if proper_set.contains(anchor) {
+            contains_anchor_in_text(&ev_lower, anchor)
+                || (anchor.len() >= 5
+                    && !a_toks.is_empty()
+                    && a_toks.iter().all(|t| ev_tokens.contains(t)))
+        } else {
+            contains_word_prefix(&ev_lower, anchor)
+                || (!a_toks.is_empty() && a_toks.iter().all(|t| ev_tokens.contains(t)))
+        };
+
         if hit {
             matched.push(anchor.clone());
         } else {
             missing.push(anchor.clone());
-            if proper_set.contains(anchor) {
-                let df = store
-                    .nodes()
-                    .filter(|n| n.content.full.to_ascii_lowercase().contains(anchor))
-                    .count();
-                if df == 0 {
+            let df = *doc_freq_cache
+                .entry(anchor.clone())
+                .or_insert_with(|| store_anchor_df(store, anchor, proper_set.contains(anchor)));
+            if df == 0 {
+                if proper_set.contains(anchor) {
                     zero_corpus_proper_missing += 1;
+                } else if !is_generic_hypernym(anchor) {
+                    zero_corpus_concrete_missing += 1;
                 }
             }
         }
     }
 
-    let anchor_coverage = matched.len() as f64 / decisive.len() as f64;
-    // Abstain if a named proper noun / quoted entity in the query doesn't exist ANYWHERE in memory,
-    // OR if decisive anchor coverage falls strictly below `min_anchor_cov` with >= 2 missing anchors!
-    let should_abstain =
-        zero_corpus_proper_missing > 0 || (missing.len() >= 2 && anchor_coverage < min_anchor_cov);
+    let anchor_coverage = if decisive.is_empty() {
+        1.0
+    } else {
+        matched.len() as f64 / decisive.len() as f64
+    };
+
+    // 2. Comparative / conjunctive two-branch grounding (`"X or Y"`, `"X and Y"`, `"before X ... Y"`):
+    //    if one branch is grounded while the other has 0 evidence hits and a zero-corpus anchor, abstain!
+    let missing_comp_branch = check_comparative_branch_missing(store, query, &ev_lower, &ev_tokens);
+
+    // 3. Multi-party SPO Speaker–Predicate binding (`LoCoMo Cat 5` & multi-agent chats):
+    //    if query names a single known conversational participant `S` + rare predicate(s) `P`,
+    //    verify `S` actually owns `P` rather than the OTHER speaker owning `P` in 1st-person!
+    let spo_mismatch = check_speaker_predicate_mismatch(store, query);
+
+    let zero_cov_concrete =
+        !decisive.is_empty() && matched.is_empty() && zero_corpus_concrete_missing > 0;
+
+    let should_abstain = zero_corpus_proper_missing > 0
+        || zero_cov_concrete
+        || missing_comp_branch.is_some()
+        || spo_mismatch.is_some()
+        || (missing.len() >= 2 && anchor_coverage < min_anchor_cov);
 
     let reason = if zero_corpus_proper_missing > 0 {
-        format!("named entity/quote absent from entire memory store: {missing:?}")
+        format!("named entity/brand/quote absent from entire memory store: {missing:?}")
+    } else if let Some(branch_reason) = missing_comp_branch {
+        branch_reason
+    } else if let Some(spo_reason) = spo_mismatch {
+        spo_reason
+    } else if zero_cov_concrete {
+        format!("zero decisive query anchors found in memory store: {missing:?}")
     } else if should_abstain {
         format!(
             "decisive query anchors missing in top evidence ({:.0}% covered; missing={:?})",
@@ -406,6 +449,497 @@ pub fn assess_evidence_abstention(
         anchor_coverage,
         reason,
     }
+}
+
+/// Checks if `haystack_lower` contains `needle` bounded by non-alphanumeric characters on both ends.
+fn contains_whole_word(haystack_lower: &str, needle: &str) -> bool {
+    if needle.is_empty() || haystack_lower.len() < needle.len() {
+        return false;
+    }
+    let bytes = haystack_lower.as_bytes();
+    let mut start = 0_usize;
+    while let Some(pos) = haystack_lower[start..].find(needle) {
+        let abs = start + pos;
+        let left_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
+        let end = abs + needle.len();
+        let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        start = abs + 1;
+    }
+    false
+}
+
+/// Checks if `haystack_lower` contains a word starting with `prefix` (exact word for len <= 4,
+/// prefix-at-word-start for len >= 5 to allow English morphology like `korea`/`korean`).
+fn contains_word_prefix(haystack_lower: &str, prefix: &str) -> bool {
+    if prefix.len() <= 4 {
+        return contains_whole_word(haystack_lower, prefix);
+    }
+    if haystack_lower.len() < prefix.len() {
+        return false;
+    }
+    let bytes = haystack_lower.as_bytes();
+    let mut start = 0_usize;
+    while let Some(pos) = haystack_lower[start..].find(prefix) {
+        let abs = start + pos;
+        let left_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
+        if left_ok {
+            return true;
+        }
+        start = abs + 1;
+    }
+    false
+}
+
+fn contains_anchor_in_text(haystack_lower: &str, anchor: &str) -> bool {
+    if anchor.contains(' ') {
+        return haystack_lower.contains(anchor);
+    }
+    if anchor.len() <= 4 {
+        contains_whole_word(haystack_lower, anchor)
+    } else {
+        // Also allow simple demonym root (`italian` -> `ital`, `korean` -> `korea`) for >= 6 chars.
+        if contains_word_prefix(haystack_lower, anchor) {
+            return true;
+        }
+        if let Some(root) = anchor.strip_suffix("ian")
+            && root.len() >= 4
+            && contains_word_prefix(haystack_lower, root)
+        {
+            return true;
+        }
+        false
+    }
+}
+
+fn store_word_df(store: &HypergraphStore, tok: &str) -> usize {
+    store
+        .nodes()
+        .filter(|n| {
+            let body = n.content.full.to_ascii_lowercase();
+            let title = n.title.to_ascii_lowercase();
+            contains_word_prefix(&body, tok) || contains_word_prefix(&title, tok)
+        })
+        .count()
+}
+
+fn store_anchor_df(store: &HypergraphStore, anchor: &str, is_proper: bool) -> usize {
+    store
+        .nodes()
+        .filter(|n| {
+            let body = n.content.full.to_ascii_lowercase();
+            let title = n.title.to_ascii_lowercase();
+            if is_proper {
+                contains_anchor_in_text(&body, anchor) || contains_anchor_in_text(&title, anchor)
+            } else {
+                contains_word_prefix(&body, anchor) || contains_word_prefix(&title, anchor)
+            }
+        })
+        .count()
+}
+
+/// Extracts hyphenated numeric/unit specifiers such as `30-gallon`, `15-inch`, `3-bedroom`.
+fn extract_numeric_specifiers(query: &str) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    for raw in query.split_whitespace() {
+        let clean = raw
+            .trim_matches(|c: char| !c.is_alphanumeric() && c != '-')
+            .to_ascii_lowercase();
+        if let Some((left, right)) = clean.split_once('-')
+            && !left.is_empty()
+            && right.len() >= 3
+            && left.chars().all(|c| c.is_ascii_digit())
+            && right.chars().all(|c| c.is_ascii_alphabetic())
+        {
+            out.push((clean.clone(), left.to_string(), right.to_string()));
+        }
+    }
+    out
+}
+
+/// Checks comparative/conjunctive two-branch queries (`"X or Y"`, `"before X ... Y"`, `"X and in Y"`)
+/// where one branch is grounded in memory while the other branch contains an ungrounded entity/noun.
+fn check_comparative_branch_missing(
+    store: &HypergraphStore,
+    query: &str,
+    ev_lower: &str,
+    ev_tokens: &BTreeSet<String>,
+) -> Option<String> {
+    const SEPARATORS: &[&str] = &[
+        " or ",
+        " and in ",
+        " and at ",
+        " and the ",
+        " and my ",
+        " before ",
+        " after ",
+    ];
+    let q_lower = query.to_ascii_lowercase();
+    for sep in SEPARATORS {
+        let Some((left, right)) = q_lower.split_once(sep) else {
+            continue;
+        };
+        // Strip leading wh-question clause before comma when present (`"Which X first, A or B?"`).
+        let left_branch = left.rsplit_once(',').map_or(left, |(_, tail)| tail);
+        let right_branch = right.split_once('?').map_or(right, |(head, _)| head);
+
+        let left_toks: Vec<String> = tokenize(left_branch)
+            .into_iter()
+            .filter(|t| t.len() >= 4 && !is_query_scaffolding_word(t) && !is_generic_hypernym(t))
+            .collect();
+        let right_toks: Vec<String> = tokenize(right_branch)
+            .into_iter()
+            .filter(|t| t.len() >= 4 && !is_query_scaffolding_word(t) && !is_generic_hypernym(t))
+            .collect();
+
+        if left_toks.is_empty() || right_toks.is_empty() {
+            continue;
+        }
+        let left_hits = left_toks
+            .iter()
+            .filter(|t| ev_tokens.contains(*t) || contains_word_prefix(ev_lower, t))
+            .count();
+        let right_hits = right_toks
+            .iter()
+            .filter(|t| ev_tokens.contains(*t) || contains_word_prefix(ev_lower, t))
+            .count();
+
+        let (missing_side, present_hits) = if left_hits == 0 && right_hits > 0 {
+            (&left_toks, right_hits)
+        } else if right_hits == 0 && left_hits > 0 {
+            (&right_toks, left_hits)
+        } else {
+            continue;
+        };
+
+        if present_hits > 0 && missing_side.iter().any(|t| store_word_df(store, t) == 0) {
+            return Some(format!(
+                "comparative branch ungrounded in memory store: missing={missing_side:?}"
+            ));
+        }
+    }
+    None
+}
+
+/// Multi-party SPO Speaker–Predicate binding gate:
+/// detects speaker-swapped adversarial queries (e.g. asking about `Melanie`'s adoption or
+/// `Caroline`'s camping when the *other* speaker owns that topic in 1st-person while the
+/// queried speaker never owns it in their own turns).
+fn check_speaker_predicate_mismatch(store: &HypergraphStore, query: &str) -> Option<String> {
+    // 1. Collect all named conversational participants in the store.
+    let mut speakers: BTreeSet<String> = BTreeSet::new();
+    let mut turn_count = 0_usize;
+    for node in store.nodes() {
+        if let Some(spk) = extract_turn_speaker(&node.title) {
+            speakers.insert(spk);
+            turn_count += 1;
+        }
+    }
+    if speakers.len() < 2 || turn_count < 4 {
+        return None;
+    }
+
+    // 2. Identify if the query names EXACTLY ONE known participant speaker.
+    let q_words: BTreeSet<String> = query
+        .split_whitespace()
+        .map(|w| {
+            let clean = w.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'');
+            let clean = clean.strip_suffix("'s").unwrap_or(clean);
+            clean.to_ascii_lowercase()
+        })
+        .filter(|w| w.len() >= 2)
+        .collect();
+    let mentioned: Vec<&String> = speakers.iter().filter(|s| q_words.contains(*s)).collect();
+    if mentioned.len() != 1 {
+        return None;
+    }
+    let target = mentioned[0].as_str();
+
+    // 3. Extract discriminative predicate tokens from the query (excluding speaker name & generic words).
+    let target_stems: BTreeSet<String> = tokenize(target).into_iter().collect();
+    let mut predicates: Vec<String> = Vec::new();
+    for tok in tokenize(query) {
+        if tok.len() >= 4
+            && tok != target
+            && !target_stems.contains(&tok)
+            && !is_query_scaffolding_word(&tok)
+            && !is_generic_hypernym(&tok)
+            && !is_generic_conversational_word(&tok)
+            && !predicates.contains(&tok)
+        {
+            predicates.push(tok);
+        }
+    }
+    if predicates.is_empty() {
+        return None;
+    }
+
+    // 4. Filter to rare predicates (`0 < df <= max(12, 12% of turns)`) so common words like
+    //    `family` or `school` don't cause false positives.
+    let max_rare_df = (turn_count / 8).clamp(3, 18);
+    let mut rare_preds: Vec<(String, usize)> = Vec::new();
+    for p in &predicates {
+        let df = store_word_df(store, p);
+        if df > 0 && df <= max_rare_df {
+            rare_preds.push((p.clone(), df));
+        }
+    }
+    if rare_preds.is_empty() {
+        return None;
+    }
+
+    // 5. Measure IDF-weighted single-turn ownership across `target`'s turns vs `other`'s turns.
+    //    Using single-turn IDF co-occurrence handles long multi-session conversations where
+    //    `target` may use a common word in an unrelated session while `other` owns the actual
+    //    multi-predicate event in 1st-person (and distinguishes vocative `"your X"` replies!).
+    let mut target_owned_preds: BTreeSet<String> = BTreeSet::new();
+    let mut other_owned_preds: BTreeSet<String> = BTreeSet::new();
+    let mut best_target_turn_idf = 0.0_f64;
+    let mut best_other_first_person_idf = 0.0_f64;
+    let total_turns_f = turn_count.max(1) as f64;
+
+    for node in store.nodes() {
+        let Some(turn_spk) = extract_turn_speaker(&node.title) else {
+            continue;
+        };
+        let body_l = node.content.full.to_ascii_lowercase();
+        let mut matched_here: Vec<(&str, f64)> = Vec::new();
+        for (p, df) in &rare_preds {
+            if contains_word_prefix(&body_l, p) {
+                let idf = ((total_turns_f + 1.0) / (*df as f64 + 1.0)).ln().max(0.5);
+                matched_here.push((p.as_str(), idf));
+            }
+        }
+        if matched_here.is_empty() {
+            continue;
+        }
+        let turn_idf: f64 = matched_here.iter().map(|(_, w)| *w).sum();
+        let has_first_person = has_first_person_pronoun(&body_l);
+        let has_second_person = has_second_person_pronoun(&body_l);
+        let is_question_or_2nd_only = (!has_first_person && has_second_person)
+            || (body_l.contains('?') && has_second_person && !body_l.contains("my "));
+
+        if turn_spk == target {
+            if !is_question_or_2nd_only {
+                best_target_turn_idf = best_target_turn_idf.max(turn_idf);
+                for &(p, _) in &matched_here {
+                    target_owned_preds.insert(p.to_string());
+                }
+            }
+        } else if !is_question_or_2nd_only {
+            if has_first_person {
+                best_other_first_person_idf = best_other_first_person_idf.max(turn_idf);
+            }
+            for &(p, _) in &matched_here {
+                other_owned_preds.insert(p.to_string());
+            }
+        }
+    }
+
+    let other_exclusive: Vec<String> = other_owned_preds
+        .iter()
+        .filter(|p| !target_owned_preds.contains(*p))
+        .cloned()
+        .collect();
+
+    // Strong SPO Speaker-Swap signatures:
+    // 1. `target` owns ZERO of the query's rare predicates while `other` owns >= 1; OR
+    // 2. `other` owns a 1st-person turn whose IDF predicate co-occurrence is >= 2.2x stronger
+    //    than ANY turn owned by `target` (e.g., `other` owns `"charity"+"race"` in one 1st-person
+    //    turn while `target` only mentioned `"charity"` alone in an unrelated session!).
+    if target_owned_preds.is_empty() && !other_exclusive.is_empty() {
+        return Some(format!(
+            "SPO speaker-predicate mismatch: `{target}` does not own rare predicate(s) {other_exclusive:?} (owned by another speaker)"
+        ));
+    }
+    if best_other_first_person_idf >= 2.5
+        && best_target_turn_idf < 0.45 * best_other_first_person_idf
+        && !other_exclusive.is_empty()
+    {
+        return Some(format!(
+            "SPO single-turn ownership mismatch: another speaker owns {other_exclusive:?} in 1st-person (idf={best_other_first_person_idf:.2} vs `{target}`={best_target_turn_idf:.2})"
+        ));
+    }
+
+    None
+}
+
+fn has_first_person_pronoun(body_lower: &str) -> bool {
+    contains_whole_word(body_lower, "i")
+        || contains_whole_word(body_lower, "i'm")
+        || contains_whole_word(body_lower, "i've")
+        || contains_whole_word(body_lower, "i'd")
+        || contains_whole_word(body_lower, "i'll")
+        || contains_whole_word(body_lower, "my")
+        || contains_whole_word(body_lower, "mine")
+        || contains_whole_word(body_lower, "me")
+        || contains_whole_word(body_lower, "we")
+        || contains_whole_word(body_lower, "we're")
+        || contains_whole_word(body_lower, "we've")
+        || contains_whole_word(body_lower, "our")
+        || contains_whole_word(body_lower, "myself")
+}
+
+fn has_second_person_pronoun(body_lower: &str) -> bool {
+    contains_whole_word(body_lower, "you")
+        || contains_whole_word(body_lower, "your")
+        || contains_whole_word(body_lower, "you're")
+        || contains_whole_word(body_lower, "yours")
+}
+
+fn is_generic_hypernym(tok: &str) -> bool {
+    matches!(
+        tok,
+        "beverag"
+            | "drink"
+            | "vehicl"
+            | "locat"
+            | "activ"
+            | "hobbi"
+            | "devic"
+            | "brand"
+            | "model"
+            | "project"
+            | "event"
+            | "item"
+            | "store"
+            | "place"
+            | "person"
+            | "peopl"
+            | "friend"
+            | "famili"
+            | "amount"
+            | "price"
+            | "cost"
+            | "number"
+            | "color"
+            | "colour"
+            | "titl"
+            | "author"
+            | "artist"
+            | "flavor"
+            | "recip"
+            | "symptom"
+            | "problem"
+            | "issu"
+            | "solut"
+            | "schedul"
+            | "routin"
+            | "habit"
+            | "goal"
+            | "favorit"
+            | "favourit"
+            | "thing"
+            | "stuff"
+            | "food"
+            | "meal"
+            | "anim"
+            | "cloth"
+            | "outfit"
+            | "sport"
+            | "music"
+            | "movi"
+            | "book"
+            | "show"
+            | "game"
+            | "work"
+            | "offic"
+            | "compani"
+            | "skill"
+            | "topic"
+            | "subject"
+            | "detail"
+            | "reason"
+            | "experi"
+            | "chang"
+            | "updat"
+            | "differ"
+            | "compar"
+            | "order"
+            | "bought"
+            | "purchas"
+            | "spend"
+            | "spent"
+            | "visit"
+            | "travel"
+            | "attend"
+            | "start"
+            | "finish"
+            | "complet"
+            | "collect"
+            | "practic"
+            | "dedic"
+            | "includ"
+            | "involv"
+            | "relat"
+            | "specif"
+            | "particul"
+    )
+}
+
+fn is_generic_conversational_word(tok: &str) -> bool {
+    matches!(
+        tok,
+        "feel"
+            | "felt"
+            | "realize"
+            | "realiz"
+            | "excit"
+            | "interest"
+            | "pursu"
+            | "consid"
+            | "symbol"
+            | "remind"
+            | "mean"
+            | "happen"
+            | "respect"
+            | "process"
+            | "individu"
+            | "support"
+            | "summer"
+            | "winter"
+            | "spring"
+            | "autumn"
+            | "fall"
+            | "enjoy"
+            | "love"
+            | "like"
+            | "prefer"
+            | "choos"
+            | "chose"
+            | "decid"
+            | "hope"
+            | "wish"
+            | "dream"
+            | "share"
+            | "discuss"
+            | "brought"
+            | "bring"
+            | "celebr"
+            | "special"
+            | "import"
+            | "life"
+            | "home"
+            | "hous"
+            | "part"
+            | "good"
+            | "great"
+            | "best"
+            | "other"
+            | "still"
+            | "next"
+            | "past"
+            | "alway"
+            | "often"
+            | "never"
+            | "ever"
+            | "countri"
+            | "citi"
+            | "town"
+            | "area"
+    )
 }
 
 fn extract_evidence_slots(query: &str) -> Vec<String> {
@@ -474,16 +1008,16 @@ fn extract_proper_and_quoted_anchors(query: &str) -> Vec<String> {
         }
     }
 
-    // 2. Mid-sentence capitalized proper nouns (`Paris`, `Rachel`, `Bandung`, `Kubernetes`).
+    // 2. Mid-sentence capitalized proper nouns & CamelCase brands (`Paris`, `iPad`, `Rachel`, `Kubernetes`).
     for (idx, raw_word) in query.split_whitespace().enumerate() {
         if idx == 0 {
             continue;
         }
         let clean = raw_word.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '_');
         let clean = clean.strip_suffix("'s").unwrap_or(clean);
-        let first_ch = clean.chars().next();
+        let has_upper = clean.chars().any(char::is_uppercase);
         if clean.len() >= 3
-            && first_ch.is_some_and(char::is_uppercase)
+            && has_upper
             && !matches!(
                 clean,
                 "Monday"
@@ -505,6 +1039,10 @@ fn extract_proper_and_quoted_anchors(query: &str) -> Vec<String> {
                     | "October"
                     | "November"
                     | "December"
+                    | "I'm"
+                    | "I've"
+                    | "I'd"
+                    | "I'll"
             )
         {
             let norm = clean.to_ascii_lowercase();
@@ -652,6 +1190,95 @@ mod tests {
             MemR3Action::Abstain,
             "should abstain when named entity Tokyo/Shinjuku is absent from memory: {:?}",
             abs.abstention
+        );
+    }
+
+    #[test]
+    fn memr3_spo_abstains_on_speaker_swap_numeric_specifier_camelcase_and_comparative_traps() {
+        let mut store = HypergraphStore::new();
+        let mut engine = RetrievalEngine::default();
+        let now = Timestamp(1_000);
+
+        let n1 = store.insert_raw_node(NodeDraft::new(
+            NodeKind::Fact,
+            "Caroline (t=100)",
+            "Caroline: Thanks Melanie! I am researching adoption agencies for this summer.",
+            Timestamp(100),
+        ));
+        let _ = store.insert_raw_node(NodeDraft::new(
+            NodeKind::Fact,
+            "Melanie (t=101)",
+            "Melanie: That is awesome Caroline! My kids and I went camping at Pine Lake.",
+            Timestamp(101),
+        ));
+        let _ = store.insert_raw_node(NodeDraft::new(
+            NodeKind::Fact,
+            "Caroline (t=102)",
+            "Caroline: Your camping trip sounds wonderful! I bought an iPhone and a 20-gallon aquarium tank.",
+            Timestamp(102),
+        ));
+        let _ = store.insert_raw_node(NodeDraft::new(
+            NodeKind::Fact,
+            "Melanie (t=103)",
+            "Melanie: I finished building my Ferrari kit model yesterday.",
+            Timestamp(103),
+        ));
+
+        // 1. Genuine match (`Caroline` + `adoption`) -> Answer!
+        let ok = run_memr3(
+            &mut engine,
+            &store,
+            "What are Caroline's plans regarding adoption?",
+            now,
+            &MemR3Config::default(),
+        );
+        assert_eq!(ok.action, MemR3Action::Answer, "{:?}", ok.abstention);
+
+        // 2. SPO Speaker-Swap trap (`Melanie` + `adoption`) -> Abstain!
+        let swap = assess_evidence_abstention(
+            &store,
+            "What are Melanie's plans regarding adoption?",
+            &[n1],
+            false,
+            0.50,
+        );
+        assert!(
+            swap.should_abstain,
+            "should catch SPO speaker swap: {swap:?}"
+        );
+
+        // 3. Hyphenated numeric specifier trap (`30-gallon` vs stored `20-gallon`) -> Abstain!
+        let num = assess_evidence_abstention(
+            &store,
+            "How many fish are in my 30-gallon tank?",
+            &[n1],
+            false,
+            0.50,
+        );
+        assert!(
+            num.should_abstain,
+            "should catch 30-gallon mismatch: {num:?}"
+        );
+
+        // 4. CamelCase brand trap (`iPad` vs stored `iPhone`) -> Abstain!
+        let brand =
+            assess_evidence_abstention(&store, "When did my iPad case arrive?", &[n1], false, 0.50);
+        assert!(
+            brand.should_abstain,
+            "should catch CamelCase iPad mismatch: {brand:?}"
+        );
+
+        // 5. Comparative two-branch trap (`Ferrari or Porsche`) -> Abstain!
+        let comp = assess_evidence_abstention(
+            &store,
+            "Which model did I finish first, the Ferrari or the Porsche?",
+            &[n1],
+            false,
+            0.50,
+        );
+        assert!(
+            comp.should_abstain,
+            "should catch comparative Porsche trap: {comp:?}"
         );
     }
 }

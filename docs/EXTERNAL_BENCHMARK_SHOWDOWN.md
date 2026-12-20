@@ -17,14 +17,15 @@ In `v0.3.1`, we ran `agent_wiki_rs` (100% pure-`std` Rust, `#![forbid(unsafe_cod
 3. **Official `SWE-bench Lite` (50 real GitHub issues) + Live `agent_wiki_rs` Repo Code Localization** (`99` files, `613` symbols, `1,794` edges).
 4. **Live 12-Task OpenAI Codex CLI Paired A/B Showdown** (`codex exec --ephemeral --ignore-user-config --sandbox read-only --json` executed through `agent-wiki live-ab` — 24 live LLM agent runs comparing **Arm A: Vanilla Codex CLI** vs **Arm B: Codex CLI + `agent-wiki`**).
 
-### Headline Empirical Results
+### Headline Empirical Results (`v0.5.0`)
 
-| Evaluation | Baseline | `AgentWiki v0.3.1` | Delta & Statistical Significance |
+| Evaluation | Baseline | `AgentWiki v0.5.0` | Delta & Statistical Significance |
 |---|---|---|---|
-| **Official `LoCoMo`** (`1,536` QA, 10 convs) | `FlatBM25`: `60.8%` Hit@5 / `0.480` MRR<br>`HybridRRF`: `61.7%` Hit@5 / `0.486` MRR | **`64.8%`** Hit@5 / **`73.6%`** Hit@10 *(Q4 8M)*<br>**`57.7%`** FullEv@5 / **`0.506`** MRR (`63.3%` 0-model) | **`+4.0%`** vs BM25 (**`McNemar p < 0.00001`**)<br>**`+3.1%`** vs RRF (**`McNemar p = 0.00003`**)<br>**`4.51 MB` RAM** @ `659 µs` (`2.4×` faster!) |
-| **Official `LongMemEval`** (all `500` instances, `80,305` turns) | `FlatBM25`: `82.8%` Hit@5 / `0.632` MRR<br>`HybridRRF`: `84.3%` Hit@5 / `0.633` MRR | **`88.9%`** Hit@5 / **`94.0%`** Hit@10 *(Q4 8M)*<br>**`76.6%`** FullEv@5 / **`0.708`** MRR (`86.0%` 0-model) | **`+6.1%`** Hit@5 (**`McNemar p < 0.00001`**)<br>**`+0.0760`** MRR (`95% CI [+0.053, +0.099]`)<br>**`-21.4%`** tokens @ **`352 µs`** (`4.4×` faster!) |
-| **Live OpenAI Codex CLI A/B** (All 12 Tasks) | Vanilla Codex: `12/12` PASS<br>`468,051` tokens · `15` tool calls · `187.5s` | Codex + AgentWiki: **`12/12` PASS**<br>**`348,714`** tokens · **`7`** tool calls · **`147.8s`** | **`-25.5%`** total tokens (`119,337` saved)<br>**`-53.3%`** tool calls · **`1.27×`** faster · `-31.1%` output tok |
-| **Live Codex CLI — Multi-Session Memory Slice** (6 `LoCoMo`/`LongMemEval` tasks) | Vanilla Codex: `6/6` PASS<br>`231,695` tokens · `8` tool calls · `96.0s` | Codex + AgentWiki: **`6/6` PASS**<br>**`116,595`** tokens · **`1`** tool call · **`58.1s`** | **`-49.7%`** total tokens (up to **`-74.6%`**)<br>**`-87.5%`** tool calls (`5/6` zero-tool!) · **`1.65×`** faster |
+| **Official `LoCoMo`** (`1,536` answerable + `446` Cat-5 adversarial, 10 convs) | `FlatBM25`: `60.7%` Hit@5 / `0.480` MRR<br>`HybridRRF`: `61.7%` Hit@5 / `0.486` MRR | **`66.5%`** Hit@5 / **`74.8%`** Hit@10 *(Q4 8M + MaxSim)*<br>**`59.3%`** FullEv@5 / **`0.525`** MRR (`64.1%` 0-model)<br>Cat-5 SPO Abstention: **`33.4%` (`149/446`)** | **`+5.8%`** vs BM25 (**`McNemar b=118, c=29, p < 0.00001`**)<br>**`+4.8%`** vs RRF (**`McNemar b=102, c=27, p < 0.00001`**)<br>**`4.51 MB` RAM** @ `1.05 ms` · `5.7%` Cat1–4 false-abs |
+| **Official `LongMemEval`** (all `500/500` instances, `80,305` turns) | `FlatBM25`: `82.8%` Hit@5 / `0.632` MRR<br>`HybridRRF`: `84.3%` Hit@5 / `0.633` MRR | **`89.1%`** Hit@5 / **`94.0%`** Hit@10 *(Q4 8M + MaxSim)*<br>**`77.6%`** FullEv@5 / **`0.714`** MRR (`86.0%` 0-model)<br>`_abs` Recall: **`36.7%` (`11/30`)** | **`+6.3%`** Hit@5 (**`McNemar b=35, c=5, p < 0.00001`**)<br>**`+0.0815`** MRR (`95% CI [+0.059, +0.104]`) · `p=0.00043` vs RRF<br>**`-20.5%`** tokens · `7.9%` false-abs (unchanged from v0.4.0) |
+| **Live OpenAI Codex CLI — Codebase (`repo-*`)** *(6 tasks, `v0.5.0` rich bodies)* | Vanilla Codex: `6/6` PASS<br>`221,065` tok · `6` tool calls · `111.7s` | Codex + AgentWiki `v0.5.0`: **`6/6` PASS**<br>**`175,887`** tok · **`3`** tool calls · **`77.5s`** | **`-20.4%`** total tokens (**`11.3×`** lift over `v0.3.1` `-1.8%`!)<br>**`-50.0%`** shell calls (`3/6` zero-tool!) · **`1.44×`** faster |
+| **Live OpenAI Codex CLI — Multi-Session Memory (`mem-*`)** *(6 tasks)* | Vanilla Codex: `6/6` PASS<br>`231,695` tokens · `8` tool calls · `96.0s` | Codex + AgentWiki: **`6/6` PASS**<br>**`116,595`** tokens · **`1`** tool call · **`58.1s`** | **`-49.7%`** total tokens (up to **`-74.6%`**)<br>**`-87.5%`** tool calls (`5/6` zero-tool!) · **`1.65×`** faster |
+| **Live OpenAI Codex CLI — Multi-Session Self-Improvement** *(isolated 3-task Session 1→2)* | Stateless Session 2: **`0.0%`** (`0/3`)<br>`305,846` tok · `36.7s` mean lat | Self-Improved Session 2: **`100.0%`** (`3/3`)<br>**`48,624`** tok · **`15.2s`** mean lat | **`+100.0%`** pass (`b=3, c=0`, CI `[+1.0, +1.0]`)<br>**`-84.1%`** total tokens (`6.29×` fewer) · **`2.42×`** faster |
 
 ---
 
@@ -64,11 +65,15 @@ After all four general fixes, all **68/68 unit + integration tests** and **all 2
 | `AgentWiki v0.3.0` *(Before fixes)* | `59.0%` | `66.9%` | `52.1%` | `0.456` | `193t` | `1,255 µs` |
 | `AgentWiki v0.4.0` *(0-Model Pure-`std`)* | `63.3%` | `71.4%` | `56.7%` | `0.494` | `251t` | `1,612 µs` |
 | `AgentWiki v0.4.0 + Q4 potion-retrieval-32M` *(`19.25 MB` RAM)* | `63.0%` | `71.5%` | `56.6%` | `0.495` | `236t` | `696 µs` |
-| **`AgentWiki v0.4.0 + Q4 potion-base-8M` *(`4.51 MB` RAM)*** | **`64.8%`** | **`73.6%`** | **`57.7%`** | **`0.506`** | **`245t`** | **`659 µs`** |
+| `AgentWiki v0.4.0 + Q4 potion-base-8M` *(`4.51 MB` RAM)* | `64.8%` | `73.6%` | `57.7%` | `0.506` | `245t` | `659 µs` |
+| `AgentWiki v0.5.0` *(0-Model + Speaker Ownership)* | `64.1%` | `72.5%` | `57.7%` | `0.510` | `253t` | `1,536 µs` |
+| **`AgentWiki v0.5.0 + Q4 potion-base-8M + 4-Bit MaxSim` *(`4.51 MB` RAM)*** | **`66.5%`** | **`74.8%`** | **`59.3%`** | **`0.525`** | **`248t`** | **`1,054 µs`** |
 
-- **`v0.4.0 + Q4 potion-base-8M` (`4.51 MB` RAM, 6.40× 4-bit compression) Exact Paired Significance (`n = 1,536`):**
-  - vs `FlatBM25`: **`McNemar b=100, c=39, p = 0.00000` (`< 10^-6`)** | MRR Delta **`+0.0260`** (`95% CI [+0.0160, +0.0360]`)
-  - vs `HybridRRF`: **`McNemar b=88, c=40, p = 0.00003`** | MRR Delta **`+0.0198`** (`95% CI [+0.0101, +0.0293]`)
+- **`v0.5.0 + Q4 potion-base-8M + 4-Bit ColBERT MaxSim` (`4.51 MB` RAM) Exact Paired Significance (`n = 1,536`):**
+  - vs `FlatBM25`: **`McNemar b=118, c=29, p = 0.00000` (`< 10^-13`)** | MRR Delta **`+0.0456`** (`95% CI [+0.0359, +0.0553]`)
+  - vs `HybridRRF`: **`McNemar b=102, c=27, p = 0.00000` (`< 10^-11`)** | MRR Delta **`+0.0394`** (`95% CI [+0.0292, +0.0490]`)
+  - **Per-Category Hit@5 (`FlatBM25` → `v0.5.0 + Q4 potion-base-8M`):** `Cat1:MultiHop` `49.6% → 58.2% (+8.5%)` · `Cat2:Temporal` `67.0% → 70.4% (+3.4%)` · `Cat3:OpenDom` `37.0% → 41.3% (+4.3%)` · `Cat4:SingleHop` `64.7% → 70.6% (+5.9%)`.
+- **`v0.5.0 MemR³-SPO` Adversarial Cat-5 Abstention (`446` speaker-swap traps):** **`33.4%` (`149/446`)** caught deterministically (`0` LLM calls), with **`5.7%` (`88/1,536`)** false abstention on answerable Cat 1–4.
 
 - **Per-Category Hit@5 (`FlatBM25` → `AgentWiki v0.3.1`):**
   - `Cat1:MultiHop` (`n=282`): `50.0%` → **`52.8%` (`+2.8%`)**
@@ -92,12 +97,13 @@ After all four general fixes, all **68/68 unit + integration tests** and **all 2
 | `HybridRRF (QMD-like)` | `84.3%` | `90.4%` | `70.6%` | `0.633` | `1,441t` | `22 µs` |
 | `AgentWiki v0.4.0` *(0-Model Pure-`std`)* | `86.0%` | `92.8%` | `74.5%` | `0.689` | `1,271t` | `1,548 µs` |
 | `AgentWiki v0.4.0 + Q4 potion-retrieval-32M` *(`19.25 MB` RAM)* | `88.3%` | `93.6%` | `76.5%` | `0.704` | `1,258t` | `385 µs` |
-| **`AgentWiki v0.4.0 + Q4 potion-base-8M` *(`4.51 MB` RAM)*** | **`88.9%`** | **`94.0%`** | **`76.6%`** | **`0.708`** | **`1,215t`** | **`352 µs`** |
+| `AgentWiki v0.4.0 + Q4 potion-base-8M` *(`4.51 MB` RAM)* | `88.9%` | `94.0%` | `76.6%` | `0.708` | `1,215t` | `352 µs` |
+| **`AgentWiki v0.5.0 + Q4 potion-base-8M + 4-Bit MaxSim` *(`4.51 MB` RAM)*** | **`89.1%`** | **`94.0%`** | **`77.6%`** | **`0.714`** | **`1,229t`** | **`1,596 µs`** |
 
-- **`v0.4.0 + Q4 potion-base-8M` (`4.51 MB` RAM, 4.4× faster than 0-model!) Exact Paired Significance (`n = 470`):**
-  - vs `FlatBM25`: **`McNemar b=33, c=4, p = 0.00000` (`< 10^-6`)** | MRR Delta **`+0.0760`** (`95% CI [+0.0526, +0.0990]`)
-  - vs `HybridRRF`: **`McNemar b=30, c=8, p = 0.00047`** | MRR Delta **`+0.0757`** (`95% CI [+0.0497, +0.0997]`)
-- **`v0.4.0 MemR³` Abstention Gate (`30` `_abs` queries):** Raised abstention recall from **`0/30 (0.0%)` → `6/30 (20.0%)`** (`37/470 = 7.9%` false-abstention on answerable queries), proving deterministic missing-anchor detection catches explicit entity-swap traps while deep semantic cousin-fact abstention benefits from optional `<300M` SLM verification (`Gemma-3-270M` / `LFM2-350M` via `src/io/local_models.rs`).
+- **`v0.5.0 + Q4 potion-base-8M + 4-Bit MaxSim` (`4.51 MB` RAM) Exact Paired Significance (`n = 470`):**
+  - vs `FlatBM25`: **`McNemar b=35, c=5, p = 0.00000` (`< 10^-6`)** | MRR Delta **`+0.0815`** (`95% CI [+0.0587, +0.1035]`)
+  - vs `HybridRRF`: **`McNemar b=32, c=9, p = 0.00043`** | MRR Delta **`+0.0811`** (`95% CI [+0.0562, +0.1045]`)
+- **`v0.5.0 MemR³-SPO` Abstention Gate (`30` `_abs` queries):** Nearly doubled deterministic recall from **`6/30 (20.0%)` (`v0.4.0`) → `11/30 (36.7%)` (`v0.5.0`)** with **zero increase** in false abstention (`37/470 = 7.9%`).
 
 - **Per-Category Hit@5 (`FlatBM25` → `AgentWiki v0.3.1`, all `470` answerable records):**
   - `single-session-preference` (`n=30`): `46.7%` → **`56.7%` (`+10.0%`)**
@@ -154,6 +160,30 @@ After all four general fixes, all **68/68 unit + integration tests** and **all 2
 ### Key Production Deployment Insight from Live Codex Telemetry
 - **Where Eager `agent-wiki pack` Injection Dominates (`-49.7%` tokens, `-87.5%` tool calls, `1.65×` faster):** On multi-session memory, past episodes, evolving preferences, and cross-session transcripts (`mem-*`), `agent-wiki` delivers the exact grounded turns in `< 5 ms`, eliminating shell exploration entirely on **5 of 6 tasks** (saving up to **`74.6%`** tokens on `mem-lme-04` and cutting output tokens by **`72.8%`**).
 - **Where On-Demand MCP (`agent-wiki mcp`) Beats Eager Injection:** On `repo-*` single-file literal/constant lookups inside a repository that *already* carries a comprehensive root `AGENTS.md` map, Vanilla Codex already navigated to the target file in 1 shell call; eagerly injecting an `850t` symbol-signature packet added `~2.4K` prompt tokens when Arm B still needed 1 file read for struct body defaults—except on multi-lookup `repo-wal-checksum` where Arm B cut calls `2 → 1` and saved **`29.1%` total tokens (`-70.3%` uncached tokens)**. **Takeaway:** Use eager hooks for **memory / episodes / evolving conventions**, and on-demand MCP (`wiki_graph_rag`, `wiki_impact`, `wiki_session_search`) for **codebase symbol/dependency queries**!
+
+### `v0.5.0` Live Codex Re-Showdown: Rich Code-Symbol Bodies (`repo-*`) & Multi-Session Self-Improvement
+
+Adding rich polyglot code-symbol body extraction (`struct` fields, `enum` variants, `const` literals, and `impl Default` bodies in `src/ingest/code_parser.rs`) directly fixed the `v0.3.1` `repo-*` bottleneck (`-1.8% → -20.4%`, **`11.3×` bigger savings!**):
+
+| `v0.5.0` Codebase Task (`repo-*`) | Arm A | Arm B | Arm A Tok | Arm B Tok | Saved | A Tools | B Tools | A Lat | B Lat |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `repo-hnsw-defaults` | PASS | PASS | `37,437` | `39,586` | `-5.7%` | `1` | `1` | `20.3s` | `19.0s` |
+| `repo-pcst-config` | PASS | PASS | `36,613` | `19,400` | **`+47.0%`** | `1` | **`0`** | `18.1s` | **`9.4s`** |
+| `repo-lexical-bm25` | PASS | PASS | `36,520` | `39,054` | `-6.9%` | `1` | `1` | `23.6s` | `13.6s` |
+| `repo-wal-checksum` | PASS | PASS | `36,608` | `39,153` | `-7.0%` | `1` | `1` | `20.1s` | `15.0s` |
+| `repo-ledger-targets` | PASS | PASS | `37,163` | `19,361` | **`+47.9%`** | `1` | **`0`** | `17.9s` | **`11.1s`** |
+| `repo-nudge-kinds` | PASS | PASS | `36,724` | `19,333` | **`+47.4%`** | `1` | **`0`** | `11.7s` | **`9.5s`** |
+| **TOTAL (`v0.5.0 repo-*`)** | **6/6** | **6/6** | **`221,065`** | **`175,887`** | **`+20.4%`** | **`6`** | **`3` (-50.0%)** | **`111.7s`** | **`77.5s` (1.44×)** |
+
+#### Isolated Live Multi-Session Self-Improvement (Session 1 `hook observe` + `sleep-cycle` → Session 2 Live Codex CLI)
+Session 1 observed 3 unfamiliar project conventions/pitfalls via real CLI hooks (`user-model observe`, `hook observe`, `retain`, `sleep-cycle`) into an isolated store outside the workspace; Session 2 then ran 3 paired live Codex tasks:
+
+| Self-Improvement Task | Stateless Arm A | Self-Improved Arm B | Arm A Tok | Arm B Tok | Saved |
+|---|---:|---:|---:|---:|---:|
+| `self-imp-01-verifier` | FAIL | **PASS** | `129,658` | **`16,174`** | **`+87.5%`** |
+| `self-imp-02-deploy` | FAIL | **PASS** | `101,671` | **`16,227`** | **`+84.0%`** |
+| `self-imp-03-smoke` | FAIL | **PASS** | `74,517` | **`16,223`** | **`+78.2%`** |
+| **TOTAL (Isolated 3 Tasks)** | **`0/3` (0.0%)** | **`3/3` (100.0%)** | **`305,846`** | **`48,624`** | **`+84.1%` (`2.42×` faster)** |
 
 ---
 

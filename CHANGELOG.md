@@ -6,6 +6,42 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.5.0] - 2026-12-20
+
+Major **Production & Frontier Release** — pushing real-world `LoCoMo` (`64.8% → 66.5%`), `LongMemEval` (`88.9% → 89.1%`), adversarial abstention (`LoCoMo Cat 5` `0% → 33.4%`, `LongMemEval _abs` `20.0% → 36.7%`), live OpenAI Codex CLI codebase token savings (`-1.8% → -20.4%`, `11.3×` lift via rich symbol bodies), live multi-session self-improvement (`0% → 100%` pass, `-84.1%` tokens), persistent `< 5 ms` `.rq4` 4-bit HNSW caching, pure-`std` multi-threaded sync, hot-path `Block-Max WAND` (`25K`-node search p50 `2.92 ms → 1.09 ms`), one-command harness `setup`/`doctor`, and automated GitHub Actions CI & cross-platform Release workflows — all in **100% pure-`std` safe Rust** (`unsafe_code = "forbid"`, **0 external crates**).
+
+### ✨ New Production & Frontier Capabilities
+
+- **4-Bit Token-Level `ColBERT MaxSim` Late-Interaction Reranking & Single-Speaker Ownership Boost (`src/retrieval/model2vec.rs`, `src/retrieval/lexical.rs`, `src/retrieval/cognitive.rs`)**
+  - Added `Embedder::maxsim_batch` + cached word-level 4-bit `Model2VecModel::maxsim_scores` with zero-over-tokenization streaming word extraction and cross-batch dot-product caching (`0` extra persistent RAM).
+  - Added Stage 3B single-speaker conversational ownership boost (`1.07×` owned turns vs `0.94×` vocative-only replies) + top-20 `MaxSim` multiplicative reranking (`0.84×..1.16×`), lifting `LoCoMo` `64.8% → 66.5%` Hit@5 (`74.8%` Hit@10, `0.525` MRR, `McNemar b=118, c=29, p < 0.00001` vs BM25) and `LongMemEval` `88.9% → 89.1%` Hit@5 (`77.6%` FullEv@5, `0.714` MRR).
+- **`MemR³` Subject–Predicate–Object (SPO) Co-Occurrence Abstention (`src/retrieval/memr3.rs`, `src/bin/ext_showdown.rs`)**
+  - Upgraded `assess_evidence_abstention` with exact whole-word/prefix corpus DF checks, CamelCase brand anchors (`iPad`, `iPhone`, `GitHub`), hyphenated numeric/unit co-occurrence specifiers (`30-gallon`), comparative two-branch grounding (`"X or Y"` / `"before X ... Y"`), zero-coverage single-noun abstention, and multi-party 1st-person vs 2nd-person IDF single-turn speaker-ownership verification.
+  - Catches **`33.4%` (`149/446`)** of `LoCoMo Cat 5` speaker-swapped adversarial traps (`5.7%` false abstention on `1,536` answerable QA) and nearly doubles `LongMemEval _abs` recall from **`20.0% (6/30) → 36.7% (11/30)`** with **0% increase** in false abstention (`7.9%`).
+- **Rich Polyglot Code-Symbol Body Extraction (`src/ingest/code_parser.rs`, `src/ingest/sync.rs`)**
+  - Captures compact `struct` fields, `enum` variants, `trait` headers, `const`/`static` literal declarations (including top-level UPPER_SNAKE_CASE constants), and attaches Rust `impl Default for Type` bodies directly onto their owning struct symbol (`L2` body + dense `L1` digest summary).
+  - Raises live OpenAI Codex CLI token savings on the exact 6 `repo-*` codebase tasks from **`-1.8%` (`v0.3.1`) → `-20.4%` (`v0.5.0`, `11.3×` bigger savings)**, cuts shell tool calls **`6 → 3` (`-50.0%`, 3/6 zero-tool!)**, and speeds wall-clock time **`1.44×`** (`111.7s → 77.5s`).
+- **Persistent `.rq4` 4-Bit `RaBitQ` HNSW Binary Cache & Transparent `AGENT_WIKI_M2V` Auto-Attach (`src/retrieval/vector_index.rs`, `src/graph/store.rs`, `src/lib.rs`, `src/main.rs`, `src/io/mcp.rs`)**
+  - Added atomic `Rabitq4BitHnswIndex::save_rq4` / `load_rq4` (`RQ4H` v1 format) keyed on deterministic `HypergraphStore::active_content_fingerprint()` (surviving JSON save/reload across CLI & MCP restarts in `< 5 ms`, bit-identical search results).
+  - Shared `Option<Arc<Model2VecModel>>` on `RetrievalEngine` automatically enables 4-bit neural + `MaxSim` acceleration across CLI (`search`, `pack`, `memr3`, `graph-rag`, `serve`), all 38 MCP tools, and Web API routes whenever `AGENT_WIKI_M2V` or sibling `.agent_wiki/model.m2v4` is present.
+- **Pure-`std` Multi-Threaded Sync (`std::thread::scope`) & Hot-Path `Block-Max WAND` (`src/ingest/sync.rs`, `src/retrieval/lexical.rs`)**
+  - Parallelizes file I/O, hashing, and AST/code/doc/boundary/test parsing across up to 8 `std::thread::scope` workers before deterministic sorted mutation (bit-for-bit identical `NodeId`s & hyperedges).
+  - Engages score-exact 64-doc `Block-Max WAND` directly inside `LexicalIndex::score_query_fast` at `>= 2,048` docs, cutting **25,000-node search p50 from `2.92 ms → 1.09 ms`** (`2.7×` faster!).
+- **One-Command Harness `setup`, `doctor` & GitHub Actions CI/Release Workflows (`src/main.rs`, `src/io/hooks.rs`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`)**
+  - `agent-wiki setup <claude|codex|opencode|cursor> [--model <m2v4|hf_dir>]`: syncs workspace, optionally quantizes/caches 4-bit `.m2v4` + `.rq4`, generates harness hooks JSON + MCP `mcpServers` JSON (`generate_mcp_server_config`) + drop-in skills, and runs `AgentShield`.
+  - `agent-wiki doctor`: 7-point operational health check (Store, WAL, 4-Bit `.rq4` sync, `AgentShield`, 11-check Lint, Drift, `DOX`).
+  - Automated GitHub Actions CI (`fmt`, `clippy -D warnings`, `rustdoc -D warnings`, `test --all-targets`, release self-audit) and tag-triggered cross-platform Release builds (`Linux x86_64`, `macOS ARM64/x86_64`, `Windows x86_64`).
+
+### 📊 Real-World Showdown & 28-Track Benchmark Results (`v0.5.0`)
+
+- **Official `LoCoMo` (`1,536` answerable + `446` Cat-5 adversarial):** `AgentWiki + 4-bit potion-base-8M (4.51 MB RAM)` hits **`66.5%`** Hit@5 (`+5.8%` vs BM25, **`McNemar b=118, c=29, p < 0.00001`**; `+4.8%` vs RRF, **`p < 0.00001`**), **`74.8%`** Hit@10, **`59.3%`** FullEv@5, **`0.525`** MRR @ `1.05 ms/query`, and catches **`33.4%` (`149/446`)** Cat-5 SPO traps (`5.7%` false abstention).
+- **Official `LongMemEval` (all `500/500` instances, `80,305` turns):** `AgentWiki + 4-bit potion-base-8M` hits **`89.1%`** Hit@5 (`+6.3%` vs BM25, **`McNemar b=35, c=5, p < 0.00001`**; **`p = 0.00043`** vs RRF), **`94.0%`** Hit@10, **`77.6%`** FullEv@5, **`0.714`** MRR (`+0.0815`), and **`36.7%` (`11/30`)** `_abs` recall (`7.9%` false abstention).
+- **Live OpenAI Codex CLI Re-Showdown (`6` `repo-*` codebase tasks):** `6/6` PASS both arms | **`221,065 → 175,887` tokens (`-20.4%`, up from `-1.8%` in `v0.3.1`!)** | **`6 → 3` shell calls (`-50.0%`, 3/6 zero-tool)** | **`111.7s → 77.5s` (`1.44×` faster)**.
+- **Live OpenAI Codex CLI Multi-Session Self-Improvement (isolated 3-task Session 1 → Session 2 paired A/B):** Stateless Arm A **`0.0%` (0/3)** → Self-Improved Arm B (`hook session-start` + `sleep-cycle` + `pack`) **`100.0%` (3/3)** | **`305,846 → 48,624` tokens (`-84.1%`, `6.29×` fewer tokens)** | **`36.7s → 15.2s` (`2.42×` faster)**.
+- **78 unit & integration tests** and **all 28 benchmark tracks** passing (`Track 25` 25K-node p50 `1.09 ms`, `Track 28` 100% green) with zero `clippy::pedantic` or `rustdoc` warnings and `AgentShield` `PASS (clean)`.
+
+---
+
 ## [0.4.0] - 2026-12-20
 
 Major **4-Bit Quantized Local Neural & Frontier IR** milestone — running real pretrained `<10M`-param HuggingFace **`Model2Vec`** embeddings (`potion-base-8M` in **`4.51 MB` RAM**) + **Extended `RaBitQ-4bit` HNSW** + **Google `MUVERA` Fixed-Dimensional `ColBERT`** + **Write-Time `TemporalAnchor`** + **`MemR³` Reflective Evidence-Gap Controller** + **`PageIndex` Vectorless Document Tree** + **Score-Exact `Block-Max WAND`** in **100% pure-`std` safe Rust** (`unsafe_code = "forbid"`, **0 external crates**, zero ONNX/PyTorch/GPU).

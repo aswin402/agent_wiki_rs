@@ -550,4 +550,23 @@ fn main() {
         "  Block-Max WAND (2K docs): Score-Exact {} | 64-Doc Blocks Skipped: {}",
         t27.bmw_score_exact, t27.bmw_blocks_skipped
     );
+
+    let t28 = &summary.track28_v050_production;
+    println!(
+        "\nTRACK 28: v0.5.0 Production Frontier (4-Bit MaxSim, MemR3 SPO, Rich Symbols, .rq4, Parallel Sync, Hot WAND)"
+    );
+    println!("{}", "-".repeat(84));
+    println!(
+        "  4-Bit MaxSim Rerank: {} | MemR3 SPO Abstention Acc: {:.1}% | Rich Code Bodies: {}",
+        t28.maxsim_rerank_ok,
+        t28.spo_abstention_acc * 100.0,
+        t28.rich_symbol_bodies_ok
+    );
+    println!(
+        "  .rq4 Cache Exact: {} (cold load {:.1} µs) | Parallel Sync Deterministic: {} | Hot-Path WAND: {}",
+        t28.rq4_cache_exact,
+        t28.rq4_cache_load_us,
+        t28.parallel_sync_deterministic,
+        t28.hotpath_wand_exact
+    );
 }

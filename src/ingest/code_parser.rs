@@ -12,7 +12,7 @@ use std::path::Path;
 /// A single extracted public symbol inside a source file with exact `file:line` grounding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeSymbol {
-    /// Symbol kind (`struct`, `enum`, `trait`, `fn`, `class`, `interface`, `type`, `dep`).
+    /// Symbol kind (`struct`, `enum`, `trait`, `fn`, `const`, `static`, `class`, `interface`, `type`, `dep`).
     pub kind: &'static str,
     /// Canonical symbol identifier.
     pub name: String,
@@ -20,6 +20,8 @@ pub struct CodeSymbol {
     pub line: usize,
     /// Concise signature or declaration line.
     pub signature: String,
+    /// Compact grounded body excerpt (struct fields, enum variants, `const` literals, `impl Default` values).
+    pub body: String,
     /// Preceding doc comment if present.
     pub doc: String,
 }
@@ -189,16 +191,19 @@ type ParseTuple = (
 );
 
 fn parse_rust(raw: &str, module_name: &str) -> ParseTuple {
+    let lines: Vec<&str> = raw.lines().collect();
     let mut mod_doc = Vec::new();
     let mut imports = Vec::new();
-    let mut symbols = Vec::new();
+    let mut symbols: Vec<CodeSymbol> = Vec::new();
+    let mut default_bodies: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
     let mut calls_set: BTreeSet<(String, String)> = BTreeSet::new();
     let mut extends_set: BTreeSet<(String, String)> = BTreeSet::new();
     let mut pending_doc: Vec<String> = Vec::new();
     let mut in_test_mod = false;
     let mut current_fn: Option<String> = None;
 
-    for (idx, line) in raw.lines().enumerate() {
+    for (idx, &line) in lines.iter().enumerate() {
         let line_no = idx + 1;
         let t = line.trim();
 
@@ -251,8 +256,14 @@ fn parse_rust(raw: &str, module_name: &str) -> ParseTuple {
             continue;
         }
 
-        // Capture trait implementations: `impl Trait for Type` (including generic headers).
+        // Capture trait implementations: `impl Trait for Type` (including `impl Default for Type` body!).
         if let Some((child, parent)) = extract_rust_impl_for(t) {
+            if parent == "Default" {
+                let body = extract_brace_block(&lines, idx, 18, 720);
+                if !body.is_empty() {
+                    default_bodies.entry(child.clone()).or_insert(body);
+                }
+            }
             extends_set.insert((child, parent));
         }
 
@@ -261,19 +272,30 @@ fn parse_rust(raw: &str, module_name: &str) -> ParseTuple {
             current_fn = Some(fn_name);
         }
 
-        // Capture public type & function declarations.
-        if let Some((kind, name)) = extract_rust_pub_symbol(t) {
+        // Capture public declarations + top-level UPPER_SNAKE_CASE `const` / `static` constants.
+        if let Some((kind, name)) = extract_rust_symbol(line, t) {
             if kind == "fn" {
                 current_fn = Some(name.clone());
                 if let Some(brace) = t.find('{') {
                     extract_calls_in_line(&t[brace + 1..], &name, &mut calls_set);
                 }
             }
+            let body = match kind {
+                "struct" | "enum" | "trait" => extract_brace_block(&lines, idx, 18, 720),
+                "const" | "static" | "type" => extract_stmt_block(&lines, idx, 5, 280),
+                _ => String::new(),
+            };
+            let sig_src = if matches!(kind, "const" | "static") && !body.is_empty() {
+                body.lines().next().unwrap_or(t)
+            } else {
+                t
+            };
             symbols.push(CodeSymbol {
                 kind,
                 name,
                 line: line_no,
-                signature: truncate_sig(t, 120),
+                signature: truncate_sig(sig_src, 140),
+                body,
                 doc: pending_doc.join(" "),
             });
             pending_doc.clear();
@@ -287,7 +309,29 @@ fn parse_rust(raw: &str, module_name: &str) -> ParseTuple {
         extract_calls_in_line(t, caller, &mut calls_set);
     }
 
-    symbols.truncate(24);
+    // Attach captured `impl Default for Type` blocks directly onto their owning struct/enum symbol!
+    for sym in &mut symbols {
+        if matches!(sym.kind, "struct" | "enum")
+            && let Some(def_body) = default_bodies.get(&sym.name)
+        {
+            if !sym.body.is_empty() {
+                sym.body.push_str("\n\n// Default:\n");
+            }
+            sym.body.push_str(def_body);
+        }
+    }
+
+    // Keep high-signal declarations (structs, enums, consts, traits, types) first before truncating.
+    if symbols.len() > 32 {
+        symbols.sort_by_key(|s| match s.kind {
+            "struct" | "enum" => (0_u8, s.line),
+            "const" | "static" => (1_u8, s.line),
+            "trait" | "type" => (2_u8, s.line),
+            _ => (3_u8, s.line),
+        });
+        symbols.truncate(32);
+        symbols.sort_by_key(|s| s.line);
+    }
     let calls: Vec<_> = calls_set.into_iter().take(64).collect();
     let extends: Vec<_> = extends_set.into_iter().take(24).collect();
     (mod_doc.join(" "), imports, symbols, calls, extends)
@@ -341,10 +385,47 @@ fn extract_rust_any_fn(trimmed: &str) -> Option<String> {
     if name.is_empty() { None } else { Some(name) }
 }
 
-fn extract_rust_pub_symbol(trimmed: &str) -> Option<(&'static str, String)> {
+fn extract_rust_symbol(raw_line: &str, trimmed: &str) -> Option<(&'static str, String)> {
+    // Top-level private UPPER_SNAKE_CASE `const` / `static` (e.g., `const WAL_MAGIC: ... = ...;`).
+    let is_top_level = !raw_line.starts_with(' ') && !raw_line.starts_with('\t');
+    if is_top_level {
+        for (kw, kind) in [("const ", "const"), ("static ", "static")] {
+            if let Some(after) = trimmed.strip_prefix(kw)
+                && !after.starts_with("fn ")
+            {
+                let name = take_ident(after);
+                if name.len() >= 3
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                {
+                    return Some((kind, name));
+                }
+            }
+        }
+    }
+
     let rest = trimmed
         .strip_prefix("pub ")
         .or_else(|| trimmed.strip_prefix("pub(crate) "))?;
+
+    // Check `pub const NAME: ...` / `pub static NAME: ...` BEFORE stripping `const ` for `pub const fn`!
+    if let Some(after_const) = rest.strip_prefix("const ")
+        && !after_const.starts_with("fn ")
+        && !after_const.starts_with("unsafe ")
+    {
+        let name = take_ident(after_const);
+        if !name.is_empty() {
+            return Some(("const", name));
+        }
+    }
+    if let Some(after_static) = rest.strip_prefix("static ") {
+        let name = take_ident(after_static.strip_prefix("mut ").unwrap_or(after_static));
+        if !name.is_empty() {
+            return Some(("static", name));
+        }
+    }
+
     let rest = rest
         .strip_prefix("async ")
         .or_else(|| rest.strip_prefix("const "))
@@ -359,10 +440,7 @@ fn extract_rust_pub_symbol(trimmed: &str) -> Option<(&'static str, String)> {
         ("type ", "type"),
     ] {
         if let Some(after) = rest.strip_prefix(kw) {
-            let name: String = after
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .collect();
+            let name = take_ident(after);
             if !name.is_empty() {
                 return Some((kind, name));
             }
@@ -371,7 +449,93 @@ fn extract_rust_pub_symbol(trimmed: &str) -> Option<(&'static str, String)> {
     None
 }
 
+/// Extracts a compact brace-delimited block (`struct` / `enum` / `trait` / `impl Default` / `interface`),
+/// stripping verbose inner doc comments so all fields, variants, and default values fit densely.
+fn extract_brace_block(
+    lines: &[&str],
+    start_idx: usize,
+    max_lines: usize,
+    max_chars: usize,
+) -> String {
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut depth = 0_usize;
+    let mut saw_open = false;
+    let mut total_chars = 0_usize;
+
+    for (offset, &raw_line) in lines[start_idx..].iter().enumerate() {
+        let t = raw_line.trim();
+        // Keep header line verbatim; inside body skip doc/attribute clutter so fields & values fit!
+        let skip_clutter = offset > 0
+            && (t.is_empty()
+                || t.starts_with("///")
+                || t.starts_with("//!")
+                || t.starts_with("//")
+                || t.starts_with("#["));
+
+        let opens = t.chars().filter(|&c| c == '{').count();
+        let closes = t.chars().filter(|&c| c == '}').count();
+        if opens > 0 {
+            saw_open = true;
+        }
+        depth = depth.saturating_add(opens).saturating_sub(closes);
+
+        if !skip_clutter {
+            let line_clean = if offset == 0 {
+                t.to_string()
+            } else {
+                format!("  {t}")
+            };
+            if total_chars + line_clean.len() + 1 > max_chars || out_lines.len() >= max_lines {
+                out_lines.push("  // ...".to_string());
+                break;
+            }
+            total_chars += line_clean.len() + 1;
+            out_lines.push(line_clean);
+        }
+
+        if saw_open && depth == 0 {
+            break;
+        }
+        // Tuple struct / unit struct / single-line declaration ending with `;` before any `{`.
+        if !saw_open && t.ends_with(';') {
+            break;
+        }
+        if offset >= max_lines * 3 {
+            break;
+        }
+    }
+    out_lines.join("\n")
+}
+
+/// Extracts a single- or multi-line statement (`const`, `static`, `type`) up to its terminating `;`.
+fn extract_stmt_block(
+    lines: &[&str],
+    start_idx: usize,
+    max_lines: usize,
+    max_chars: usize,
+) -> String {
+    let mut parts = Vec::new();
+    let mut chars = 0_usize;
+    for &raw_line in lines[start_idx..].iter().take(max_lines) {
+        let t = raw_line.trim();
+        if t.is_empty() || t.starts_with("//") {
+            continue;
+        }
+        if chars + t.len() + 1 > max_chars {
+            parts.push(truncate_sig(t, max_chars.saturating_sub(chars)));
+            break;
+        }
+        chars += t.len() + 1;
+        parts.push(t.to_string());
+        if t.ends_with(';') {
+            break;
+        }
+    }
+    parts.join(" ")
+}
+
 fn parse_ts_js(raw: &str, module_name: &str) -> ParseTuple {
+    let lines: Vec<&str> = raw.lines().collect();
     let mut mod_doc = Vec::new();
     let mut imports = Vec::new();
     let mut symbols = Vec::new();
@@ -379,7 +543,7 @@ fn parse_ts_js(raw: &str, module_name: &str) -> ParseTuple {
     let mut extends_set = BTreeSet::new();
     let mut current_fn: Option<String> = None;
 
-    for (idx, line) in raw.lines().enumerate() {
+    for (idx, &line) in lines.iter().enumerate() {
         let line_no = idx + 1;
         let t = line.trim();
         if idx < 10 && (t.starts_with("//") || t.starts_with('*')) {
@@ -434,9 +598,10 @@ fn parse_ts_js(raw: &str, module_name: &str) -> ParseTuple {
             for (kw, kind) in [
                 ("class ", "class"),
                 ("interface ", "interface"),
+                ("enum ", "enum"),
                 ("type ", "type"),
                 ("function ", "fn"),
-                ("const ", "fn"),
+                ("const ", "const"),
             ] {
                 if let Some(after) = rest.strip_prefix(kw) {
                     let name: String = after
@@ -447,11 +612,19 @@ fn parse_ts_js(raw: &str, module_name: &str) -> ParseTuple {
                         if kind == "fn" || kind == "class" {
                             current_fn = Some(name.clone());
                         }
+                        let body = match kind {
+                            "class" | "interface" | "enum" => {
+                                extract_brace_block(&lines, idx, 16, 600)
+                            }
+                            "const" | "type" => extract_stmt_block(&lines, idx, 4, 240),
+                            _ => String::new(),
+                        };
                         symbols.push(CodeSymbol {
                             kind,
                             name,
                             line: line_no,
                             signature: truncate_sig(t, 120),
+                            body,
                             doc: String::new(),
                         });
                         matched_decl = true;
@@ -488,6 +661,7 @@ fn parse_ts_js(raw: &str, module_name: &str) -> ParseTuple {
 }
 
 fn parse_python(raw: &str, module_name: &str) -> ParseTuple {
+    let lines: Vec<&str> = raw.lines().collect();
     let mut mod_doc = Vec::new();
     let mut imports = Vec::new();
     let mut symbols = Vec::new();
@@ -495,7 +669,7 @@ fn parse_python(raw: &str, module_name: &str) -> ParseTuple {
     let mut extends_set = BTreeSet::new();
     let mut current_fn: Option<String> = None;
 
-    for (idx, line) in raw.lines().enumerate() {
+    for (idx, &line) in lines.iter().enumerate() {
         let line_no = idx + 1;
         let t = line.trim();
         if idx < 5 && t.starts_with("\"\"\"") {
@@ -546,11 +720,17 @@ fn parse_python(raw: &str, module_name: &str) -> ParseTuple {
                             }
                         }
                         current_fn = Some(name.clone());
+                        let body = if kind == "class" {
+                            extract_indented_block(&lines, idx, 14, 520)
+                        } else {
+                            String::new()
+                        };
                         symbols.push(CodeSymbol {
                             kind,
                             name,
                             line: line_no,
                             signature: truncate_sig(t, 120),
+                            body,
                             doc: String::new(),
                         });
                         matched_decl = true;
@@ -578,13 +758,14 @@ fn parse_python(raw: &str, module_name: &str) -> ParseTuple {
 }
 
 fn parse_go(raw: &str, module_name: &str) -> ParseTuple {
+    let lines: Vec<&str> = raw.lines().collect();
     let mut mod_doc = Vec::new();
     let mut imports = Vec::new();
     let mut symbols = Vec::new();
     let mut calls_set = BTreeSet::new();
     let mut current_fn: Option<String> = None;
 
-    for (idx, line) in raw.lines().enumerate() {
+    for (idx, &line) in lines.iter().enumerate() {
         let line_no = idx + 1;
         let t = line.trim();
         if idx < 6
@@ -618,6 +799,7 @@ fn parse_go(raw: &str, module_name: &str) -> ParseTuple {
                     name,
                     line: line_no,
                     signature: truncate_sig(t, 120),
+                    body: extract_brace_block(&lines, idx, 16, 600),
                     doc: String::new(),
                 });
                 continue;
@@ -636,6 +818,7 @@ fn parse_go(raw: &str, module_name: &str) -> ParseTuple {
                         name,
                         line: line_no,
                         signature: truncate_sig(t, 120),
+                        body: String::new(),
                         doc: String::new(),
                     });
                 }
@@ -731,6 +914,7 @@ fn parse_java_csharp(raw: &str, module_name: &str) -> ParseTuple {
                             name,
                             line: line_no,
                             signature: truncate_sig(t, 120),
+                            body: String::new(),
                             doc: String::new(),
                         });
                         matched_type = true;
@@ -756,6 +940,7 @@ fn parse_java_csharp(raw: &str, module_name: &str) -> ParseTuple {
                         name: mname.to_string(),
                         line: line_no,
                         signature: truncate_sig(t, 120),
+                        body: String::new(),
                         doc: String::new(),
                     });
                     continue;
@@ -824,6 +1009,7 @@ fn parse_cpp(raw: &str, module_name: &str) -> ParseTuple {
                         name,
                         line: line_no,
                         signature: truncate_sig(t, 120),
+                        body: String::new(),
                         doc: String::new(),
                     });
                 }
@@ -851,6 +1037,7 @@ fn parse_cpp(raw: &str, module_name: &str) -> ParseTuple {
                     name: cand.to_string(),
                     line: line_no,
                     signature: truncate_sig(t, 120),
+                    body: String::new(),
                     doc: String::new(),
                 });
                 continue;
@@ -889,6 +1076,7 @@ fn parse_manifest(fname: &str, raw: &str) -> (String, Vec<String>, Vec<CodeSymbo
                         name,
                         line: idx + 1,
                         signature: truncate_sig(t, 100),
+                        body: String::new(),
                         doc: String::new(),
                     });
                 }
@@ -1000,6 +1188,37 @@ fn is_ignored_call(ident: &str) -> bool {
     )
 }
 
+/// Extracts a compact indented Python class/dataclass body (fields and method headers).
+fn extract_indented_block(
+    lines: &[&str],
+    start_idx: usize,
+    max_lines: usize,
+    max_chars: usize,
+) -> String {
+    let mut out = vec![lines[start_idx].trim().to_string()];
+    let mut chars = out[0].len();
+    for &raw_line in lines[start_idx + 1..].iter().take(max_lines * 2) {
+        if raw_line.trim().is_empty() {
+            continue;
+        }
+        if !raw_line.starts_with(' ') && !raw_line.starts_with('\t') {
+            break;
+        }
+        let t = raw_line.trim();
+        if t.starts_with('#') {
+            continue;
+        }
+        let line_clean = format!("  {t}");
+        if chars + line_clean.len() + 1 > max_chars || out.len() >= max_lines {
+            out.push("  # ...".to_string());
+            break;
+        }
+        chars += line_clean.len() + 1;
+        out.push(line_clean);
+    }
+    out.join("\n")
+}
+
 fn truncate_sig(s: &str, max_chars: usize) -> String {
     let mut out = String::new();
     for (i, ch) in s.chars().enumerate() {
@@ -1061,6 +1280,71 @@ pub fn run_search(store: &HypergraphStore) -> Vec<SearchHit> {
                 .contains(&("SearchHit".to_string(), "Indexable".to_string()))
         );
         assert!(parsed.complexity >= 2);
+    }
+
+    #[test]
+    fn parses_rust_const_struct_enum_and_default_bodies() {
+        let src = "\
+const WAL_MAGIC: &[u8; 4] = b\"AWAL\";
+pub const Q4_GROUP_SIZE: usize = 32;
+
+/// HNSW parameters.
+pub struct HnswConfig {
+    /// Max connections per layer.
+    pub m: usize,
+    pub ef_search: usize,
+}
+
+impl Default for HnswConfig {
+    fn default() -> Self {
+        Self {
+            m: 12,
+            ef_search: 48,
+        }
+    }
+}
+
+pub enum MemR3Action {
+    Answer,
+    Abstain,
+}
+";
+        let parsed = parse_code_file("src/retrieval/hnsw.rs", src).expect("parse rust rich bodies");
+        let wal = parsed
+            .symbols
+            .iter()
+            .find(|s| s.name == "WAL_MAGIC")
+            .expect("WAL_MAGIC");
+        assert_eq!(wal.kind, "const");
+        assert!(wal.body.contains("b\"AWAL\""), "body={}", wal.body);
+
+        let q4 = parsed
+            .symbols
+            .iter()
+            .find(|s| s.name == "Q4_GROUP_SIZE")
+            .expect("Q4_GROUP_SIZE");
+        assert_eq!(q4.kind, "const");
+        assert!(q4.body.contains("32"));
+
+        let cfg = parsed
+            .symbols
+            .iter()
+            .find(|s| s.name == "HnswConfig")
+            .expect("HnswConfig");
+        assert!(cfg.body.contains("pub m: usize"), "body={}", cfg.body);
+        assert!(cfg.body.contains("m: 12"), "default missing: {}", cfg.body);
+        assert!(
+            cfg.body.contains("ef_search: 48"),
+            "default missing: {}",
+            cfg.body
+        );
+
+        let act = parsed
+            .symbols
+            .iter()
+            .find(|s| s.name == "MemR3Action")
+            .expect("MemR3Action");
+        assert!(act.body.contains("Answer") && act.body.contains("Abstain"));
     }
 
     #[test]

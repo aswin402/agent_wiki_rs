@@ -219,6 +219,8 @@ fn run_locomo_showdown(path: &Path, m2v_models: &[Model2VecModel], diagnose: boo
     let mut total_turns = 0_usize;
     let mut total_raw_tokens = 0_usize;
     let mut cat5_count = 0_usize;
+    let mut cat5_memr3_abstained = 0_usize;
+    let mut cat14_memr3_false_abs = 0_usize;
     let mut diag_misses: Vec<(String, String, Vec<String>, String)> = Vec::new();
     let mut ingest_ms_total = 0.0_f64;
 
@@ -354,8 +356,23 @@ fn run_locomo_showdown(path: &Path, m2v_models: &[Model2VecModel], diagnose: boo
                 .field("category")
                 .and_then(JsonValue::as_u64)
                 .unwrap_or(0);
+            let question = qa
+                .field("question")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .trim();
+            if question.is_empty() {
+                continue;
+            }
             if cat_num == 5 {
                 cat5_count += 1;
+                let r_c5 = wiki.search(&QueryRequest::current(question, qa_ts).with_top_k(6));
+                let ev_c5: Vec<NodeId> = r_c5.ranked.iter().map(|s| s.node_id).collect();
+                let v_c5 =
+                    assess_evidence_abstention(&wiki.store, question, &ev_c5, r_c5.abstained, 0.50);
+                if v_c5.should_abstain {
+                    cat5_memr3_abstained += 1;
+                }
                 continue;
             }
             let cat_name = match cat_num {
@@ -365,14 +382,6 @@ fn run_locomo_showdown(path: &Path, m2v_models: &[Model2VecModel], diagnose: boo
                 4 => "Cat4:SingleHop",
                 _ => "Other",
             };
-            let question = qa
-                .field("question")
-                .and_then(JsonValue::as_str)
-                .unwrap_or("")
-                .trim();
-            if question.is_empty() {
-                continue;
-            }
             let gold_ev = parse_locomo_evidence(qa.field("evidence"));
             if gold_ev.is_empty() {
                 continue;
@@ -434,6 +443,16 @@ fn run_locomo_showdown(path: &Path, m2v_models: &[Model2VecModel], diagnose: boo
             let s_wiki = score_dia_ids(&wiki.store, &ids_wiki, &gold_ev);
             let h5 = s_wiki.0;
             m_wiki.record(cat_name, s_wiki, u_wiki);
+            let v_ans = assess_evidence_abstention(
+                &wiki.store,
+                question,
+                &ids_wiki,
+                r_wiki.abstained,
+                0.50,
+            );
+            if v_ans.should_abstain {
+                cat14_memr3_false_abs += 1;
+            }
 
             // Evaluate AgentWiki + 4-Bit Model2Vec + Extended RaBitQ-4bit HNSW!
             for (mi, model) in m2v_models.iter().enumerate() {
@@ -485,6 +504,19 @@ fn run_locomo_showdown(path: &Path, m2v_models: &[Model2VecModel], diagnose: boo
     for mq in &m_q4 {
         print_paired_significance(&format!("{} vs FlatBM25", mq.name), &m_bm25, mq);
         print_paired_significance(&format!("{} vs HybridRRF", mq.name), &m_rrf, mq);
+    }
+    if cat5_count > 0 {
+        println!(
+            "LoCoMo Cat-5 Adversarial SPO Abstention ({} traps): MemR3-SPO={}/{} ({:.1}%) | False-Abstention on {} Answerable Cat1-4: {}/{} ({:.1}%)",
+            cat5_count,
+            cat5_memr3_abstained,
+            cat5_count,
+            100.0 * cat5_memr3_abstained as f64 / cat5_count as f64,
+            m_wiki.total_queries,
+            cat14_memr3_false_abs,
+            m_wiki.total_queries,
+            100.0 * cat14_memr3_false_abs as f64 / m_wiki.total_queries.max(1) as f64
+        );
     }
 
     if diagnose && !diag_misses.is_empty() {

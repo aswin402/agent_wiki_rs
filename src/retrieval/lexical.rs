@@ -16,10 +16,16 @@ const BM25_DELTA: f64 = 0.5;
 /// RRF smoothing constant `k`.
 const RRF_K: f64 = 35.0;
 
-/// Optional external dense vector embedder trait (e.g., `embeddinggemma`, BGE, `OpenAI`).
+/// Optional external dense vector embedder trait (e.g., 4-bit `Model2Vec`, `embeddinggemma`, BGE, `OpenAI`).
 pub trait Embedder: Send + Sync {
     /// Embeds `text` into a dense float vector, or `None` if unavailable.
     fn embed(&self, text: &str) -> Option<Vec<f32>>;
+
+    /// Optional token-level late-interaction (`ColBERT MaxSim`) scoring over a top-K rerank pool.
+    /// Returns `Some(scores)` in `[0, 1]` aligned 1:1 with `docs` when supported.
+    fn maxsim_batch(&self, _query: &str, _docs: &[&str]) -> Option<Vec<f64>> {
+        None
+    }
 }
 
 /// Default zero-dependency embedder that defers to BM25+ and subword trigram vectors.
@@ -340,28 +346,43 @@ impl LexicalIndex {
         let mut term_hits: HashMap<usize, usize> = HashMap::with_capacity(64);
         let unique_q_terms = query_tf.len().max(1) as f64;
 
-        // 1. Inverted BM25+ scoring.
-        for (term, q_count) in &query_tf {
-            let Some(postings) = self.postings.get(term) else {
-                continue;
-            };
-            let df = postings.len() as f64;
-            let idf = ((n_docs + 1.0) / (df + 0.5)).ln().max(0.15);
-            let q_boost = 1.0 + (q_count.saturating_sub(1) as f64 * 0.25);
-
-            for &(doc_idx, tf) in postings {
-                let doc_len = self.docs[doc_idx].weighted_len;
-                let norm = 1.0 - BM25_B + BM25_B * (doc_len / self.avg_doc_len);
-                let tf_sat = ((tf * (BM25_K1 + 1.0)) / (tf + BM25_K1 * norm)) + BM25_DELTA;
-                if self.scratch_bm25[doc_idx] == 0.0 {
-                    bm25_touched.push(doc_idx);
-                    if !self.scratch_touched[doc_idx] {
-                        self.scratch_touched[doc_idx] = true;
-                        touched.push(doc_idx);
-                    }
+        // 1. Inverted BM25+ scoring with exact term-coverage counts.
+        //    On large corpora (>= 2,048 docs, multi-term queries), dynamically engage score-exact
+        //    64-doc `Block-Max WAND` pruning to skip non-competitive blocks in O(skipped << N)!
+        if self.doc_count >= 2_048 && query_tf.len() >= 2 {
+            let bmw_hits = self.bmw_top_k_indices(&query_tf, 160);
+            for (doc_idx, score, hits) in bmw_hits {
+                self.scratch_bm25[doc_idx] = score;
+                bm25_touched.push(doc_idx);
+                if !self.scratch_touched[doc_idx] {
+                    self.scratch_touched[doc_idx] = true;
+                    touched.push(doc_idx);
                 }
-                self.scratch_bm25[doc_idx] += idf * tf_sat * q_boost;
-                *term_hits.entry(doc_idx).or_insert(0) += 1;
+                term_hits.insert(doc_idx, hits);
+            }
+        } else {
+            for (term, q_count) in &query_tf {
+                let Some(postings) = self.postings.get(term) else {
+                    continue;
+                };
+                let df = postings.len() as f64;
+                let idf = ((n_docs + 1.0) / (df + 0.5)).ln().max(0.15);
+                let q_boost = 1.0 + (q_count.saturating_sub(1) as f64 * 0.25);
+
+                for &(doc_idx, tf) in postings {
+                    let doc_len = self.docs[doc_idx].weighted_len;
+                    let norm = 1.0 - BM25_B + BM25_B * (doc_len / self.avg_doc_len);
+                    let tf_sat = ((tf * (BM25_K1 + 1.0)) / (tf + BM25_K1 * norm)) + BM25_DELTA;
+                    if self.scratch_bm25[doc_idx] == 0.0 {
+                        bm25_touched.push(doc_idx);
+                        if !self.scratch_touched[doc_idx] {
+                            self.scratch_touched[doc_idx] = true;
+                            touched.push(doc_idx);
+                        }
+                    }
+                    self.scratch_bm25[doc_idx] += idf * tf_sat * q_boost;
+                    *term_hits.entry(doc_idx).or_insert(0) += 1;
+                }
             }
         }
 
@@ -905,6 +926,133 @@ impl LexicalIndex {
             .map(|(idx, sc)| (self.docs[idx].id, sc))
             .collect();
         (results, blocks_skipped)
+    }
+
+    /// Score-exact `Block-Max WAND` internal hot path returning `(doc_idx, bm25_score, matched_terms)`.
+    fn bmw_top_k_indices(
+        &self,
+        query_tf: &[(String, usize)],
+        top_k: usize,
+    ) -> Vec<(usize, f64, usize)> {
+        let n_docs = self.docs.len() as f64;
+        let mut cursors: Vec<BmwTermCursor<'_>> = Vec::with_capacity(query_tf.len());
+        for (term, q_count) in query_tf {
+            if let (Some(postings), Some(blocks), Some(&gmax)) = (
+                self.postings.get(term),
+                self.block_max.get(term),
+                self.term_max_score.get(term),
+            ) && !postings.is_empty()
+            {
+                let idf = ((n_docs + 1.0) / (postings.len() as f64 + 0.5))
+                    .ln()
+                    .max(0.15);
+                let q_boost = 1.0 + (q_count.saturating_sub(1) as f64 * 0.25);
+                cursors.push(BmwTermCursor {
+                    postings,
+                    blocks,
+                    idf,
+                    q_boost,
+                    max_upper: gmax * q_boost,
+                    pos: 0,
+                    blk_idx: 0,
+                });
+            }
+        }
+        if cursors.is_empty() || top_k == 0 {
+            return Vec::new();
+        }
+
+        let mut top: Vec<(usize, f64, usize)> = Vec::with_capacity(top_k + 1);
+        let mut threshold = 0.0_f64;
+        let mut blocks_skipped = 0_usize;
+
+        loop {
+            cursors.sort_by_key(BmwTermCursor::cur_doc);
+            if cursors[0].cur_doc() == usize::MAX {
+                break;
+            }
+            let mut acc_ub = 0.0_f64;
+            let mut pivot_idx = None;
+            for (i, c) in cursors.iter().enumerate() {
+                if c.cur_doc() == usize::MAX {
+                    break;
+                }
+                acc_ub += c.max_upper;
+                if acc_ub > threshold {
+                    pivot_idx = Some(i);
+                    break;
+                }
+            }
+            let Some(p_idx) = pivot_idx else {
+                break;
+            };
+            let pivot_doc = cursors[p_idx].cur_doc();
+
+            let mut blk_ub = 0.0_f64;
+            let mut min_blk_end = usize::MAX;
+            for c in &mut cursors {
+                if c.cur_doc() > pivot_doc {
+                    break;
+                }
+                let mut b = c.blk_idx;
+                while b < c.blocks.len() && c.blocks[b].max_doc_idx < pivot_doc {
+                    b += 1;
+                }
+                if b < c.blocks.len() {
+                    blk_ub += c.blocks[b].max_score * c.q_boost;
+                    min_blk_end = min_blk_end.min(c.blocks[b].max_doc_idx);
+                }
+            }
+
+            if blk_ub <= threshold {
+                let next_doc = min_blk_end
+                    .saturating_add(1)
+                    .max(pivot_doc.saturating_add(1));
+                for c in &mut cursors {
+                    if c.cur_doc() < next_doc {
+                        c.advance_to(next_doc, &mut blocks_skipped);
+                    }
+                }
+                continue;
+            }
+
+            if cursors[0].cur_doc() == pivot_doc {
+                let mut score = 0.0_f64;
+                let mut matched = 0_usize;
+                for c in &mut cursors {
+                    if c.cur_doc() == pivot_doc {
+                        let tf = c.postings[c.pos].1;
+                        let doc_len = self.docs[pivot_doc].weighted_len;
+                        let norm = 1.0 - BM25_B + BM25_B * (doc_len / self.avg_doc_len);
+                        let tf_sat = ((tf * (BM25_K1 + 1.0)) / (tf + BM25_K1 * norm)) + BM25_DELTA;
+                        score += c.idf * tf_sat * c.q_boost;
+                        matched += 1;
+                        c.pos += 1;
+                        while c.blk_idx < c.blocks.len() && c.pos >= c.blocks[c.blk_idx].end {
+                            c.blk_idx += 1;
+                        }
+                    } else if c.cur_doc() > pivot_doc {
+                        break;
+                    }
+                }
+                if score > threshold || top.len() < top_k {
+                    top.push((pivot_doc, score, matched));
+                    top.sort_by(|a, b| {
+                        b.1.total_cmp(&a.1)
+                            .then_with(|| self.docs[a.0].id.cmp(&self.docs[b.0].id))
+                    });
+                    if top.len() > top_k {
+                        top.truncate(top_k);
+                    }
+                    if top.len() == top_k {
+                        threshold = top[top_k - 1].1;
+                    }
+                }
+            } else {
+                cursors[0].advance_to(pivot_doc, &mut blocks_skipped);
+            }
+        }
+        top
     }
 }
 

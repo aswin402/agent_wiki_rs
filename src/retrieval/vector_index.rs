@@ -13,7 +13,11 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
+use std::fs::{self, File};
+use std::io::{BufReader, BufWriter, Read, Write};
+use std::path::Path;
 
+use crate::error::{Result, WikiError};
 use crate::graph::HypergraphStore;
 use crate::model::{NodeId, NodeStatus};
 use crate::retrieval::semantic::expand_dev_synonym_terms;
@@ -1352,6 +1356,190 @@ impl Rabitq4BitHnswIndex {
         }
         selected
     }
+
+    /// Atomically persists the 4-bit `RaBitQ` HNSW graph and quantized vectors to a compact
+    /// `.rq4` binary cache file (magic `RQ4H`, version `1`) for `< 5 ms` cold startup.
+    pub fn save_rq4(&self, path: &Path, store_revision: u64, model_fingerprint: u64) -> Result<()> {
+        const RQ4_MAGIC: &[u8; 4] = b"RQ4H";
+        const RQ4_VERSION: u16 = 1;
+
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp_path = path.with_extension("rq4.tmp");
+        {
+            let mut w = BufWriter::new(File::create(&tmp_path)?);
+            w.write_all(RQ4_MAGIC)?;
+            w.write_all(&RQ4_VERSION.to_le_bytes())?;
+            w.write_all(&store_revision.to_le_bytes())?;
+            w.write_all(&model_fingerprint.to_le_bytes())?;
+            w.write_all(&(self.cfg.m as u32).to_le_bytes())?;
+            w.write_all(&(self.cfg.m_max0 as u32).to_le_bytes())?;
+            w.write_all(&(self.cfg.ef_construction as u32).to_le_bytes())?;
+            w.write_all(&(self.cfg.ef_search as u32).to_le_bytes())?;
+            w.write_all(&(self.dim as u32).to_le_bytes())?;
+            w.write_all(&(self.max_layer as u32).to_le_bytes())?;
+            let ep_raw = self.entry_point.map_or(u32::MAX, |e| e as u32);
+            w.write_all(&ep_raw.to_le_bytes())?;
+            w.write_all(&(self.active_count as u32).to_le_bytes())?;
+            w.write_all(&(self.nodes.len() as u32).to_le_bytes())?;
+
+            for node in &self.nodes {
+                w.write_all(&node.node_id.0.to_le_bytes())?;
+                w.write_all(&[u8::from(node.deleted)])?;
+                w.write_all(&(node.vec.padded_dim as u32).to_le_bytes())?;
+                w.write_all(&node.vec.lo.to_le_bytes())?;
+                w.write_all(&node.vec.delta.to_le_bytes())?;
+                w.write_all(&node.vec.inv_norm.to_le_bytes())?;
+                w.write_all(&(node.vec.nibbles.len() as u32).to_le_bytes())?;
+                w.write_all(&node.vec.nibbles)?;
+                w.write_all(&(node.vec.sign_bits.len() as u32).to_le_bytes())?;
+                for &word in &node.vec.sign_bits {
+                    w.write_all(&word.to_le_bytes())?;
+                }
+                w.write_all(&(node.neighbors.len() as u8).to_le_bytes())?;
+                for layer in &node.neighbors {
+                    w.write_all(&(layer.len() as u16).to_le_bytes())?;
+                    for &nb in layer {
+                        w.write_all(&(nb as u32).to_le_bytes())?;
+                    }
+                }
+            }
+            w.flush()?;
+        }
+        fs::rename(&tmp_path, path)?;
+        Ok(())
+    }
+
+    /// Loads a persisted `.rq4` binary cache file, returning `(index, store_revision, model_fingerprint)`.
+    pub fn load_rq4(path: &Path) -> Result<(Self, u64, u64)> {
+        const RQ4_MAGIC: &[u8; 4] = b"RQ4H";
+        const RQ4_VERSION: u16 = 1;
+
+        let mut r = BufReader::new(File::open(path)?);
+        let mut magic = [0_u8; 4];
+        r.read_exact(&mut magic)?;
+        if &magic != RQ4_MAGIC {
+            return Err(WikiError::InvalidInput(
+                "invalid .rq4 magic header".to_string(),
+            ));
+        }
+        let version = rq4_read_u16(&mut r)?;
+        if version != RQ4_VERSION {
+            return Err(WikiError::InvalidInput(format!(
+                "unsupported .rq4 version {version}"
+            )));
+        }
+        let store_revision = rq4_read_u64(&mut r)?;
+        let model_fingerprint = rq4_read_u64(&mut r)?;
+        let cfg = HnswConfig {
+            m: rq4_read_u32(&mut r)? as usize,
+            m_max0: rq4_read_u32(&mut r)? as usize,
+            ef_construction: rq4_read_u32(&mut r)? as usize,
+            ef_search: rq4_read_u32(&mut r)? as usize,
+        };
+        let dim = rq4_read_u32(&mut r)? as usize;
+        let max_layer = rq4_read_u32(&mut r)? as usize;
+        let ep_raw = rq4_read_u32(&mut r)?;
+        let entry_point = if ep_raw == u32::MAX {
+            None
+        } else {
+            Some(ep_raw as usize)
+        };
+        let active_count = rq4_read_u32(&mut r)? as usize;
+        let n_nodes = rq4_read_u32(&mut r)? as usize;
+
+        let mut nodes = Vec::with_capacity(n_nodes);
+        let mut id_to_slot = BTreeMap::new();
+        for slot in 0..n_nodes {
+            let node_id = NodeId(rq4_read_u64(&mut r)?);
+            let mut del_b = [0_u8; 1];
+            r.read_exact(&mut del_b)?;
+            let deleted = del_b[0] != 0;
+            let padded_dim = rq4_read_u32(&mut r)? as usize;
+            let lo = rq4_read_f32(&mut r)?;
+            let delta = rq4_read_f32(&mut r)?;
+            let inv_norm = rq4_read_f32(&mut r)?;
+            let nib_len = rq4_read_u32(&mut r)? as usize;
+            let mut nibbles = vec![0_u8; nib_len];
+            r.read_exact(&mut nibbles)?;
+            let sb_len = rq4_read_u32(&mut r)? as usize;
+            let mut sign_bits = Vec::with_capacity(sb_len);
+            for _ in 0..sb_len {
+                sign_bits.push(rq4_read_u64(&mut r)?);
+            }
+            let mut n_layers_b = [0_u8; 1];
+            r.read_exact(&mut n_layers_b)?;
+            let n_layers = usize::from(n_layers_b[0]);
+            let mut neighbors = Vec::with_capacity(n_layers);
+            for _ in 0..n_layers {
+                let deg = usize::from(rq4_read_u16(&mut r)?);
+                let mut layer = Vec::with_capacity(deg);
+                for _ in 0..deg {
+                    layer.push(rq4_read_u32(&mut r)? as usize);
+                }
+                neighbors.push(layer);
+            }
+            if !deleted {
+                id_to_slot.insert(node_id, slot);
+            }
+            nodes.push(RabitqHnswNode {
+                node_id,
+                vec: Quantized4BitVec {
+                    nibbles,
+                    sign_bits,
+                    lo,
+                    delta,
+                    inv_norm,
+                    padded_dim,
+                },
+                neighbors,
+                deleted,
+            });
+        }
+
+        Ok((
+            Self {
+                cfg,
+                dim,
+                nodes,
+                id_to_slot,
+                entry_point,
+                max_layer,
+                active_count,
+                visited: vec![0_u32; n_nodes],
+                visit_epoch: 0,
+            },
+            store_revision,
+            model_fingerprint,
+        ))
+    }
+}
+
+fn rq4_read_u16(r: &mut impl Read) -> Result<u16> {
+    let mut b = [0_u8; 2];
+    r.read_exact(&mut b)?;
+    Ok(u16::from_le_bytes(b))
+}
+
+fn rq4_read_u32(r: &mut impl Read) -> Result<u32> {
+    let mut b = [0_u8; 4];
+    r.read_exact(&mut b)?;
+    Ok(u32::from_le_bytes(b))
+}
+
+fn rq4_read_u64(r: &mut impl Read) -> Result<u64> {
+    let mut b = [0_u8; 8];
+    r.read_exact(&mut b)?;
+    Ok(u64::from_le_bytes(b))
+}
+
+fn rq4_read_f32(r: &mut impl Read) -> Result<f32> {
+    let mut b = [0_u8; 4];
+    r.read_exact(&mut b)?;
+    Ok(f32::from_le_bytes(b))
 }
 
 // ============================================================================
@@ -1686,6 +1874,20 @@ mod tests {
             recall_sum / 15.0 >= 0.90,
             "expected RaBitQ-4bit HNSW Recall@10 >= 0.90, got {:.3}",
             recall_sum / 15.0
+        );
+
+        // Persistent `.rq4` binary cache round-trip must return bit-identical search results!
+        let rq4_tmp = std::env::temp_dir().join("agent_wiki_rabitq_roundtrip.rq4");
+        idx4.save_rq4(&rq4_tmp, 42, 0xDEAD_BEEF).expect("save rq4");
+        let (mut loaded, rev, fp) = Rabitq4BitHnswIndex::load_rq4(&rq4_tmp).expect("load rq4");
+        let _ = fs::remove_file(&rq4_tmp);
+        assert_eq!(rev, 42);
+        assert_eq!(fp, 0xDEAD_BEEF);
+        assert_eq!(loaded.len(), idx4.len());
+        let probe = synthetic_vec(777, dim);
+        assert_eq!(
+            loaded.search(&probe, 10, Some(64)),
+            idx4.search(&probe, 10, Some(64))
         );
 
         // Verify MUVERA collapses multi-vector token sets into a single 4-bit HNSW searchable FDE!
