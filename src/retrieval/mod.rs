@@ -8,7 +8,10 @@ pub mod deep_research;
 pub mod graph_rag;
 pub mod hypergraph_ppr;
 pub mod lexical;
+pub mod memr3;
+pub mod model2vec;
 pub mod packer;
+pub mod pageindex;
 pub mod semantic;
 pub mod session_search;
 pub mod subgraph;
@@ -29,7 +32,13 @@ pub use graph_rag::{
     select_graph_rag_mode,
 };
 pub use lexical::{Embedder, LexicalIndex, NoopEmbedder};
+pub use memr3::{
+    AbstentionVerdict, MemR3Action, MemR3Config, MemR3Result, MemR3RoundTrace,
+    assess_evidence_abstention, run_memr3, run_memr3_with_embedder,
+};
+pub use model2vec::{Model2VecModel, Q4_GROUP_SIZE};
 pub use packer::{ContextPacket, PackedEntry, PackerConfig, pack_context, pack_context_for_agent};
+pub use pageindex::{PageIndexHit, PageIndexSearchResult, PageIndexTree, PageSectionNode};
 pub use semantic::{LocalSemanticIndex, SEMANTIC_DIM};
 pub use session_search::{
     SessionHit, SessionIndex, SessionSearchConfig, render_session_hits_markdown, search_sessions,
@@ -37,7 +46,10 @@ pub use session_search::{
 pub use subgraph::{
     RelationalPath, SubgraphConfig, SubgraphExtraction, TypedEdgeHop, extract_pcst_and_paths,
 };
-pub use vector_index::{HnswConfig, HnswIndex, QuantizedVec, local_dense_embed};
+pub use vector_index::{
+    HnswConfig, HnswIndex, MuveraConfig, MuveraEncoder, Quantized4BitVec, QuantizedVec,
+    Rabitq4BitHnswIndex, Rabitq4BitQuery, local_dense_embed, wht_orthogonal_rotate,
+};
 pub use vfs::{
     RetrievalTrajectory, TrajectoryStep, VfsEntry, VfsEntryKind, VfsGrepHit, VfsIndex,
     VfsSearchConfig, VfsSearchHit, VfsSearchResult, block_vfs_uri, node_vfs_uri, normalize_vfs_uri,

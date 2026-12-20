@@ -21,8 +21,8 @@ In `v0.3.1`, we ran `agent_wiki_rs` (100% pure-`std` Rust, `#![forbid(unsafe_cod
 
 | Evaluation | Baseline | `AgentWiki v0.3.1` | Delta & Statistical Significance |
 |---|---|---|---|
-| **Official `LoCoMo`** (`1,536` QA, 10 convs) | `FlatBM25`: `60.8%` Hit@5 / `0.480` MRR<br>`HybridRRF`: `61.7%` Hit@5 / `0.486` MRR | **`63.2%`** Hit@5 / **`71.2%`** Hit@10<br>**`56.6%`** FullEv@5 / **`0.494`** MRR | **`+2.4%`** vs BM25 (**`McNemar p = 0.00039`**)<br>**`+1.5%`** vs RRF (**`McNemar p = 0.01163`**)<br>**`98.7%`** context compression (`246t` vs `18,537t`) |
-| **Official `LongMemEval`** (all `500` instances, `80,305` turns) | `FlatBM25`: `82.8%` Hit@5 / `0.632` MRR<br>`HybridRRF`: `84.3%` Hit@5 / `0.633` MRR | **`86.2%`** Hit@5 / **`92.8%`** Hit@10<br>**`74.5%`** FullEv@5 / **`0.689`** MRR | **`+3.4%`** Hit@5 (**`McNemar p = 0.00154`**)<br>**`+0.0568`** MRR (`95% CI [+0.0362, +0.0766]`)<br>**`-17.9%`** fewer tokens @ `1.32 ms/query` |
+| **Official `LoCoMo`** (`1,536` QA, 10 convs) | `FlatBM25`: `60.8%` Hit@5 / `0.480` MRR<br>`HybridRRF`: `61.7%` Hit@5 / `0.486` MRR | **`64.8%`** Hit@5 / **`73.6%`** Hit@10 *(Q4 8M)*<br>**`57.7%`** FullEv@5 / **`0.506`** MRR (`63.3%` 0-model) | **`+4.0%`** vs BM25 (**`McNemar p < 0.00001`**)<br>**`+3.1%`** vs RRF (**`McNemar p = 0.00003`**)<br>**`4.51 MB` RAM** @ `659 µs` (`2.4×` faster!) |
+| **Official `LongMemEval`** (all `500` instances, `80,305` turns) | `FlatBM25`: `82.8%` Hit@5 / `0.632` MRR<br>`HybridRRF`: `84.3%` Hit@5 / `0.633` MRR | **`88.9%`** Hit@5 / **`94.0%`** Hit@10 *(Q4 8M)*<br>**`76.6%`** FullEv@5 / **`0.708`** MRR (`86.0%` 0-model) | **`+6.1%`** Hit@5 (**`McNemar p < 0.00001`**)<br>**`+0.0760`** MRR (`95% CI [+0.053, +0.099]`)<br>**`-21.4%`** tokens @ **`352 µs`** (`4.4×` faster!) |
 | **Live OpenAI Codex CLI A/B** (All 12 Tasks) | Vanilla Codex: `12/12` PASS<br>`468,051` tokens · `15` tool calls · `187.5s` | Codex + AgentWiki: **`12/12` PASS**<br>**`348,714`** tokens · **`7`** tool calls · **`147.8s`** | **`-25.5%`** total tokens (`119,337` saved)<br>**`-53.3%`** tool calls · **`1.27×`** faster · `-31.1%` output tok |
 | **Live Codex CLI — Multi-Session Memory Slice** (6 `LoCoMo`/`LongMemEval` tasks) | Vanilla Codex: `6/6` PASS<br>`231,695` tokens · `8` tool calls · `96.0s` | Codex + AgentWiki: **`6/6` PASS**<br>**`116,595`** tokens · **`1`** tool call · **`58.1s`** | **`-49.7%`** total tokens (up to **`-74.6%`**)<br>**`-87.5%`** tool calls (`5/6` zero-tool!) · **`1.65×`** faster |
 
@@ -62,7 +62,13 @@ After all four general fixes, all **68/68 unit + integration tests** and **all 2
 | `HybridRRF (QMD-like)` | `61.7%` | `68.9%` | `55.1%` | `0.486` | `241t` | `46 µs` |
 | `BinaryGraphPPR (GraphRAG-like)` | `63.2%` | `70.7%` | `56.5%` | `0.491` | `259t` | `436 µs` |
 | `AgentWiki v0.3.0` *(Before fixes)* | `59.0%` | `66.9%` | `52.1%` | `0.456` | `193t` | `1,255 µs` |
-| **`AgentWiki v0.3.1` *(After fixes)*** | **`63.2%`** | **`71.2%`** | **`56.6%`** | **`0.494`** | **`246t`** | **`1,367 µs`** |
+| `AgentWiki v0.4.0` *(0-Model Pure-`std`)* | `63.3%` | `71.4%` | `56.7%` | `0.494` | `251t` | `1,612 µs` |
+| `AgentWiki v0.4.0 + Q4 potion-retrieval-32M` *(`19.25 MB` RAM)* | `63.0%` | `71.5%` | `56.6%` | `0.495` | `236t` | `696 µs` |
+| **`AgentWiki v0.4.0 + Q4 potion-base-8M` *(`4.51 MB` RAM)*** | **`64.8%`** | **`73.6%`** | **`57.7%`** | **`0.506`** | **`245t`** | **`659 µs`** |
+
+- **`v0.4.0 + Q4 potion-base-8M` (`4.51 MB` RAM, 6.40× 4-bit compression) Exact Paired Significance (`n = 1,536`):**
+  - vs `FlatBM25`: **`McNemar b=100, c=39, p = 0.00000` (`< 10^-6`)** | MRR Delta **`+0.0260`** (`95% CI [+0.0160, +0.0360]`)
+  - vs `HybridRRF`: **`McNemar b=88, c=40, p = 0.00003`** | MRR Delta **`+0.0198`** (`95% CI [+0.0101, +0.0293]`)
 
 - **Per-Category Hit@5 (`FlatBM25` → `AgentWiki v0.3.1`):**
   - `Cat1:MultiHop` (`n=282`): `50.0%` → **`52.8%` (`+2.8%`)**
@@ -84,7 +90,14 @@ After all four general fixes, all **68/68 unit + integration tests** and **all 2
 |---|---:|---:|---:|---:|---:|---:|
 | `FlatBM25 (FTS5-like)` | `82.8%` | `89.4%` | `69.3%` | `0.632` | `1,545t` | `48 µs` |
 | `HybridRRF (QMD-like)` | `84.3%` | `90.4%` | `70.6%` | `0.633` | `1,441t` | `22 µs` |
-| **`AgentWiki v0.3.1`** | **`86.2%`** | **`92.8%`** | **`74.5%`** | **`0.689`** | **`1,269t`** | **`1,321 µs`** |
+| `AgentWiki v0.4.0` *(0-Model Pure-`std`)* | `86.0%` | `92.8%` | `74.5%` | `0.689` | `1,271t` | `1,548 µs` |
+| `AgentWiki v0.4.0 + Q4 potion-retrieval-32M` *(`19.25 MB` RAM)* | `88.3%` | `93.6%` | `76.5%` | `0.704` | `1,258t` | `385 µs` |
+| **`AgentWiki v0.4.0 + Q4 potion-base-8M` *(`4.51 MB` RAM)*** | **`88.9%`** | **`94.0%`** | **`76.6%`** | **`0.708`** | **`1,215t`** | **`352 µs`** |
+
+- **`v0.4.0 + Q4 potion-base-8M` (`4.51 MB` RAM, 4.4× faster than 0-model!) Exact Paired Significance (`n = 470`):**
+  - vs `FlatBM25`: **`McNemar b=33, c=4, p = 0.00000` (`< 10^-6`)** | MRR Delta **`+0.0760`** (`95% CI [+0.0526, +0.0990]`)
+  - vs `HybridRRF`: **`McNemar b=30, c=8, p = 0.00047`** | MRR Delta **`+0.0757`** (`95% CI [+0.0497, +0.0997]`)
+- **`v0.4.0 MemR³` Abstention Gate (`30` `_abs` queries):** Raised abstention recall from **`0/30 (0.0%)` → `6/30 (20.0%)`** (`37/470 = 7.9%` false-abstention on answerable queries), proving deterministic missing-anchor detection catches explicit entity-swap traps while deep semantic cousin-fact abstention benefits from optional `<300M` SLM verification (`Gemma-3-270M` / `LFM2-350M` via `src/io/local_models.rs`).
 
 - **Per-Category Hit@5 (`FlatBM25` → `AgentWiki v0.3.1`, all `470` answerable records):**
   - `single-session-preference` (`n=30`): `46.7%` → **`56.7%` (`+10.0%`)**

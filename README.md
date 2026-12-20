@@ -27,9 +27,9 @@
     <br />
     <a href="docs/EXTERNAL_BENCHMARK_SHOWDOWN.md">External Showdown</a>
     &middot;
-    <a href="docs/BENCHMARK_LOG.md">26-Track Benchmarks</a>
+    <a href="docs/BENCHMARK_LOG.md">27-Track Benchmarks</a>
     &middot;
-    <a href="CHANGELOG.md">Changelog (v0.3.1)</a>
+    <a href="CHANGELOG.md">Changelog (v0.4.0)</a>
     &middot;
     <a href="https://github.com/aswin402/agent_wiki_rs/issues/new">Report Bug</a>
     &middot;
@@ -193,23 +193,25 @@ Measured deterministically across **26 adversarial evaluation tracks** (`cargo r
 | **T23 — Adversarial 2K-Node OS-Context (Deep-4 VFS / Ont FP / 12-Router / Drift+2nd / Cube / WAL+v6)** | — | — | — | **100% (`223µs` warm) / 0 FP / 100% / Exact / Exact** |
 | **T24 — `Evo-Memory` 50-Task Lifelong Self-Improvement (Wave 1→5 / Steps / ACE Collapse / GEPA / Goodhart / Ledger)** | 0.0% (Stateless) | 0.0% (Naive Collapse) | — | **40→100% / 2.8→1.0 / 100% / +0.575 / 3/3 Blocked / Exact** |
 | **T25 — Autonomous Loop (Bullet Credit / Hooks / `session_search` 1K / Trace GEPA / 6-Slot Implicit / 25K Synonym Scale)** | — | — | — | **Pre-Sleep Filtered / Exact / 100% @ `2.0µs` / `+1.000` / 100% / 100% @ `2.92ms`** |
-| **T26 — Hybrid Graph+RAG Fusion (Tri-Graph Chunks / PCST & PathRAG / 5-Domain Global / `Int8` HNSW 5K / Compound+BiTemp)** | 75.0% (Naive Chunks) | 40.0% (Local-Only) | — | **100% / 100% Bridge & Prune / 100% Global / 100% @ `21µs` (`11.4×`) / Exact** |
+| **T26 — Hybrid Graph+RAG Fusion (Tri-Graph Chunks / PCST & PathRAG / 5-Domain Global / `Int8` HNSW 5K / Compound+BiTemp)** | 75.0% (Naive Chunks) | 40.0% (Local-Only) | — | **100% / 100% Bridge & Prune / 100% Global / 100% @ `24µs` (`10.9×`) / Exact** |
+| **T27 — 4-Bit Neural & Frontier IR (`Model2Vec-Q4` / `RaBitQ-4bit` HNSW 2.5K / `MUVERA` / `TemporalAnchor` / `MemR³` / `PageIndex` / `BMW`)** | — | — | — | **`6.40×` (`0.9976` cos) / 100% @ `35µs` (`5.57×`) / Top-1 / 100% / Exact / Tree / Exact (18 blk skip)** |
 
-### Real-World External Datasets & Live OpenAI Codex CLI Paired A/B Showdown (`v0.3.1`)
+### Real-World External Datasets, 4-Bit `Model2Vec` (`4.51 MB` RAM) & Live OpenAI Codex CLI A/B (`v0.4.0`)
 
 Full reproducible protocol, per-category tables, and honest limitation analysis live in [`docs/EXTERNAL_BENCHMARK_SHOWDOWN.md`](docs/EXTERNAL_BENCHMARK_SHOWDOWN.md):
 
 ![Real-World External Benchmark Showdown](assets/external_showdown.svg)
 
-| Real-World Evaluation | Baseline | `AgentWiki v0.3.1` | Exact Paired Stats & Efficiency |
-|---|---|---|---|
-| **Official `LoCoMo`** *(ACL 2024 — 10 convs, 5,882 turns, `1,536` QA)* | `FlatBM25`: `60.8%` Hit@5 / `0.480` MRR<br>`HybridRRF`: `61.7%` Hit@5 / `0.486` MRR | **`63.2%`** Hit@5 / **`71.2%`** Hit@10<br>**`56.6%`** FullEv@5 / **`0.494`** MRR | **`McNemar p = 0.00039`** vs BM25 · **`p = 0.01163`** vs RRF<br>**`98.7%`** context saved (`246t` vs `18,537t`) @ `1.37 ms` |
-| **Official `LongMemEval`** *(ICLR 2025 — all `500` instances, `80,305` turns)* | `FlatBM25`: `82.8%` Hit@5 / `0.632` MRR<br>`HybridRRF`: `84.3%` Hit@5 / `0.633` MRR | **`86.2%`** Hit@5 / **`92.8%`** Hit@10<br>**`74.5%`** FullEv@5 / **`0.689`** MRR | **`McNemar p = 0.00154`** vs BM25 · **`+0.0568`** MRR (`95% CI [+0.036, +0.077]`)<br>**`-17.9%`** fewer tokens @ `1.32 ms` |
-| **Live OpenAI Codex CLI A/B** *(12 tasks, 24 real LLM runs)* | Vanilla Codex: `12/12` PASS<br>`468,051` tok · `15` tool calls · `187.5s` | Codex + AgentWiki: **`12/12` PASS**<br>**`348,714`** tok · **`7`** tool calls · **`147.8s`** | **`-25.5%`** total tokens (`-49.7%` on multi-session memory)<br>**`-53.3%`** tool calls (`-87.5%` on memory) · **`1.27×`–`1.65×`** faster |
+| Real-World Evaluation | Baseline | `AgentWiki` *(0-Model Pure-`std`)* | `AgentWiki + 4-Bit potion-base-8M` *(`4.51 MB` RAM, Pure-`std`)* | Exact Paired Significance & Speed |
+|---|---|---|---|---|
+| **Official `LoCoMo`** *(ACL 2024 — 10 convs, 5,882 turns, `1,536` QA)* | `FlatBM25`: `60.8%` Hit@5 / `0.480` MRR<br>`HybridRRF`: `61.7%` Hit@5 / `0.486` MRR | `63.3%` Hit@5 · `71.4%` Hit@10<br>`0.494` MRR (`p=0.00015`) | **`64.8%`** Hit@5 · **`73.6%`** Hit@10<br>**`57.7%`** FullEv@5 · **`0.506`** MRR | **`McNemar p < 0.00001`** vs BM25 · **`p = 0.00003`** vs RRF<br>**`659 µs/query`** (`2.4×` faster) · **`98.7%`** context saved |
+| **Official `LongMemEval`** *(ICLR 2025 — all `500/500` instances, `80,305` turns)* | `FlatBM25`: `82.8%` Hit@5 / `0.632` MRR<br>`HybridRRF`: `84.3%` Hit@5 / `0.633` MRR | `86.0%` Hit@5 · `92.8%` Hit@10<br>`0.689` MRR (`p=0.00408`) | **`88.9%`** Hit@5 · **`94.0%`** Hit@10<br>**`76.6%`** FullEv@5 · **`0.708`** MRR | **`McNemar p < 0.00001`** vs BM25 · **`p = 0.00047`** vs RRF<br>**`352 µs/query`** (`4.4×` faster) · **`-21.4%`** tokens |
+| **Live OpenAI Codex CLI A/B** *(12 tasks, 24 real LLM runs)* | Vanilla Codex: `12/12` PASS<br>`468,051` tok · `15` tool calls · `187.5s` | Codex + AgentWiki: **`12/12` PASS**<br>**`348,714`** tok · **`7`** tool calls · **`147.8s`** | — | **`-25.5%`** total tokens (**`-49.7%`** on multi-session memory)<br>**`-53.3%`** tool calls (**`-87.5%`** on memory) · **`1.27×`–`1.65×`** faster |
 
-Reproduce offline & live external benchmarks:
+Reproduce offline, 4-bit neural & live external benchmarks:
 ```sh
 bash benchmarks/fetch_datasets.sh /tmp/agent_wiki_ext_datasets
+bash benchmarks/fetch_model2vec.sh /tmp/agent_wiki_models potion-base-8M
 cargo run --release --bin agent-wiki-ext-bench -- /tmp/agent_wiki_ext_datasets
 bash benchmarks/run_live_codex_ab.sh /tmp/agent_wiki_ext_datasets /tmp/agent_wiki_live_ab
 ```
@@ -481,8 +483,8 @@ Design ideas and algorithmic inspirations synthesized from across the AI agent &
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- MARKDOWN LINKS & IMAGES -->
-[release-shield]: https://img.shields.io/badge/version-v0.3.1-F97316?style=for-the-badge
-[release-url]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.3.1
+[release-shield]: https://img.shields.io/badge/version-v0.4.0-F97316?style=for-the-badge
+[release-url]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.4.0
 [repo-url]: https://github.com/aswin402/agent_wiki_rs
 [zero-deps-shield]: https://img.shields.io/badge/dependencies-0_crates-10B981?style=for-the-badge
 [contributors-shield]: https://img.shields.io/github/contributors/aswin402/agent_wiki_rs.svg?style=for-the-badge

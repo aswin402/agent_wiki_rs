@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 420" width="980" height="420" role="img" aria-label="AgentWiki v0.3.1 External Benchmark Showdown">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 440" width="980" height="440" role="img" aria-label="AgentWiki v0.4.0 External Benchmark Showdown">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#0b1220"/>
@@ -13,104 +13,111 @@
       <stop offset="100%" stop-color="#10b981"/>
     </linearGradient>
     <style>
-      .title { font: 700 20px system-ui, -apple-system, sans-serif; fill: #f8fafc; }
-      .sub { font: 500 12.5px system-ui, -apple-system, sans-serif; fill: #94a3b8; }
+      .title { font: 700 19.5px system-ui, -apple-system, sans-serif; fill: #f8fafc; }
+      .sub { font: 500 12px system-ui, -apple-system, sans-serif; fill: #94a3b8; }
       .card-title { font: 700 14px system-ui, -apple-system, sans-serif; fill: #e2e8f0; }
       .card-sub { font: 500 11px system-ui, -apple-system, sans-serif; fill: #94a3b8; }
-      .lbl { font: 600 11.5px system-ui, -apple-system, sans-serif; fill: #cbd5e1; }
-      .val { font: 700 11.5px ui-monospace, SFMono-Regular, monospace; fill: #f8fafc; }
-      .badge { font: 700 11px ui-monospace, SFMono-Regular, monospace; fill: #34d399; }
-      .foot { font: 500 11px ui-monospace, SFMono-Regular, monospace; fill: #64748b; }
+      .lbl { font: 600 11px system-ui, -apple-system, sans-serif; fill: #cbd5e1; }
+      .val { font: 700 11px ui-monospace, SFMono-Regular, monospace; fill: #f8fafc; }
+      .badge { font: 700 10.5px ui-monospace, SFMono-Regular, monospace; fill: #34d399; }
+      .foot { font: 500 10.5px ui-monospace, SFMono-Regular, monospace; fill: #64748b; }
     </style>
   </defs>
 
-  <rect width="980" height="420" rx="16" fill="url(#bg)"/>
-  <text x="32" y="40" class="title">agent_wiki_rs v0.3.1 — Real-World External Benchmark &amp; Live Codex CLI Showdown</text>
-  <text x="32" y="60" class="sub">Unmodified public datasets (LoCoMo 1,536 QA · LongMemEval 500 instances / 80,305 turns) + Live OpenAI Codex CLI Paired A/B (12 tasks, 0 mocks)</text>
+  <rect width="980" height="440" rx="16" fill="url(#bg)"/>
+  <text x="32" y="38" class="title">agent_wiki_rs v0.4.0 — Real-World External Showdown + Native 4-Bit Model2Vec (4.51 MB RAM)</text>
+  <text x="32" y="58" class="sub">Unmodified LoCoMo (1,536 QA) · LongMemEval (all 500 instances, 80,305 turns) · Live OpenAI Codex CLI A/B (12 tasks) · Pure-std Rust (0 crates)</text>
 
   <!-- Card 1: Official LoCoMo -->
-  <g transform="translate(28, 82)">
-    <rect width="300" height="292" rx="12" fill="#172033" stroke="#26334d" stroke-width="1.2"/>
-    <text x="18" y="28" class="card-title">1. Official LoCoMo (ACL 2024)</text>
-    <text x="18" y="45" class="card-sub">10 convs · 5,882 turns · 1,536 QA · Hit@5 &amp; MRR</text>
+  <g transform="translate(28, 78)">
+    <rect width="300" height="316" rx="12" fill="#172033" stroke="#26334d" stroke-width="1.2"/>
+    <text x="18" y="26" class="card-title">1. Official LoCoMo (ACL 2024)</text>
+    <text x="18" y="42" class="card-sub">10 convs · 5,882 turns · 1,536 QA · Hit@5 &amp; MRR</text>
 
-    <!-- Bars (max 100% -> 180px) -->
-    <text x="18" y="80" class="lbl">FlatBM25 (FTS5)</text>
-    <rect x="18" y="88" width="128" height="16" rx="4" fill="#475569"/>
-    <text x="154" y="100" class="val">60.8%  (MRR 0.480)</text>
+    <text x="18" y="72" class="lbl">FlatBM25 (FTS5)</text>
+    <rect x="18" y="79" width="126" height="15" rx="4" fill="#475569"/>
+    <text x="150" y="90" class="val">60.8% (MRR 0.480)</text>
 
-    <text x="18" y="124" class="lbl">HybridRRF (QMD)</text>
-    <rect x="18" y="132" width="131" height="16" rx="4" fill="#64748b"/>
-    <text x="157" y="144" class="val">61.7%  (MRR 0.486)</text>
+    <text x="18" y="114" class="lbl">HybridRRF (QMD)</text>
+    <rect x="18" y="121" width="130" height="15" rx="4" fill="#64748b"/>
+    <text x="154" y="132" class="val">61.7% (MRR 0.486)</text>
 
-    <text x="18" y="168" class="lbl">AgentWiki v0.3.0 (Before)</text>
-    <rect x="18" y="176" width="122" height="16" rx="4" fill="#f59e0b"/>
-    <text x="148" y="188" class="val">59.0%  (MRR 0.456)</text>
+    <text x="18" y="156" class="lbl">AgentWiki v0.3.0 (Before)</text>
+    <rect x="18" y="163" width="120" height="15" rx="4" fill="#f59e0b"/>
+    <text x="144" y="174" class="val">59.0% (MRR 0.456)</text>
 
-    <text x="18" y="212" class="lbl">AgentWiki v0.3.1 (After)</text>
-    <rect x="18" y="220" width="142" height="18" rx="4" fill="url(#accent)"/>
-    <text x="168" y="233" class="val">63.2%  (MRR 0.494)</text>
+    <text x="18" y="198" class="lbl">AgentWiki v0.4.0 (0-Model Pure-std)</text>
+    <rect x="18" y="205" width="136" height="15" rx="4" fill="url(#accent)"/>
+    <text x="160" y="216" class="val">63.3% (MRR 0.494)</text>
 
-    <line x1="18" y1="252" x2="282" y2="252" stroke="#26334d"/>
-    <text x="18" y="270" class="badge">McNemar p=0.00039 vs BM25 · p=0.0116 vs RRF</text>
-    <text x="18" y="284" class="card-sub">Hit@10: 71.2% (#1) · 98.7% context compression</text>
+    <text x="18" y="240" class="lbl">AgentWiki + Q4 potion-8M (4.51 MB)</text>
+    <rect x="18" y="247" width="144" height="17" rx="4" fill="url(#green)"/>
+    <text x="168" y="259" class="val">64.8% (MRR 0.506)</text>
+
+    <line x1="18" y1="276" x2="282" y2="276" stroke="#26334d"/>
+    <text x="18" y="293" class="badge">McNemar p&lt;0.00001 vs BM25 · p=0.00003 vs RRF</text>
+    <text x="18" y="307" class="card-sub">Hit@10: 73.6% (#1) · 659 µs (2.4x faster)</text>
   </g>
 
   <!-- Card 2: Official LongMemEval -->
-  <g transform="translate(340, 82)">
-    <rect width="300" height="292" rx="12" fill="#172033" stroke="#26334d" stroke-width="1.2"/>
-    <text x="18" y="28" class="card-title">2. Official LongMemEval (ICLR 2025)</text>
-    <text x="18" y="45" class="card-sub">All 500 instances (470 QA) · 80,305 haystack turns</text>
+  <g transform="translate(340, 78)">
+    <rect width="300" height="316" rx="12" fill="#172033" stroke="#26334d" stroke-width="1.2"/>
+    <text x="18" y="26" class="card-title">2. Official LongMemEval (ICLR 2025)</text>
+    <text x="18" y="42" class="card-sub">All 500 instances (470 QA) · 80,305 haystack turns</text>
 
-    <text x="18" y="80" class="lbl">FlatBM25 (FTS5)</text>
-    <rect x="18" y="88" width="145" height="16" rx="4" fill="#475569"/>
-    <text x="171" y="100" class="val">82.8%  (MRR 0.632)</text>
+    <text x="18" y="72" class="lbl">FlatBM25 (FTS5)</text>
+    <rect x="18" y="79" width="134" height="15" rx="4" fill="#475569"/>
+    <text x="158" y="90" class="val">82.8% (MRR 0.632)</text>
 
-    <text x="18" y="124" class="lbl">HybridRRF (QMD)</text>
-    <rect x="18" y="132" width="150" height="16" rx="4" fill="#64748b"/>
-    <text x="176" y="144" class="val">84.3%  (MRR 0.633)</text>
+    <text x="18" y="114" class="lbl">HybridRRF (QMD)</text>
+    <rect x="18" y="121" width="138" height="15" rx="4" fill="#64748b"/>
+    <text x="162" y="132" class="val">84.3% (MRR 0.633)</text>
 
-    <text x="18" y="168" class="lbl">AgentWiki v0.3.1 (Hit@5)</text>
-    <rect x="18" y="176" width="156" height="18" rx="4" fill="url(#accent)"/>
-    <text x="182" y="189" class="val">86.2%  (MRR 0.689)</text>
+    <text x="18" y="156" class="lbl">AgentWiki v0.4.0 (0-Model Pure-std)</text>
+    <rect x="18" y="163" width="142" height="15" rx="4" fill="url(#accent)"/>
+    <text x="166" y="174" class="val">86.0% (MRR 0.689)</text>
 
-    <text x="18" y="212" class="lbl">Full-Evidence Recall@5 (+5.2%)</text>
-    <rect x="18" y="220" width="136" height="16" rx="4" fill="url(#green)"/>
-    <text x="162" y="232" class="val">74.5% vs 69.3% BM25</text>
+    <text x="18" y="198" class="lbl">AgentWiki + Q4 potion-32M (19.3 MB)</text>
+    <rect x="18" y="205" width="146" height="15" rx="4" fill="#38bdf8"/>
+    <text x="170" y="216" class="val">88.3% (MRR 0.704)</text>
 
-    <line x1="18" y1="252" x2="282" y2="252" stroke="#26334d"/>
-    <text x="18" y="270" class="badge">McNemar p=0.00154 · MRR +0.0568 CI [+0.036,+0.077]</text>
-    <text x="18" y="284" class="card-sub">Hit@10: 92.8% (#1) · -17.9% fewer tokens @ 1.32ms</text>
+    <text x="18" y="240" class="lbl">AgentWiki + Q4 potion-8M (4.51 MB)</text>
+    <rect x="18" y="247" width="150" height="17" rx="4" fill="url(#green)"/>
+    <text x="174" y="259" class="val">88.9% (MRR 0.708)</text>
+
+    <line x1="18" y1="276" x2="282" y2="276" stroke="#26334d"/>
+    <text x="18" y="293" class="badge">McNemar p&lt;0.00001 vs BM25 · p=0.00047 vs RRF</text>
+    <text x="18" y="307" class="card-sub">Hit@10: 94.0% (#1) · 352 µs (4.4x faster) · -21.4% tok</text>
   </g>
 
   <!-- Card 3: Live OpenAI Codex CLI Paired A/B -->
-  <g transform="translate(652, 82)">
-    <rect width="300" height="292" rx="12" fill="#172033" stroke="#26334d" stroke-width="1.2"/>
-    <text x="18" y="28" class="card-title">3. Live OpenAI Codex CLI A/B (12 Tasks)</text>
-    <text x="18" y="45" class="card-sub">Arm A Vanilla Codex vs Arm B Codex + AgentWiki</text>
+  <g transform="translate(652, 78)">
+    <rect width="300" height="316" rx="12" fill="#172033" stroke="#26334d" stroke-width="1.2"/>
+    <text x="18" y="26" class="card-title">3. Live OpenAI Codex CLI A/B (12 Tasks)</text>
+    <text x="18" y="42" class="card-sub">Arm A Vanilla Codex vs Arm B Codex + AgentWiki</text>
 
-    <text x="18" y="80" class="lbl">All 12 Tasks — Total LLM Tokens (12/12 PASS)</text>
-    <rect x="18" y="88" width="210" height="14" rx="4" fill="#475569"/>
-    <text x="234" y="99" class="val">468K</text>
-    <rect x="18" y="106" width="156" height="14" rx="4" fill="url(#accent)"/>
-    <text x="180" y="117" class="val">349K (-25.5%)</text>
+    <text x="18" y="76" class="lbl">All 12 Tasks — Total LLM Tokens (12/12 PASS)</text>
+    <rect x="18" y="84" width="210" height="15" rx="4" fill="#475569"/>
+    <text x="234" y="95" class="val">468K</text>
+    <rect x="18" y="103" width="156" height="15" rx="4" fill="url(#accent)"/>
+    <text x="180" y="114" class="val">349K (-25.5%)</text>
 
     <text x="18" y="144" class="lbl">Multi-Session Memory (6 LoCoMo/LME Tasks)</text>
-    <rect x="18" y="152" width="190" height="14" rx="4" fill="#475569"/>
+    <rect x="18" y="152" width="190" height="15" rx="4" fill="#475569"/>
     <text x="214" y="163" class="val">232K</text>
-    <rect x="18" y="170" width="96" height="14" rx="4" fill="url(#green)"/>
-    <text x="120" y="181" class="val">117K (-49.7%)</text>
+    <rect x="18" y="171" width="96" height="15" rx="4" fill="url(#green)"/>
+    <text x="120" y="182" class="val">117K (-49.7%)</text>
 
-    <text x="18" y="208" class="lbl">Shell Tool Calls (12 Tasks / 6 Memory)</text>
-    <rect x="18" y="216" width="160" height="14" rx="4" fill="#475569"/>
-    <text x="184" y="227" class="val">15 calls (8 mem)</text>
-    <rect x="18" y="234" width="75" height="14" rx="4" fill="url(#green)"/>
-    <text x="99" y="245" class="val">7 calls (1 mem, -87.5%)</text>
+    <text x="18" y="212" class="lbl">Shell Tool Calls (All 12 / 6 Memory)</text>
+    <rect x="18" y="220" width="160" height="15" rx="4" fill="#475569"/>
+    <text x="184" y="231" class="val">15 calls (8 mem)</text>
+    <rect x="18" y="239" width="75" height="15" rx="4" fill="url(#green)"/>
+    <text x="99" y="250" class="val">7 calls (1 mem, -87.5%)</text>
 
-    <line x1="18" y1="258" x2="282" y2="258" stroke="#26334d"/>
-    <text x="18" y="274" class="badge">Wall-Clock: 1.27x faster overall · 1.65x on Memory</text>
-    <text x="18" y="287" class="card-sub">Output tokens -31.1% overall (-72.8% on Memory)</text>
+    <line x1="18" y1="276" x2="282" y2="276" stroke="#26334d"/>
+    <text x="18" y="293" class="badge">Wall-Clock: 1.27x faster overall · 1.65x on Memory</text>
+    <text x="18" y="307" class="card-sub">Output tokens -31.1% overall (-72.8% on Memory)</text>
   </g>
 
-  <text x="32" y="402" class="foot">Pure-std Rust · 0 external crates · 0 LLM calls for retrieval/ingestion · Reproducible via benchmarks/fetch_datasets.sh &amp; agent-wiki-ext-bench</text>
+  <text x="32" y="422" class="foot">Pure-std Rust · 0 external crates · Extended RaBitQ-4bit HNSW (100% R@10 @ 35 µs) · Model2Vec Q4 (6.40x vs FP32, 0.9976 cos)</text>
 </svg>

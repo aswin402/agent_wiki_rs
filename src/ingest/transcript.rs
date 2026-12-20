@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use crate::error::Result;
 use crate::graph::{HypergraphStore, RetainAction, retain_node};
+use crate::ingest::temporal_anchor::format_temporal_anchor_suffix;
 use crate::io::http::post_json;
 use crate::io::json::JsonValue;
 use crate::model::{
@@ -287,7 +288,7 @@ pub fn ingest_transcript_turns(
             } else {
                 format!("{speaker_clean} (t={})", turn.timestamp.raw())
             };
-            let body = if speaker_clean.is_empty()
+            let mut body = if speaker_clean.is_empty()
                 || trimmed_text
                     .to_ascii_lowercase()
                     .starts_with(&format!("{}:", speaker_clean.to_ascii_lowercase()))
@@ -296,6 +297,10 @@ pub fn ingest_transcript_turns(
             } else {
                 format!("{speaker_clean}: {trimmed_text}")
             };
+            // Deterministic write-time relative-date anchoring (`yesterday` -> `7 May 2023`).
+            if let Some(anchor_suffix) = format_temporal_anchor_suffix(trimmed_text) {
+                body.push_str(&anchor_suffix);
+            }
             let digest = truncate_turn_digest(&body, 320);
             let mut tags = turn.tags.clone();
             if !speaker_clean.is_empty() {

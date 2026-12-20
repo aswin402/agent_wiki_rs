@@ -16,7 +16,7 @@ use crate::retrieval::lexical::{Embedder, LexicalIndex, NoopEmbedder};
 use crate::retrieval::packer::{ContextPacket, PackerConfig, pack_context_for_agent};
 use crate::retrieval::semantic::{LocalSemanticIndex, expand_dev_synonym_terms_with_coverage};
 use crate::retrieval::session_search::SessionIndex;
-use crate::retrieval::vector_index::HnswIndex;
+use crate::retrieval::vector_index::{HnswIndex, Rabitq4BitHnswIndex};
 use crate::retrieval::vfs::VfsIndex;
 
 /// Tunable fusion weights (also evolved by the `MemEvolve` bilevel meta-optimizer).
@@ -225,6 +225,8 @@ pub struct RetrievalEngine {
     pub session_cache: SessionIndex,
     /// Pure-`std` scalar-quantized `Int8` HNSW Approximate Nearest Neighbor index.
     pub vector_index: HnswIndex,
+    /// Pure-`std` Extended `RaBitQ-4bit` (`WHT` + 1-bit POPCNT + 4-bit codes) HNSW ANN index.
+    pub rabitq_index: Rabitq4BitHnswIndex,
     /// Revision-, ACL-, and TTL-synced Attributed Community Hierarchy cache for Global/DRIFT `GraphRAG`.
     pub community_cache: Option<CachedCommunityHierarchy>,
 }
@@ -247,6 +249,7 @@ impl RetrievalEngine {
             vfs_cache: VfsIndex::new(),
             session_cache: SessionIndex::new(),
             vector_index: HnswIndex::default(),
+            rabitq_index: Rabitq4BitHnswIndex::default(),
             community_cache: None,
         }
     }
@@ -285,6 +288,54 @@ impl RetrievalEngine {
             &req.context_tags,
             q_emb.as_deref(),
         );
+
+        // Stage 1A: Sub-millisecond O(log N) Extended RaBitQ-4bit HNSW neural dense fusion
+        // (activates automatically when `rabitq_index` is populated with matching-dim vectors,
+        // e.g. from native 4-bit `Model2VecModel` or `<300M` `LocalModelEmbedder`!).
+        let max_lex_cov_pre = seed_signals
+            .values()
+            .map(|s| s.term_coverage)
+            .fold(0.0_f64, f64::max);
+        if let Some(ref qv) = q_emb
+            && !self.rabitq_index.is_empty()
+            && self.rabitq_index.dim() == qv.len()
+        {
+            let dense_hits = self.rabitq_index.search(qv, 48, Some(64));
+            let max_d = dense_hits
+                .first()
+                .map_or(0.0_f64, |&(_, s)| f64::from(s).max(0.0));
+            if max_d > 0.20 {
+                for (rank, (nid, raw_sim)) in dense_hits.into_iter().enumerate() {
+                    let sim = f64::from(raw_sim).clamp(0.0, 1.0);
+                    if sim < 0.20 {
+                        continue;
+                    }
+                    // Calibrated dense strength blending absolute cosine + relative rank RRF.
+                    let sim_rel = (sim / max_d).clamp(0.0, 1.0);
+                    let sim_abs = ((sim - 0.18) / 0.62).clamp(0.0, 1.0);
+                    let rrf_norm = (26.0 / (25.0 + (rank + 1) as f64)).clamp(0.0, 1.0);
+                    let dense_score =
+                        (0.45 * sim_rel + 0.30 * sim_abs + 0.25 * rrf_norm).clamp(0.0, 1.0);
+
+                    let entry = seed_signals.entry(nid).or_default();
+                    entry.dense = entry.dense.max(sim);
+                    // Strictly monotonic hybrid fusion:
+                    // - Lexical + neural agreement receives a synergistic boost (`sqrt(lex * dense)`).
+                    // - Zero-lexical-overlap semantic hits only dominate when lexical coverage is weak
+                    //   (`max_lex_cov_pre < 0.35`), preventing noisy short turns from hijacking strong
+                    //   exact speaker/keyword matches!
+                    let blended = if entry.bm25 >= 0.08 {
+                        let synergy = (entry.fused * dense_score).sqrt();
+                        (0.62 * entry.fused + 0.26 * dense_score + 0.16 * synergy).clamp(0.0, 1.0)
+                    } else if max_lex_cov_pre < 0.35 {
+                        (dense_score * 0.78).clamp(0.0, 0.85)
+                    } else {
+                        (dense_score * 0.38).clamp(0.0, 0.48)
+                    };
+                    entry.fused = entry.fused.max(blended);
+                }
+            }
+        }
 
         // Stage 1B: Adaptive ColBERT-MaxSim Local PPMI Semantic Channel
         // (zero-dependency pure synonym & paraphrase recall; skipped on >2k corpora when lexical already hits!).

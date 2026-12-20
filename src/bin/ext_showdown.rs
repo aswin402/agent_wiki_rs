@@ -27,7 +27,9 @@ use agent_wiki_rs::ingest::TranscriptTurn;
 use agent_wiki_rs::io::json::JsonValue;
 use agent_wiki_rs::model::node::estimate_tokens;
 use agent_wiki_rs::model::{NodeDraft, NodeId, NodeKind, Timestamp};
-use agent_wiki_rs::retrieval::{LexicalIndex, QueryRequest};
+use agent_wiki_rs::retrieval::{
+    LexicalIndex, Model2VecModel, QueryRequest, assess_evidence_abstention,
+};
 
 #[derive(Debug, Default)]
 struct SystemMetrics {
@@ -132,16 +134,49 @@ fn main() {
         || PathBuf::from("/tmp/agent_wiki_ext_datasets"),
         PathBuf::from,
     );
+    let models_dir = args
+        .windows(2)
+        .find(|w| w[0] == "--models-dir")
+        .map_or_else(
+            || PathBuf::from("/tmp/agent_wiki_models"),
+            |w| PathBuf::from(&w[1]),
+        );
     let diagnose = args.iter().any(|a| a == "--diagnose");
 
     println!("================================================================================");
     println!("         AGENT_WIKI_RS — REAL-WORLD EXTERNAL DATASET BENCHMARK SHOWDOWN         ");
     println!("================================================================================\n");
-    println!("Dataset directory: {}\n", data_dir.display());
+    println!("Dataset directory: {}", data_dir.display());
+
+    // Load optional local 4-bit quantized Model2Vec static models (zero external crates!).
+    let mut m2v_models: Vec<Model2VecModel> = Vec::new();
+    for name in ["potion-retrieval-32M", "potion-base-8M"] {
+        let dir = models_dir.join(name);
+        if dir.join("model.safetensors").exists() && dir.join("tokenizer.json").exists() {
+            let t0 = Instant::now();
+            match Model2VecModel::load_dir(&dir) {
+                Ok(m) => {
+                    println!(
+                        "Loaded 4-bit Model2Vec `{}`: vocab={}, dim={}, Q4 RAM={:.2} MB (vs {:.2} MB FP32, {:.2}x compression) in {:.1} ms",
+                        m.model_name(),
+                        m.vocab_size(),
+                        m.dim(),
+                        m.weight_bytes() as f64 / (1024.0 * 1024.0),
+                        m.fp32_equivalent_bytes() as f64 / (1024.0 * 1024.0),
+                        m.compression_ratio(),
+                        t0.elapsed().as_secs_f64() * 1000.0
+                    );
+                    m2v_models.push(m);
+                }
+                Err(e) => println!("[WARN] Could not load {name}: {e}"),
+            }
+        }
+    }
+    println!();
 
     let locomo_path = data_dir.join("locomo10.json");
     if locomo_path.exists() {
-        run_locomo_showdown(&locomo_path, diagnose);
+        run_locomo_showdown(&locomo_path, &m2v_models, diagnose);
     } else {
         println!(
             "[SKIP] LoCoMo not found at {} (run benchmarks/fetch_datasets.sh)",
@@ -151,7 +186,7 @@ fn main() {
 
     let lme_path = data_dir.join("longmemeval_oracle.json");
     if lme_path.exists() {
-        run_longmemeval_showdown(&lme_path, diagnose);
+        run_longmemeval_showdown(&lme_path, &m2v_models, diagnose);
     } else {
         println!("[SKIP] LongMemEval not found at {}", lme_path.display());
     }
@@ -164,7 +199,7 @@ fn main() {
     }
 }
 
-fn run_locomo_showdown(path: &Path, diagnose: bool) {
+fn run_locomo_showdown(path: &Path, m2v_models: &[Model2VecModel], diagnose: bool) {
     println!("--------------------------------------------------------------------------------");
     println!("DATASET 1: Official LoCoMo (Snap Research ACL 2024 — 10 Conversations, 1,986 QA)");
     println!("--------------------------------------------------------------------------------");
@@ -175,7 +210,11 @@ fn run_locomo_showdown(path: &Path, diagnose: bool) {
     let mut m_bm25 = SystemMetrics::new("FlatBM25 (FTS5-like)");
     let mut m_rrf = SystemMetrics::new("HybridRRF (QMD-like)");
     let mut m_bgppr = SystemMetrics::new("BinaryGraphPPR (GraphRAG-like)");
-    let mut m_wiki = SystemMetrics::new("AgentWiki");
+    let mut m_wiki = SystemMetrics::new("AgentWiki (0-model pure-std)");
+    let mut m_q4: Vec<SystemMetrics> = m2v_models
+        .iter()
+        .map(|m| SystemMetrics::new(format!("AgentWiki + Q4 {}", m.model_name())))
+        .collect();
 
     let mut total_turns = 0_usize;
     let mut total_raw_tokens = 0_usize;
@@ -297,6 +336,16 @@ fn run_locomo_showdown(path: &Path, diagnose: bool) {
         let mut wiki_lex = LexicalIndex::new();
         wiki_lex.sync(&wiki.store);
 
+        // Clone per-model 4-bit RaBitQ HNSW engines sharing the exact same hypergraph!
+        let mut q4_wikis: Vec<AgentWiki> = m2v_models
+            .iter()
+            .map(|m| {
+                let mut w = wiki.clone();
+                let _ = w.index_rabitq_4bit_with_embedder(m);
+                w
+            })
+            .collect();
+
         let Some(qa_arr) = sample.field("qa").and_then(JsonValue::as_array) else {
             continue;
         };
@@ -377,7 +426,7 @@ fn run_locomo_showdown(path: &Path, diagnose: bool) {
             let s_bgppr = score_dia_ids(&wiki.store, &ids_bgppr, &gold_ev);
             m_bgppr.record(cat_name, s_bgppr, u_bgppr);
 
-            // Evaluate AgentWiki
+            // Evaluate AgentWiki (0-model pure-std)
             let t3 = Instant::now();
             let r_wiki = wiki.search(&QueryRequest::current(question, qa_ts).with_top_k(10));
             let u_wiki = t3.elapsed().as_micros() as u64;
@@ -385,6 +434,19 @@ fn run_locomo_showdown(path: &Path, diagnose: bool) {
             let s_wiki = score_dia_ids(&wiki.store, &ids_wiki, &gold_ev);
             let h5 = s_wiki.0;
             m_wiki.record(cat_name, s_wiki, u_wiki);
+
+            // Evaluate AgentWiki + 4-Bit Model2Vec + Extended RaBitQ-4bit HNSW!
+            for (mi, model) in m2v_models.iter().enumerate() {
+                let tm = Instant::now();
+                let rm = q4_wikis[mi].search_with_embedder(
+                    &QueryRequest::current(question, qa_ts).with_top_k(10),
+                    model,
+                );
+                let um = tm.elapsed().as_micros() as u64;
+                let idsm: Vec<NodeId> = rm.ranked.iter().map(|s| s.node_id).collect();
+                let sm = score_dia_ids(&q4_wikis[mi].store, &idsm, &gold_ev);
+                m_q4[mi].record(cat_name, sm, um);
+            }
 
             if diagnose && !h5 && diag_misses.len() < 15 {
                 let top1_title = ids_wiki
@@ -413,9 +475,17 @@ fn run_locomo_showdown(path: &Path, diagnose: bool) {
         cat5_count,
         ingest_ms_total
     );
-    print_metrics_table(&[&m_bm25, &m_rrf, &m_bgppr, &m_wiki]);
-    print_paired_significance("LoCoMo (1,540 QA)", &m_bm25, &m_wiki);
-    print_paired_significance("LoCoMo vs HybridRRF", &m_rrf, &m_wiki);
+    let mut rows: Vec<&SystemMetrics> = vec![&m_bm25, &m_rrf, &m_bgppr, &m_wiki];
+    for mq in &m_q4 {
+        rows.push(mq);
+    }
+    print_metrics_table(&rows);
+    print_paired_significance("LoCoMo (0-model vs FlatBM25)", &m_bm25, &m_wiki);
+    print_paired_significance("LoCoMo (0-model vs HybridRRF)", &m_rrf, &m_wiki);
+    for mq in &m_q4 {
+        print_paired_significance(&format!("{} vs FlatBM25", mq.name), &m_bm25, mq);
+        print_paired_significance(&format!("{} vs HybridRRF", mq.name), &m_rrf, mq);
+    }
 
     if diagnose && !diag_misses.is_empty() {
         println!("\nSample LoCoMo Misses (AgentWiki Hit@5 = false):");
@@ -432,7 +502,7 @@ struct LmeSession {
     turns: Vec<(String, String, bool)>, // (role, content, has_answer)
 }
 
-fn run_longmemeval_showdown(path: &Path, diagnose: bool) {
+fn run_longmemeval_showdown(path: &Path, m2v_models: &[Model2VecModel], diagnose: bool) {
     println!("--------------------------------------------------------------------------------");
     println!(
         "DATASET 2: Official LongMemEval (ICLR 2025 — 500 Multi-Session QA w/ 15-Session Haystack)"
@@ -499,10 +569,16 @@ fn run_longmemeval_showdown(path: &Path, diagnose: bool) {
 
     let mut m_bm25 = SystemMetrics::new("FlatBM25 (FTS5-like)");
     let mut m_rrf = SystemMetrics::new("HybridRRF (QMD-like)");
-    let mut m_wiki = SystemMetrics::new("AgentWiki");
+    let mut m_wiki = SystemMetrics::new("AgentWiki (0-model pure-std)");
+    let mut m_q4: Vec<SystemMetrics> = m2v_models
+        .iter()
+        .map(|m| SystemMetrics::new(format!("AgentWiki + Q4 {}", m.model_name())))
+        .collect();
     let mut abs_total = 0_usize;
     let mut abs_bm25_ok = 0_usize;
     let mut abs_wiki_ok = 0_usize;
+    let mut abs_memr3_ok = 0_usize;
+    let mut ans_memr3_false_abs = 0_usize;
     let mut total_haystack_turns = 0_usize;
     let mut diag_misses: Vec<(String, String, String)> = Vec::new();
 
@@ -614,6 +690,12 @@ fn run_longmemeval_showdown(path: &Path, diagnose: bool) {
             if r_wiki.abstained {
                 abs_wiki_ok += 1;
             }
+            let ev_ids: Vec<NodeId> = r_wiki.ranked.iter().map(|s| s.node_id).collect();
+            let verdict =
+                assess_evidence_abstention(&wiki.store, question, &ev_ids, r_wiki.abstained, 0.50);
+            if verdict.should_abstain {
+                abs_memr3_ok += 1;
+            }
             continue;
         }
 
@@ -659,6 +741,26 @@ fn run_longmemeval_showdown(path: &Path, diagnose: bool) {
         let h5 = s_wiki.0;
         m_wiki.record(qtype, s_wiki, u_wiki);
 
+        let verdict_ans =
+            assess_evidence_abstention(&wiki.store, question, &ids_wiki, r_wiki.abstained, 0.50);
+        if verdict_ans.should_abstain {
+            ans_memr3_false_abs += 1;
+        }
+
+        for (mi, model) in m2v_models.iter().enumerate() {
+            let mut w_m = wiki.clone();
+            let _ = w_m.index_rabitq_4bit_with_embedder(model);
+            let tm = Instant::now();
+            let rm = w_m.search_with_embedder(
+                &QueryRequest::current(question, qa_ts).with_top_k(10),
+                model,
+            );
+            let um = tm.elapsed().as_micros() as u64;
+            let idsm: Vec<NodeId> = rm.ranked.iter().map(|s| s.node_id).collect();
+            let sm = score_dia_ids(&w_m.store, &idsm, &gold_tags);
+            m_q4[mi].record(qtype, sm, um);
+        }
+
         if diagnose && !h5 && diag_misses.len() < 10 {
             let top1 = ids_wiki
                 .first()
@@ -685,14 +787,25 @@ fn run_longmemeval_showdown(path: &Path, diagnose: bool) {
         total_haystack_turns,
         total_haystack_turns / eval_indices.len().max(1)
     );
-    print_metrics_table(&[&m_bm25, &m_rrf, &m_wiki]);
+    let mut rows: Vec<&SystemMetrics> = vec![&m_bm25, &m_rrf, &m_wiki];
+    for mq in &m_q4 {
+        rows.push(mq);
+    }
+    print_metrics_table(&rows);
     if abs_total > 0 {
         println!(
-            "  Abstention split ({abs_total} _abs queries): FlatBM25 {abs_bm25_ok}/{abs_total} | AgentWiki {abs_wiki_ok}/{abs_total}"
+            "  Abstention split ({abs_total} _abs queries): FlatBM25 {abs_bm25_ok}/{abs_total} | AgentWiki-Base {abs_wiki_ok}/{abs_total} | MemR3 Gate {abs_memr3_ok}/{abs_total} ({:.1}% recall, false-abs on answerable: {ans_memr3_false_abs}/{} = {:.1}%)",
+            abs_memr3_ok as f64 * 100.0 / abs_total as f64,
+            m_wiki.total_queries,
+            ans_memr3_false_abs as f64 * 100.0 / m_wiki.total_queries.max(1) as f64
         );
     }
-    print_paired_significance("LongMemEval vs FlatBM25", &m_bm25, &m_wiki);
-    print_paired_significance("LongMemEval vs HybridRRF", &m_rrf, &m_wiki);
+    print_paired_significance("LongMemEval (0-model vs FlatBM25)", &m_bm25, &m_wiki);
+    print_paired_significance("LongMemEval (0-model vs HybridRRF)", &m_rrf, &m_wiki);
+    for mq in &m_q4 {
+        print_paired_significance(&format!("{} vs FlatBM25", mq.name), &m_bm25, mq);
+        print_paired_significance(&format!("{} vs HybridRRF", mq.name), &m_rrf, mq);
+    }
     if diagnose && !diag_misses.is_empty() {
         println!("\nSample LongMemEval Misses (AgentWiki Hit@5 = false):");
         for (qt, q, top1) in &diag_misses {

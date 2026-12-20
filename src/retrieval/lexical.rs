@@ -41,6 +41,59 @@ struct IndexedDoc {
     trigger_len: usize,
 }
 
+/// Fixed posting-block size for `Block-Max WAND` dynamic pruning.
+const BMW_BLOCK_SIZE: usize = 64;
+
+/// Metadata summary for one 64-document posting block in `Block-Max WAND`.
+#[derive(Debug, Clone, Copy)]
+struct PostingBlock {
+    /// Highest dense `doc_idx` inside this block.
+    max_doc_idx: usize,
+    /// Exact upper bound on `idf * tf_sat` achievable by any document in this block.
+    max_score: f64,
+    /// Inclusive start offset into `postings[term]`.
+    start: usize,
+    /// Exclusive end offset into `postings[term]`.
+    end: usize,
+}
+
+/// Cursor state over a single term's posting list during `Block-Max WAND` evaluation.
+struct BmwTermCursor<'a> {
+    postings: &'a [(usize, f64)],
+    blocks: &'a [PostingBlock],
+    idf: f64,
+    q_boost: f64,
+    max_upper: f64,
+    pos: usize,
+    blk_idx: usize,
+}
+
+impl BmwTermCursor<'_> {
+    fn cur_doc(&self) -> usize {
+        self.postings.get(self.pos).map_or(usize::MAX, |p| p.0)
+    }
+
+    fn advance_to(&mut self, target_doc: usize, blocks_skipped: &mut usize) {
+        while self.blk_idx < self.blocks.len() && self.blocks[self.blk_idx].max_doc_idx < target_doc
+        {
+            self.blk_idx += 1;
+            *blocks_skipped += 1;
+        }
+        if self.blk_idx >= self.blocks.len() {
+            self.pos = self.postings.len();
+            return;
+        }
+        let blk = self.blocks[self.blk_idx];
+        let lo = self.pos.max(blk.start);
+        let slice = &self.postings[lo..blk.end];
+        let rel = slice.partition_point(|&(d, _)| d < target_doc);
+        self.pos = lo + rel;
+        if self.pos >= blk.end {
+            self.blk_idx += 1;
+        }
+    }
+}
+
 /// Zero-hash hot-path lexical & subword inverted index synchronized with [`HypergraphStore::revision`].
 #[derive(Debug, Clone, Default)]
 pub struct LexicalIndex {
@@ -53,6 +106,10 @@ pub struct LexicalIndex {
     docs: Vec<IndexedDoc>,
     /// Inverted term postings using dense doc indices: `term -> Vec<(doc_idx, weighted_tf)>`.
     postings: HashMap<String, Vec<(usize, f64)>>,
+    /// `Block-Max WAND` 64-doc block upper-bound summaries per term.
+    block_max: HashMap<String, Vec<PostingBlock>>,
+    /// Global per-term maximum BM25+ contribution across all blocks.
+    term_max_score: HashMap<String, f64>,
     /// Inverted character-trigram postings using dense doc indices: `trigram -> Vec<(doc_idx, weight)>`.
     trigram_postings: HashMap<u32, Vec<(usize, f64)>>,
     /// Inverted trigger postings using dense doc indices: `token -> Vec<doc_idx>`.
@@ -103,6 +160,8 @@ impl LexicalIndex {
         self.id_to_idx.clear();
         self.docs.clear();
         self.postings.clear();
+        self.block_max.clear();
+        self.term_max_score.clear();
         self.trigram_postings.clear();
         self.trigger_postings.clear();
         self.dense_docs.clear();
@@ -185,6 +244,40 @@ impl LexicalIndex {
         } else {
             (total_len / self.doc_count as f64).max(1.0)
         };
+        // Precompute exact 64-doc `Block-Max WAND` upper bounds per term for dynamic pruning.
+        let n_docs = self.doc_count as f64;
+        for (term, list) in &self.postings {
+            let df = list.len() as f64;
+            let idf = ((n_docs + 1.0) / (df + 0.5)).ln().max(0.15);
+            let mut blocks = Vec::with_capacity(list.len().div_ceil(BMW_BLOCK_SIZE));
+            let mut global_max = 0.0_f64;
+            let mut start = 0_usize;
+            while start < list.len() {
+                let end = (start + BMW_BLOCK_SIZE).min(list.len());
+                let mut blk_max = 0.0_f64;
+                for &(doc_idx, tf) in &list[start..end] {
+                    let doc_len = self.docs[doc_idx].weighted_len;
+                    let norm = 1.0 - BM25_B + BM25_B * (doc_len / self.avg_doc_len);
+                    let tf_sat = ((tf * (BM25_K1 + 1.0)) / (tf + BM25_K1 * norm)) + BM25_DELTA;
+                    let sc = idf * tf_sat;
+                    if sc > blk_max {
+                        blk_max = sc;
+                    }
+                }
+                if blk_max > global_max {
+                    global_max = blk_max;
+                }
+                blocks.push(PostingBlock {
+                    max_doc_idx: list[end - 1].0,
+                    max_score: blk_max,
+                    start,
+                    end,
+                });
+                start = end;
+            }
+            self.term_max_score.insert(term.clone(), global_max);
+            self.block_max.insert(term.clone(), blocks);
+        }
         // Size reusable O(touched) query scratch buffers once per corpus mutation.
         self.scratch_bm25.clear();
         self.scratch_bm25.resize(self.doc_count, 0.0);
@@ -654,6 +747,164 @@ impl LexicalIndex {
             out.insert(self.docs[idx].id, sig);
         }
         out
+    }
+
+    /// Score-exact `Block-Max WAND` top-`k` BM25+ retrieval returning `(top_k_hits, blocks_skipped)`.
+    ///
+    /// Dynamically skips entire 64-document posting blocks whose exact upper-bound BM25+ sum
+    /// cannot beat the current `k`-th best score threshold, matching exhaustive BM25+ rankings
+    /// identically while avoiding unnecessary posting scans on large corpora.
+    #[must_use]
+    pub fn score_bm25_block_max_wand(
+        &self,
+        query: &str,
+        top_k: usize,
+    ) -> (Vec<(NodeId, f64)>, usize) {
+        let mut q_tokens = tokenize(query);
+        let n = self.docs.len();
+        if q_tokens.is_empty() || n == 0 || top_k == 0 {
+            return (Vec::new(), 0);
+        }
+        q_tokens.sort();
+        let mut query_tf: Vec<(String, usize)> = Vec::new();
+        for tok in q_tokens {
+            if let Some(last) = query_tf.last_mut()
+                && last.0 == tok
+            {
+                last.1 += 1;
+            } else {
+                query_tf.push((tok, 1));
+            }
+        }
+
+        let n_docs = n as f64;
+        let mut cursors: Vec<BmwTermCursor<'_>> = Vec::new();
+        for (term, q_count) in &query_tf {
+            if let (Some(postings), Some(blocks), Some(&gmax)) = (
+                self.postings.get(term),
+                self.block_max.get(term),
+                self.term_max_score.get(term),
+            ) && !postings.is_empty()
+            {
+                let idf = ((n_docs + 1.0) / (postings.len() as f64 + 0.5))
+                    .ln()
+                    .max(0.15);
+                let q_boost = 1.0 + (q_count.saturating_sub(1) as f64 * 0.25);
+                cursors.push(BmwTermCursor {
+                    postings,
+                    blocks,
+                    idf,
+                    q_boost,
+                    max_upper: gmax * q_boost,
+                    pos: 0,
+                    blk_idx: 0,
+                });
+            }
+        }
+        if cursors.is_empty() {
+            return (Vec::new(), 0);
+        }
+
+        let mut top: Vec<(usize, f64)> = Vec::with_capacity(top_k + 1);
+        let mut threshold = 0.0_f64;
+        let mut blocks_skipped = 0_usize;
+
+        loop {
+            cursors.sort_by_key(BmwTermCursor::cur_doc);
+            if cursors[0].cur_doc() == usize::MAX {
+                break;
+            }
+            // Find pivot term where cumulative global upper bound exceeds current threshold.
+            let mut acc_ub = 0.0_f64;
+            let mut pivot_idx = None;
+            for (i, c) in cursors.iter().enumerate() {
+                if c.cur_doc() == usize::MAX {
+                    break;
+                }
+                acc_ub += c.max_upper;
+                if acc_ub > threshold {
+                    pivot_idx = Some(i);
+                    break;
+                }
+            }
+            let Some(p_idx) = pivot_idx else {
+                break;
+            };
+            let pivot_doc = cursors[p_idx].cur_doc();
+
+            // Block-Max refinement: verify tight block-level upper bound at `pivot_doc`.
+            let mut blk_ub = 0.0_f64;
+            let mut min_blk_end = usize::MAX;
+            for c in &mut cursors {
+                if c.cur_doc() > pivot_doc {
+                    break;
+                }
+                // Peek block containing `pivot_doc` without losing exact evaluation.
+                let mut b = c.blk_idx;
+                while b < c.blocks.len() && c.blocks[b].max_doc_idx < pivot_doc {
+                    b += 1;
+                }
+                if b < c.blocks.len() {
+                    blk_ub += c.blocks[b].max_score * c.q_boost;
+                    min_blk_end = min_blk_end.min(c.blocks[b].max_doc_idx);
+                }
+            }
+
+            if blk_ub <= threshold {
+                // Entire block window up to `min_blk_end` cannot enter top-k — skip forward!
+                let next_doc = min_blk_end
+                    .saturating_add(1)
+                    .max(pivot_doc.saturating_add(1));
+                for c in &mut cursors {
+                    if c.cur_doc() < next_doc {
+                        c.advance_to(next_doc, &mut blocks_skipped);
+                    }
+                }
+                continue;
+            }
+
+            if cursors[0].cur_doc() == pivot_doc {
+                // Evaluate exact BM25+ score for `pivot_doc`.
+                let mut score = 0.0_f64;
+                for c in &mut cursors {
+                    if c.cur_doc() == pivot_doc {
+                        let tf = c.postings[c.pos].1;
+                        let doc_len = self.docs[pivot_doc].weighted_len;
+                        let norm = 1.0 - BM25_B + BM25_B * (doc_len / self.avg_doc_len);
+                        let tf_sat = ((tf * (BM25_K1 + 1.0)) / (tf + BM25_K1 * norm)) + BM25_DELTA;
+                        score += c.idf * tf_sat * c.q_boost;
+                        c.pos += 1;
+                        while c.blk_idx < c.blocks.len() && c.pos >= c.blocks[c.blk_idx].end {
+                            c.blk_idx += 1;
+                        }
+                    } else if c.cur_doc() > pivot_doc {
+                        break;
+                    }
+                }
+                if score > threshold || top.len() < top_k {
+                    top.push((pivot_doc, score));
+                    top.sort_by(|a, b| {
+                        b.1.total_cmp(&a.1)
+                            .then_with(|| self.docs[a.0].id.cmp(&self.docs[b.0].id))
+                    });
+                    if top.len() > top_k {
+                        top.truncate(top_k);
+                    }
+                    if top.len() == top_k {
+                        threshold = top[top_k - 1].1;
+                    }
+                }
+            } else {
+                // Advance leading cursor directly to `pivot_doc` (skipping intervening blocks!).
+                cursors[0].advance_to(pivot_doc, &mut blocks_skipped);
+            }
+        }
+
+        let results = top
+            .into_iter()
+            .map(|(idx, sc)| (self.docs[idx].id, sc))
+            .collect();
+        (results, blocks_skipped)
     }
 }
 

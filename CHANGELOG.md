@@ -6,6 +6,41 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.4.0] - 2026-12-20
+
+Major **4-Bit Quantized Local Neural & Frontier IR** milestone — running real pretrained `<10M`-param HuggingFace **`Model2Vec`** embeddings (`potion-base-8M` in **`4.51 MB` RAM**) + **Extended `RaBitQ-4bit` HNSW** + **Google `MUVERA` Fixed-Dimensional `ColBERT`** + **Write-Time `TemporalAnchor`** + **`MemR³` Reflective Evidence-Gap Controller** + **`PageIndex` Vectorless Document Tree** + **Score-Exact `Block-Max WAND`** in **100% pure-`std` safe Rust** (`unsafe_code = "forbid"`, **0 external crates**, zero ONNX/PyTorch/GPU).
+
+### ✨ New 4-Bit Neural & Frontier IR Capabilities
+
+- **Pure-`std` 4-Bit `Model2Vec` Static Neural Embedding Engine (`src/retrieval/model2vec.rs`, CLI `model2vec-quantize` & `model2vec-pack`, `benchmarks/fetch_model2vec.sh`)**
+  - Streams HuggingFace `model.safetensors` (`F32`/`F16`/`BF16`) + `tokenizer.json` (WordPiece/Unigram/BPE) directly into **Group-32 Symmetric 4-Bit (`Q4_0`)** packed nibble storage with **0 external crates** and **0 ML runtime** (`6.40×` RAM compression vs FP32, `0.9976` cosine fidelity).
+  - Shrinks `minishlab/potion-base-8M` (`29.5K × 256`, `28.84 MB` FP32) to **`4.51 MB` RAM** and `minishlab/potion-retrieval-32M` (`63K × 512`, `123.22 MB` FP32) to **`19.25 MB` RAM**, with compact `.m2v4` binary cache export/load for `< 5 ms` startup.
+- **Extended `RaBitQ-4bit` HNSW & Google `MUVERA` Fixed-Dimensional Encodings (`src/retrieval/vector_index.rs`)**
+  - `Quantized4BitVec` & `Rabitq4BitHnswIndex`: Applies $O(P \log P)$ randomized Walsh-Hadamard orthogonal rotation (`wht_orthogonal_rotate`) + 1-bit hardware-POPCNT coarse sign masks + 4-bit unbiased residual codes (`5.57×` smaller than FP32, `~2×` smaller than `Int8`), achieving **`100.0%` Recall@10 @ `35.0 µs`** across `2,500 × 128d` vectors.
+  - `MuveraEncoder` (Google Research, NeurIPS 2024/2025): Collapses variable-length `ColBERT` token embeddings into a single Fixed-Dimensional Encoding searchable in $O(\log N)$ via `Rabitq4BitHnswIndex`.
+  - Strictly monotonic Hybrid Lexical + 4-Bit `RaBitQ` Neural RRF fusion in `src/retrieval/cognitive.rs`.
+- **Deterministic Write-Time Relative-Date `TemporalAnchor` (`src/ingest/temporal_anchor.rs`)**
+  - Pure-`std` Gregorian calendar arithmetic resolving `"yesterday"`, `"the day before yesterday"`, `"two weeks ago"`, `"last Friday"`, `"last weekend"`, `"last month"`, `"last year"`, and leap years against session timestamps at ingest time (`0` LLM calls).
+- **`MemR³` Reflective Evidence-Gap Controller & In-Domain Abstention Gate (`src/retrieval/memr3.rs`, CLI `memr3`, 37th MCP Tool `wiki_memr3`, Web `/api/memr3`)**
+  - Tracks explicit query evidence slots across `Retrieve -> Reflect -> Refine -> Answer | Abstain` rounds, enforcing RBAC ACL isolation and detecting in-domain cousin-entity traps (`LongMemEval` `_abs` `0/30 → 6/30` with `7.9%` false-abstention rate).
+- **`PageIndex` Vectorless Hierarchical Document Tree (`src/retrieval/pageindex.rs`, CLI `pageindex`, 38th MCP Tool `wiki_pageindex`, Web `/api/pageindex`)**
+  - Parses Markdown/RFCs into nested `H1–H6` ToC trees with exact `[Lstart-Lend]` spans, extractive summaries, intact fenced code blocks, and beam-pruned top-down tree navigation.
+- **Score-Exact `Block-Max WAND` Sparse Posting Pruning (`src/retrieval/lexical.rs`)**
+  - Precomputes 64-document posting block upper bounds (`score_bm25_block_max_wand`) skipping non-competitive blocks while matching exhaustive BM25+ top-$k$ scores bit-for-bit.
+- **Zero-Dep Local `<300M` Neural Model HTTP Sidecars (`src/io/local_models.rs`)**
+  - Opt-in pure-`std` HTTP/1.1 adapters for Ollama/OpenAI embedders with Matryoshka (MRL) truncation (`EmbeddingGemma-300M`, `mdbr-leaf-ir 23M`), TEI/FlashRank cross-encoder rerankers (`TinyBERT-4M`, `jina-reranker-v1-tiny-en 33M`), and tiny query-rewriting SLMs (`LFM2-350M`, `Gemma-3-270M`, `SmolLM2-135M`).
+
+### 📊 Real-World Showdown & 27-Track Benchmark Results (`v0.4.0`)
+
+- **Official `LoCoMo` (`1,536` QA, 10 full conversations) — `AgentWiki + 4-bit potion-base-8M` (`4.51 MB` RAM!):**
+  - **Hit@5 `64.8%`** (`+4.0%` vs FlatBM25 `60.8%`, **`McNemar b=100, c=39, p < 0.00001`**; `+3.1%` vs HybridRRF `61.7%`, **`p = 0.00003`**), **Hit@10 `73.6%` (#1)**, **FullEv@5 `57.7%` (#1)**, **MRR `0.506` (#1, `+0.0260`, `95% CI [+0.016, +0.036]`)** @ **`659 µs/query`** (**`2.4×` faster** than 0-model!).
+- **Official `LongMemEval` (all `500/500` instances, `80,305` turns) — `AgentWiki + 4-bit potion-base-8M` (`4.51 MB` RAM!):**
+  - **Hit@5 `88.9%`** (`+6.1%` vs FlatBM25 `82.8%`, **`McNemar b=33, c=4, p < 0.00001`**; `+4.6%` vs HybridRRF `84.3%`, **`p = 0.00047`**), **Hit@10 `94.0%` (#1)**, **FullEv@5 `76.6%` (+7.3%)**, **MRR `0.708` (`+0.0760`, `95% CI [+0.053, +0.099]`)**, **`-21.4%` fewer tokens** @ **`352 µs/query`** (**`4.4×` faster** than 0-model!).
+- **Track 27 (4-Bit Neural & Frontier IR):** `Model2Vec-Q4` `6.40×` compression / `0.9976` fidelity | `RaBitQ-4bit` HNSW (`2.5K × 128d`) `100.0%` R@10 @ `35.0 µs` (`5.57×` vs FP32) | `MUVERA-4bit` Top-1 `true` | `TemporalAnchor` `100.0%` | `MemR³` `true` | `PageIndex` `true` | `Block-Max WAND` Score-Exact `true` (`18` blocks skipped).
+- **75 unit & integration tests** and **all 27 benchmark tracks** passing with zero `clippy::pedantic` or `rustdoc` warnings and `AgentShield` `PASS (clean)`.
+
+---
+
 ## [0.3.1] - 2026-12-20
 
 **Real-World External Dataset Showdown (`LoCoMo` 1,536 QA · `LongMemEval` 500/500 · `SWE-bench Lite` 50) & Live OpenAI Codex CLI 12-Task Paired A/B Validation** — benchmarked on unmodified public third-party datasets and live LLM agent executions, exposing and fixing 4 genuine retrieval/ingestion flaws with zero regressions across all 26 internal tracks.

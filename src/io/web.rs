@@ -24,7 +24,8 @@ use crate::io::mermaid::{
 use crate::io::wal::inspect_wal;
 use crate::model::{NodeId, NodeKind, NodeStatus, ResolutionTier, Timestamp};
 use crate::retrieval::{
-    DeepResearchConfig, GraphRagConfig, GraphRagMode, QueryRequest, SessionSearchConfig, vfs_ls,
+    DeepResearchConfig, GraphRagConfig, GraphRagMode, MemR3Config, PageIndexTree, QueryRequest,
+    SessionSearchConfig, vfs_ls,
 };
 
 /// Pure HTTP response produced by [`handle_http_request`], enabling deterministic testing without sockets.
@@ -553,6 +554,73 @@ pub fn handle_http_request(
                 ("count", JsonValue::Number(rows.len() as f64)),
                 ("communities", JsonValue::Array(rows)),
             ]))
+        }
+        "/api/memr3" => {
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let max_rounds = query_param(query_str, "rounds")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(3)
+                .clamp(1, 5);
+            let agent_id = query_param(query_str, "agent");
+            let res = wiki.memr3(
+                &q,
+                now,
+                &MemR3Config {
+                    max_rounds,
+                    agent_id,
+                    ..MemR3Config::default()
+                },
+            );
+            HttpResponse::json(&JsonValue::object(vec![
+                ("query", JsonValue::String(q)),
+                ("action", JsonValue::String(format!("{:?}", res.action))),
+                ("rounds", JsonValue::Number(res.rounds.len() as f64)),
+                ("slot_coverage", JsonValue::Number(res.slot_coverage)),
+                ("confidence", JsonValue::Number(res.confidence)),
+                (
+                    "should_abstain",
+                    JsonValue::Bool(res.abstention.should_abstain),
+                ),
+                (
+                    "abstention_reason",
+                    JsonValue::String(res.abstention.reason),
+                ),
+                ("rendered", JsonValue::String(res.rendered)),
+            ]))
+        }
+        "/api/pageindex" => {
+            let file_path = query_param(query_str, "path").unwrap_or_default();
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let budget = query_param(query_str, "budget")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(900)
+                .clamp(120, 8_000);
+            match std::fs::read_to_string(&file_path) {
+                Ok(md) => {
+                    let tree = PageIndexTree::from_markdown(&file_path, &md);
+                    if q.trim().is_empty() {
+                        HttpResponse::json(&JsonValue::object(vec![
+                            ("path", JsonValue::String(file_path)),
+                            ("sections", JsonValue::Number(tree.nodes.len() as f64)),
+                            ("toc", JsonValue::String(tree.render_toc())),
+                        ]))
+                    } else {
+                        let res = tree.search(&q, 5, budget);
+                        HttpResponse::json(&JsonValue::object(vec![
+                            ("path", JsonValue::String(file_path)),
+                            ("query", JsonValue::String(q)),
+                            ("nodes_visited", JsonValue::Number(res.nodes_visited as f64)),
+                            (
+                                "subtrees_pruned",
+                                JsonValue::Number(res.subtrees_pruned as f64),
+                            ),
+                            ("hits", JsonValue::Number(res.hits.len() as f64)),
+                            ("rendered", JsonValue::String(res.rendered)),
+                        ]))
+                    }
+                }
+                Err(e) => HttpResponse::not_found(&format!("cannot read '{file_path}': {e}")),
+            }
         }
         "/api/tool-descriptions" => {
             let map: std::collections::BTreeMap<String, JsonValue> = wiki

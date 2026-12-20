@@ -72,11 +72,12 @@ use crate::model::{
 };
 use crate::retrieval::{
     AutoAskReport, CcrCache, CompressConfig, CompressedOutput, ContextPacket, DeepResearchConfig,
-    DeepResearchDossier, Embedder, GraphRagConfig, GraphRagResult, PackerConfig, QueryRequest,
-    RetrievalEngine, RetrievalResult, RetrievalWeights, SessionHit, SessionSearchConfig,
-    SubgraphConfig, SubgraphExtraction, VfsEntry, VfsGrepHit, VfsSearchConfig, VfsSearchResult,
-    auto_ask, extract_pcst_and_paths, local_dense_embed, run_deep_research, run_graph_rag, vfs_cat,
-    vfs_grep, vfs_ls, vfs_recursive_search, vfs_tree,
+    DeepResearchDossier, Embedder, GraphRagConfig, GraphRagResult, MemR3Config, MemR3Result,
+    PackerConfig, PageIndexTree, QueryRequest, RetrievalEngine, RetrievalResult, RetrievalWeights,
+    SessionHit, SessionSearchConfig, SubgraphConfig, SubgraphExtraction, VfsEntry, VfsGrepHit,
+    VfsSearchConfig, VfsSearchResult, auto_ask, extract_pcst_and_paths, local_dense_embed,
+    run_deep_research, run_graph_rag, run_memr3, run_memr3_with_embedder, vfs_cat, vfs_grep,
+    vfs_ls, vfs_recursive_search, vfs_tree,
 };
 
 /// High-level facade combining the bi-temporal hypergraph store, sync manifest, CCR cache, and cognitive engine.
@@ -947,6 +948,57 @@ impl AgentWiki {
             count += 1;
         }
         count
+    }
+
+    /// Populates the pure-`std` Extended `RaBitQ-4bit` HNSW index over all active nodes using
+    /// any [`Embedder`] (such as a 4-bit [`retrieval::Model2VecModel`] or [`io::LocalModelEmbedder`]).
+    ///
+    /// Keeps memory minimal (~7× smaller than FP32) by storing vectors exclusively in packed 4-bit
+    /// WHT-rotated HNSW form without duplicating FP32 embeddings onto each node.
+    pub fn index_rabitq_4bit_with_embedder(&mut self, embedder: &dyn Embedder) -> usize {
+        self.engine.rabitq_index.clear();
+        let mut count = 0_usize;
+        for node in self.store.nodes() {
+            if node.status != crate::model::NodeStatus::Active {
+                continue;
+            }
+            // Embed clean semantic content (omit synthetic `(t=...)` title suffixes on turns
+            // so short conversational utterances aren't diluted by timestamp noise).
+            let text = if node.title.contains("(t=") {
+                node.content.full.clone()
+            } else {
+                format!("{}\n{}", node.title, node.content.full)
+            };
+            if let Some(v) = embedder.embed(&text) {
+                self.engine.rabitq_index.upsert(node.id, &v);
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// Runs the `MemR³` reflective evidence-gap retrieval & in-domain abstention controller.
+    #[must_use]
+    pub fn memr3(&mut self, query: &str, now: Timestamp, cfg: &MemR3Config) -> MemR3Result {
+        run_memr3(&mut self.engine, &self.store, query, now, cfg)
+    }
+
+    /// Runs `MemR³` reflective retrieval fused with an external/4-bit [`Embedder`].
+    #[must_use]
+    pub fn memr3_with_embedder(
+        &mut self,
+        query: &str,
+        now: Timestamp,
+        cfg: &MemR3Config,
+        embedder: &dyn Embedder,
+    ) -> MemR3Result {
+        run_memr3_with_embedder(&mut self.engine, &self.store, query, now, cfg, embedder)
+    }
+
+    /// Builds a `PageIndex` vectorless hierarchical Table-of-Contents document tree from Markdown.
+    #[must_use]
+    pub fn pageindex_markdown(title: impl Into<String>, markdown: &str) -> PageIndexTree {
+        PageIndexTree::from_markdown(title, markdown)
     }
 
     /// Exports a Karpathy-style Markdown wiki + `SKILL.md` tree to `dir`.

@@ -6,6 +6,7 @@ pub mod dox;
 pub mod hooks;
 pub mod http;
 pub mod json;
+pub mod local_models;
 pub mod markdown;
 pub mod mcp;
 pub mod memcube;
@@ -33,6 +34,7 @@ pub use hooks::{
 };
 pub use http::HttpEmbedder;
 pub use json::JsonValue;
+pub use local_models::{EmbedApiKind, HttpQueryRewriter, HttpReranker, LocalModelEmbedder};
 pub use markdown::export_markdown_wiki;
 pub use mcp::{maybe_spill_to_sidechannel, run_mcp_stdio};
 pub use memcube::{

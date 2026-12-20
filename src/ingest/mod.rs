@@ -8,6 +8,7 @@ pub mod code_parser;
 pub mod examples;
 pub mod markdown_parser;
 pub mod sync;
+pub mod temporal_anchor;
 pub mod transcript;
 
 pub use artifacts::{ArtifactKind, ParsedArtifact, is_artifact_file, parse_artifact_file};
@@ -27,6 +28,9 @@ pub use examples::{
 };
 pub use markdown_parser::{ParsedDoc, parse_markdown_doc};
 pub use sync::{SyncManifest, SyncReport, sync_directory};
+pub use temporal_anchor::{
+    CalendarDate, extract_session_date, format_temporal_anchor_suffix, resolve_relative_dates,
+};
 pub use transcript::{
     HttpLlmExtractor, TranscriptIngestReport, TranscriptTurn, ingest_transcript_text,
     ingest_transcript_turns,

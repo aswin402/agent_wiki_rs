@@ -39,10 +39,10 @@ use crate::model::{
     DEFAULT_BLOCK_CHAR_LIMIT, NodeDraft, ResolutionTier, Timestamp,
 };
 use crate::retrieval::{
-    CcrCache, CompressConfig, DeepResearchConfig, GraphRagConfig, GraphRagMode, PackerConfig,
-    QueryRequest, RetrievalEngine, SessionSearchConfig, VfsSearchConfig, auto_ask,
-    render_session_hits_markdown, run_deep_research, run_graph_rag, vfs_cat, vfs_grep, vfs_ls,
-    vfs_tree,
+    CcrCache, CompressConfig, DeepResearchConfig, GraphRagConfig, GraphRagMode, MemR3Config,
+    PackerConfig, PageIndexTree, QueryRequest, RetrievalEngine, SessionSearchConfig,
+    VfsSearchConfig, auto_ask, render_session_hits_markdown, run_deep_research, run_graph_rag,
+    run_memr3, vfs_cat, vfs_grep, vfs_ls, vfs_tree,
 };
 
 /// `CodeWiki v2.0`-inspired MCP file side-channel spillover: if `content` exceeds `max_inline_tokens`,
@@ -1791,6 +1791,88 @@ fn handle_tool_call(
                 res.rendered
             }
         }
+        "wiki_memr3" => {
+            let query = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let max_rounds = args
+                .and_then(|a| a.field("max_rounds"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(3) as usize;
+            let agent_id = args
+                .and_then(|a| a.field("agent_id"))
+                .and_then(JsonValue::as_str)
+                .map(ToString::to_string);
+            let project_scope = args
+                .and_then(|a| a.field("project_scope"))
+                .and_then(JsonValue::as_str)
+                .map(ToString::to_string);
+            let res = run_memr3(
+                engine,
+                store,
+                query,
+                now,
+                &MemR3Config {
+                    max_rounds,
+                    agent_id,
+                    project_scope,
+                    ..MemR3Config::default()
+                },
+            );
+            res.rendered
+        }
+        "wiki_pageindex" => {
+            let query = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let top_k = args
+                .and_then(|a| a.field("top_k"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(4) as usize;
+            let budget = args
+                .and_then(|a| a.field("token_budget"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(900) as usize;
+            let (title, md) = if let Some(raw_md) = args
+                .and_then(|a| a.field("markdown"))
+                .and_then(JsonValue::as_str)
+            {
+                let t = args
+                    .and_then(|a| a.field("title"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("document.md");
+                (t.to_string(), raw_md.to_string())
+            } else if let Some(path) = args
+                .and_then(|a| a.field("path"))
+                .and_then(JsonValue::as_str)
+            {
+                match fs::read_to_string(path) {
+                    Ok(content) => (path.to_string(), content),
+                    Err(e) => {
+                        return JsonValue::object(vec![(
+                            "content",
+                            JsonValue::Array(vec![JsonValue::object(vec![
+                                ("type", JsonValue::String("text".to_string())),
+                                (
+                                    "text",
+                                    JsonValue::String(format!("failed to read {path}: {e}")),
+                                ),
+                            ])]),
+                        )]);
+                    }
+                }
+            } else {
+                ("empty.md".to_string(), String::new())
+            };
+            let tree = PageIndexTree::from_markdown(title, &md);
+            if query.trim().is_empty() {
+                tree.render_toc()
+            } else {
+                tree.search(query, top_k, budget).rendered
+            }
+        }
         _ => format!("unknown tool: {tool}"),
     };
 
@@ -1948,6 +2030,14 @@ fn tool_manifest(store: &HypergraphStore) -> JsonValue {
         (
             "wiki_graph_rag",
             "Run Hybrid Graph+RAG retrieval (auto|local|global|dual|drift) combining Attributed Hierarchical Communities, PCST Steiner bridge discovery, PathRAG ascending-reliability relational chains, HNSW dense vectors, and compound query decomposition.",
+        ),
+        (
+            "wiki_memr3",
+            "Run MemR3 reflective evidence-gap retrieval loop (Retrieve -> Reflect -> Refine -> Answer | Abstain) with in-domain cousin-entity abstention auditing.",
+        ),
+        (
+            "wiki_pageindex",
+            "Build a PageIndex vectorless hierarchical ToC document tree over Markdown/specs and retrieve exact [Lstart-Lend] sections via top-down beam-pruned tree reasoning.",
         ),
     ];
     let tools: Vec<JsonValue> = base_tools

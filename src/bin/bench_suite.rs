@@ -523,4 +523,31 @@ fn main() {
         t26.hnsw_5k_speedup,
         t26.compound_and_bitemporal_exact
     );
+
+    let t27 = &summary.track27_four_bit_frontier;
+    println!(
+        "\nTRACK 27: 4-Bit Neural & Frontier IR (Model2Vec-Q4, RaBitQ-4bit, MUVERA, Temporal, MemR3, PageIndex, BMW)"
+    );
+    println!("{}", "-".repeat(84));
+    println!(
+        "  Model2Vec-Q4: Compression {:.2}x vs FP32 | Cosine Fidelity {:.4}",
+        t27.model2vec_q4_compression, t27.model2vec_q4_fidelity
+    );
+    println!(
+        "  RaBitQ-4bit HNSW (2.5K x 128d): Recall@10 {:.1}% @ {:.1} µs ({:.2}x vs FP32) | MUVERA-4bit Top-1: {}",
+        t27.rabitq_4bit_recall_at_10 * 100.0,
+        t27.rabitq_4bit_search_us,
+        t27.rabitq_4bit_compression,
+        t27.muvera_4bit_top1_ok
+    );
+    println!(
+        "  TemporalAnchor Acc: {:.1}% | MemR3 Reflective+Abstain: {} | PageIndex Tree: {}",
+        t27.temporal_anchor_acc * 100.0,
+        t27.memr3_reflective_and_abstention_ok,
+        t27.pageindex_tree_ok
+    );
+    println!(
+        "  Block-Max WAND (2K docs): Score-Exact {} | 64-Doc Blocks Skipped: {}",
+        t27.bmw_score_exact, t27.bmw_blocks_skipped
+    );
 }

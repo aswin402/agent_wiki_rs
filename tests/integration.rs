@@ -522,6 +522,18 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert!(t26.global_drift_coverage >= t26.local_only_global_coverage);
     assert!(t26.hnsw_5k_recall_at_10 >= 0.90);
     assert!(t26.compound_and_bitemporal_exact);
+
+    let t27 = &summary.track27_four_bit_frontier;
+    assert!(t27.model2vec_q4_compression >= 6.0);
+    assert!(t27.model2vec_q4_fidelity >= 0.99);
+    assert!(t27.rabitq_4bit_recall_at_10 >= 0.90);
+    assert!(t27.rabitq_4bit_compression >= 5.0);
+    assert!(t27.muvera_4bit_top1_ok);
+    assert_eq!(t27.temporal_anchor_acc, 1.0);
+    assert!(t27.memr3_reflective_and_abstention_ok);
+    assert!(t27.pageindex_tree_ok);
+    assert!(t27.bmw_score_exact);
+    assert!(t27.bmw_blocks_skipped > 0);
 }
 
 #[test]
@@ -1730,4 +1742,80 @@ fn v030_adversarial_regressions_graph_rag_acl_ttl_budget_ood_hnsw_churn_and_pcst
             .reports
             .is_empty()
     );
+}
+
+#[test]
+fn v040_adversarial_regressions_q4_model2vec_rabitq_memr3_acl_pageindex_and_web_routes() {
+    use agent_wiki_rs::io::web::handle_http_request;
+    use agent_wiki_rs::model::AccessPolicy;
+    use agent_wiki_rs::retrieval::{MemR3Action, MemR3Config, Model2VecModel};
+
+    let mut wiki = AgentWiki::new();
+    let now = Timestamp(500);
+    let _ = wiki.retain(
+        NodeDraft::new(
+            NodeKind::Fact,
+            "Alice Private Vault",
+            "Alice keeps the backup key in Zurich vault 44.",
+            Timestamp(100),
+        )
+        .with_access(AccessPolicy::private("alice")),
+    );
+    let _ = wiki.retain(NodeDraft::new(
+        NodeKind::Fact,
+        "Public Office",
+        "The team headquarters is in Austin, Texas.",
+        Timestamp(110),
+    ));
+
+    // 1. MemR3 strictly respects RBAC ACLs: Bob must abstain on Alice's private Zurich vault!
+    let r_alice = wiki.memr3(
+        "Where is Alice backup key in Zurich?",
+        now,
+        &MemR3Config {
+            agent_id: Some("alice".to_string()),
+            ..MemR3Config::default()
+        },
+    );
+    assert_eq!(r_alice.action, MemR3Action::Answer);
+    let r_bob = wiki.memr3(
+        "Where is Alice backup key in Zurich?",
+        now,
+        &MemR3Config {
+            agent_id: Some("bob".to_string()),
+            ..MemR3Config::default()
+        },
+    );
+    assert_eq!(r_bob.action, MemR3Action::Abstain);
+
+    // 2. End-to-end 4-bit Model2Vec + RaBitQ-4bit HNSW hybrid search with punctuation stripping.
+    let m2v = Model2VecModel::from_vocab_and_f32(
+        "tiny-q4",
+        vec![
+            ("austin".to_string(), vec![1.0_f32; 64]),
+            ("texas".to_string(), vec![1.0_f32; 64]),
+            ("headquarters".to_string(), vec![1.0_f32; 64]),
+            ("zurich".to_string(), vec![-1.0_f32; 64]),
+        ],
+        true,
+    )
+    .expect("m2v");
+    let indexed = wiki.index_rabitq_4bit_with_embedder(&m2v);
+    assert!(indexed >= 2);
+    let s = wiki.search_with_embedder(&QueryRequest::current("Austin headquarters", now), &m2v);
+    assert!(!s.abstained);
+
+    // 3. New Web HTTP routes `/api/memr3` and `/api/pageindex` return clean 200 JSON!
+    let resp_m = handle_http_request(&mut wiki, "GET", "/api/memr3?q=Austin+headquarters", now);
+    assert_eq!(resp_m.status, 200);
+    assert!(resp_m.body.contains("\"action\":\"Answer\""));
+
+    let resp_p = handle_http_request(
+        &mut wiki,
+        "GET",
+        "/api/pageindex?path=README.md&q=HNSW",
+        now,
+    );
+    assert_eq!(resp_p.status, 200);
+    assert!(resp_p.body.contains("\"hits\":"));
 }

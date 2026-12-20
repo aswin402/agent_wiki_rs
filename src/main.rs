@@ -27,8 +27,9 @@ use agent_wiki_rs::model::{
     NodeDraft, NodeId, NodeKind, OntologySchema, ResolutionTier, SourceTrust, Timestamp,
 };
 use agent_wiki_rs::retrieval::{
-    CompressConfig, DeepResearchConfig, GraphRagConfig, GraphRagMode, QueryRequest,
-    SessionSearchConfig, VfsSearchConfig, render_session_hits_markdown,
+    CompressConfig, DeepResearchConfig, GraphRagConfig, GraphRagMode, MemR3Config, Model2VecModel,
+    PageIndexTree, QueryRequest, SessionSearchConfig, VfsSearchConfig,
+    render_session_hits_markdown,
 };
 
 fn main() {
@@ -1703,6 +1704,109 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             let hier = wiki.communities(agent, now_ts(), CommunityConfig::default());
             println!("{}", hier.render_markdown(limit));
         }
+        "memr3" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki memr3 <query> [--rounds N] [--agent <id>] [--project <p>]"
+                );
+                process::exit(2);
+            }
+            let query = &args[1];
+            let max_rounds = flag_value(&args[2..], "--rounds")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(3)
+                .clamp(1, 5);
+            let agent_id = flag_value(&args[2..], "--agent").map(ToString::to_string);
+            let project_scope = flag_value(&args[2..], "--project").map(ToString::to_string);
+            let mut wiki = load_or_new(&db_path)?;
+            let res = wiki.memr3(
+                query,
+                now_ts(),
+                &MemR3Config {
+                    max_rounds,
+                    agent_id,
+                    project_scope,
+                    ..MemR3Config::default()
+                },
+            );
+            println!("{}", res.rendered);
+        }
+        "pageindex" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki pageindex <file.md> [query] [--budget N] [--top-k N]");
+                process::exit(2);
+            }
+            let file_path = PathBuf::from(&args[1]);
+            let md = fs::read_to_string(&file_path)?;
+            let tree = PageIndexTree::from_markdown(file_path.display().to_string(), &md);
+            if args.len() >= 3 && !args[2].starts_with("--") {
+                let query = &args[2];
+                let budget = flag_value(&args[3..], "--budget")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(900);
+                let top_k = flag_value(&args[3..], "--top-k")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(4);
+                let res = tree.search(query, top_k, budget);
+                println!("{}", res.rendered);
+            } else {
+                println!("{}", tree.render_toc());
+            }
+        }
+        "model2vec-quantize" => {
+            if args.len() < 3 {
+                eprintln!("Usage: agent-wiki model2vec-quantize <hf_model_dir> <out.m2v4>");
+                process::exit(2);
+            }
+            let model = Model2VecModel::load_dir(std::path::Path::new(&args[1]))?;
+            let out_path = std::path::Path::new(&args[2]);
+            model.save_q4(out_path)?;
+            println!(
+                "Quantized `{}` (vocab={}, dim={}) -> {} ({:.2} MB Q4 vs {:.2} MB FP32, {:.2}x compression)",
+                model.model_name(),
+                model.vocab_size(),
+                model.dim(),
+                out_path.display(),
+                model.weight_bytes() as f64 / (1024.0 * 1024.0),
+                model.fp32_equivalent_bytes() as f64 / (1024.0 * 1024.0),
+                model.compression_ratio()
+            );
+        }
+        "model2vec-pack" => {
+            if args.len() < 3 {
+                eprintln!("Usage: agent-wiki model2vec-pack <model_dir_or_m2v4> <query> [budget]");
+                process::exit(2);
+            }
+            let mpath = std::path::Path::new(&args[1]);
+            let model = if mpath.is_dir() {
+                Model2VecModel::load_dir(mpath)?
+            } else {
+                Model2VecModel::load_q4(mpath)?
+            };
+            let query = &args[2];
+            let budget = args
+                .get(3)
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(800);
+            let mut wiki = load_or_new(&db_path)?;
+            let indexed = wiki.index_rabitq_4bit_with_embedder(&model);
+            let req = QueryRequest::current(query, now_ts()).with_top_k(24);
+            let res = wiki.search_with_embedder(&req, &model);
+            let pkt = agent_wiki_rs::retrieval::pack_context_for_agent(
+                &wiki.store,
+                &wiki.engine.lexical,
+                &res,
+                agent_wiki_rs::retrieval::PackerConfig::with_budget(budget),
+                None,
+            );
+            println!(
+                "# AgentWiki 4-Bit Model2Vec + RaBitQ Packet (`{}`, {indexed} 4-bit vectors, {}/{}t)\n{}",
+                model.model_name(),
+                pkt.total_tokens,
+                pkt.token_budget,
+                pkt.rendered
+            );
+        }
         "mcp" => {
             let mut wiki = load_or_new(&db_path)?;
             run_mcp_stdio(
@@ -1768,6 +1872,10 @@ fn print_usage() {
            session-search <query> [top_k] [--success-only]           Sub-millisecond cross-session search across past episodes & observations.jsonl\n  \
            ingest-doc <file> [--title <t>] [--tags a,b]              Contextual chunker + zero-LLM Passage<->Entity bipartite Tri-Graph ingestion\n  \
            graph-rag <query> [--mode auto|local|global|dual|drift]   Hybrid Graph+RAG (Attributed Communities + PCST bridges + PathRAG chains + HNSW)\n  \
+           memr3 <query> [--rounds N]                                MemR3 reflective evidence-gap controller & in-domain cousin-entity abstention\n  \
+           pageindex <file.md> [query] [--budget N]                  PageIndex vectorless hierarchical ToC document tree retrieval\n  \
+           model2vec-quantize <hf_dir> <out.m2v4>                    Quantize HuggingFace Model2Vec .safetensors into compact 4-bit .m2v4 cache\n  \
+           model2vec-pack <model|m2v4> <query> [budget]              Hybrid 4-bit Model2Vec + Extended RaBitQ-4bit HNSW + Hypergraph packing\n  \
            communities [--agent <id>] [--limit N]                    Inspect 2-level Attributed Community Hierarchy & zero-LLM extractive reports\n  \
            search <query> [top_k]                                    Run 5-stage cognitive-spectral search with confidence\n  \
            pack <query> [token_budget] [--cache-aligned]             Pack L0/L1/L2 context (optional Headroom KV-CacheAligner)\n  \
