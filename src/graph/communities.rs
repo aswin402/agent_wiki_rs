@@ -73,6 +73,20 @@ pub struct CommunityReport {
     pub cohesion: f64,
 }
 
+/// Diagnostic result from top-down **Dynamic Community Selection** (`Microsoft GraphRAG`)
+/// & `LazyGraphRAG` relevance-budgeted iterative deepening over the community hierarchy.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DynamicCommunitySelection {
+    /// Selected `(community_id, score)` pairs ordered by relevance/MMR diversity.
+    pub selected: Vec<(u64, f64)>,
+    /// Total community reports evaluated within `relevance_budget_q`.
+    pub communities_evaluated: usize,
+    /// Number of child sub-communities pruned top-down without evaluation.
+    pub communities_pruned: usize,
+    /// Number of parent macro-communities expanded into their child sub-communities.
+    pub communities_expanded: usize,
+}
+
 /// Two-level attributed community hierarchy ready for Global Search & DRIFT priming.
 #[derive(Debug, Clone, Default)]
 pub struct CommunityHierarchy {
@@ -249,6 +263,257 @@ impl CommunityHierarchy {
 
         scored.truncate(top_k);
         scored
+    }
+
+    /// Top-down **Dynamic Community Selection** (`Microsoft GraphRAG`, `-77%` Global Search cost)
+    /// paired with `LazyGraphRAG` relevance-budgeted iterative deepening (`relevance_budget_q`).
+    ///
+    /// Starts at macro (`Level 1`) super-communities: branches scoring below threshold on targeted
+    /// queries are pruned along with all their Level-0 children (`communities_pruned`), while
+    /// surviving macro branches expand best-first into child communities within `relevance_budget_q`.
+    #[must_use]
+    pub fn select_communities_dynamic(
+        &self,
+        query: &str,
+        top_k: usize,
+        relevance_budget_q: usize,
+    ) -> DynamicCommunitySelection {
+        if self.reports.is_empty() || top_k == 0 || relevance_budget_q == 0 {
+            return DynamicCommunitySelection::default();
+        }
+        let mut q_toks: BTreeSet<String> = BTreeSet::new();
+        for_each_token(query, |t| {
+            q_toks.insert(t.to_string());
+        });
+        let low = query.to_ascii_lowercase();
+        let wants_risks = low.contains("risk")
+            || low.contains("pitfall")
+            || low.contains("incident")
+            || low.contains("failure")
+            || low.contains("bug")
+            || low.contains("vuln")
+            || low.contains("drift")
+            || low.contains("problem");
+        let wants_macro_overview = low.contains("theme")
+            || low.contains("overview")
+            || low.contains("across")
+            || low.contains("all ")
+            || low.contains("overall")
+            || low.contains("summarize")
+            || low.contains("architecture")
+            || low.contains("main ")
+            || low.contains("primary")
+            || low.contains("major");
+
+        let max_size = self
+            .reports
+            .values()
+            .map(|r| r.member_ids.len())
+            .max()
+            .unwrap_or(1) as f64;
+
+        let score_rep = |rep: &CommunityReport| -> Option<f64> {
+            let mut text_toks: BTreeSet<String> = BTreeSet::new();
+            for kw in &rep.top_keywords {
+                text_toks.insert(kw.clone());
+            }
+            for_each_token(&rep.title, |t| {
+                text_toks.insert(t.to_string());
+            });
+            for (_, name) in &rep.key_entities {
+                for_each_token(name, |t| {
+                    text_toks.insert(t.to_string());
+                });
+            }
+            for c in &rep.key_claims {
+                for_each_token(c, |t| {
+                    text_toks.insert(t.to_string());
+                });
+            }
+            for rk in &rep.key_risks {
+                for_each_token(rk, |t| {
+                    text_toks.insert(t.to_string());
+                });
+            }
+            for_each_token(&rep.summary, |t| {
+                text_toks.insert(t.to_string());
+            });
+
+            let overlap = if q_toks.is_empty() {
+                0.0
+            } else {
+                q_toks.intersection(&text_toks).count() as f64 / q_toks.len() as f64
+            };
+            let kw_hits = rep
+                .top_keywords
+                .iter()
+                .filter(|k| q_toks.contains(*k))
+                .count() as f64;
+            let kw_bonus = (kw_hits / 4.0).min(0.6);
+            let size_prior =
+                ((rep.member_ids.len() as f64).ln_1p() / max_size.ln_1p().max(1.0)).clamp(0.0, 1.0);
+            let risk_bonus = if wants_risks && !rep.key_risks.is_empty() {
+                0.35 + (rep.key_risks.len() as f64 * 0.08).min(0.25)
+            } else {
+                0.0
+            };
+            let macro_bonus = if wants_macro_overview {
+                0.28 * size_prior + 0.12 * rep.cohesion
+            } else {
+                0.06 * size_prior
+            };
+            let grounded = overlap > 0.0
+                || kw_hits > 0.0
+                || wants_macro_overview
+                || (wants_risks && !rep.key_risks.is_empty());
+            if !grounded {
+                return None;
+            }
+            let score = overlap * 1.4 + kw_bonus + risk_bonus + macro_bonus;
+            if score > 0.02 || wants_macro_overview {
+                Some(score)
+            } else {
+                None
+            }
+        };
+
+        let macros = self.reports_at_level(1);
+        let mut evaluated = 0_usize;
+        let mut pruned = 0_usize;
+        let mut expanded = 0_usize;
+        let mut candidates: Vec<(&CommunityReport, f64)> = Vec::new();
+        let mut visited_l0: BTreeSet<u64> = BTreeSet::new();
+
+        if !macros.is_empty() {
+            // Phase 1: Evaluate macro (Level-1) super-communities first!
+            let mut scored_macros: Vec<(&CommunityReport, Option<f64>)> =
+                Vec::with_capacity(macros.len());
+            for m in &macros {
+                if evaluated >= relevance_budget_q {
+                    pruned += m.child_ids.len().max(1);
+                    continue;
+                }
+                evaluated += 1;
+                scored_macros.push((m, score_rep(m)));
+            }
+
+            let best_macro = scored_macros
+                .iter()
+                .filter_map(|(_, s)| *s)
+                .fold(0.0_f64, f64::max);
+            // Prune low-relevance macro subtrees on targeted queries (never prune on macro overview
+            // queries that intentionally ask for all domains across the corpus!).
+            let prune_floor = if wants_macro_overview {
+                0.0
+            } else {
+                (best_macro * 0.28).max(0.12)
+            };
+
+            scored_macros.sort_by(|a, b| {
+                b.1.unwrap_or(-1.0)
+                    .total_cmp(&a.1.unwrap_or(-1.0))
+                    .then_with(|| a.0.id.cmp(&b.0.id))
+            });
+
+            // Phase 2: Top-down branch pruning & best-first iterative deepening into Level-0 children.
+            for (m, s_opt) in scored_macros {
+                let Some(ms) = s_opt else {
+                    pruned += m.child_ids.len();
+                    continue;
+                };
+                if !wants_macro_overview && ms < prune_floor {
+                    pruned += m.child_ids.len();
+                    continue;
+                }
+                if m.child_ids.is_empty() {
+                    candidates.push((m, ms));
+                    continue;
+                }
+                expanded += 1;
+                let mut child_added = 0_usize;
+                for &cid in &m.child_ids {
+                    if !visited_l0.insert(cid) {
+                        continue;
+                    }
+                    if evaluated >= relevance_budget_q {
+                        pruned += 1;
+                        continue;
+                    }
+                    evaluated += 1;
+                    if let Some(child) = self.reports.get(&cid)
+                        && let Some(cs) = score_rep(child)
+                    {
+                        candidates.push((child, cs));
+                        child_added += 1;
+                    }
+                }
+                if child_added == 0 {
+                    candidates.push((m, ms));
+                }
+            }
+        }
+
+        // Also cover orphan Level-0 communities not attached to any macro parent within remaining budget.
+        for rep in self.reports_at_level(0) {
+            if rep.parent_id.is_some() || !visited_l0.insert(rep.id) {
+                continue;
+            }
+            if evaluated >= relevance_budget_q {
+                pruned += 1;
+                continue;
+            }
+            evaluated += 1;
+            if let Some(cs) = score_rep(rep) {
+                candidates.push((rep, cs));
+            }
+        }
+
+        candidates.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.id.cmp(&b.0.id)));
+
+        // MMR diversity selection for Global / Macro / Risk queries so all distinct themes surface.
+        let selected: Vec<(u64, f64)> = if wants_macro_overview || wants_risks {
+            let mut chosen: Vec<(u64, f64)> = Vec::with_capacity(top_k);
+            let mut chosen_kws: Vec<BTreeSet<&str>> = Vec::with_capacity(top_k);
+            let mut remaining = candidates;
+            while chosen.len() < top_k && !remaining.is_empty() {
+                let mut best_idx = 0_usize;
+                let mut best_mmr = f64::NEG_INFINITY;
+                for (i, &(rep, base_s)) in remaining.iter().enumerate() {
+                    let kset: BTreeSet<&str> =
+                        rep.top_keywords.iter().map(String::as_str).collect();
+                    let max_sim = chosen_kws
+                        .iter()
+                        .map(|prev| {
+                            let inter = prev.intersection(&kset).count();
+                            let union = prev.union(&kset).count().max(1);
+                            inter as f64 / union as f64
+                        })
+                        .fold(0.0_f64, f64::max);
+                    let mmr = base_s * (1.0 - 0.72 * max_sim);
+                    if mmr > best_mmr + 1e-12 {
+                        best_mmr = mmr;
+                        best_idx = i;
+                    }
+                }
+                let (rep, base_s) = remaining.remove(best_idx);
+                chosen_kws.push(rep.top_keywords.iter().map(String::as_str).collect());
+                chosen.push((rep.id, base_s));
+            }
+            chosen
+        } else {
+            candidates
+                .into_iter()
+                .take(top_k)
+                .map(|(r, s)| (r.id, s))
+                .collect()
+        };
+
+        DynamicCommunitySelection {
+            selected,
+            communities_evaluated: evaluated,
+            communities_pruned: pruned,
+            communities_expanded: expanded,
+        }
     }
 
     /// Renders a compact Markdown overview of the hierarchy.
@@ -565,7 +830,25 @@ pub fn build_attributed_community_hierarchy(
                     kw_a.intersection(&kw_b).count() as f64
                         / kw_a.union(&kw_b).count().max(1) as f64
                 };
-                let coupling = 0.60 * topo_coupling.min(1.0) + 0.40 * kw_sim;
+                let tags_a: BTreeSet<&str> = ra
+                    .member_ids
+                    .iter()
+                    .filter_map(|id| node_tags.get(id))
+                    .flat_map(|s| s.iter().map(String::as_str))
+                    .collect();
+                let tags_b: BTreeSet<&str> = rb
+                    .member_ids
+                    .iter()
+                    .filter_map(|id| node_tags.get(id))
+                    .flat_map(|s| s.iter().map(String::as_str))
+                    .collect();
+                let tag_sim = if tags_a.is_empty() || tags_b.is_empty() {
+                    0.0
+                } else {
+                    tags_a.intersection(&tags_b).count() as f64
+                        / tags_a.union(&tags_b).count().max(1) as f64
+                };
+                let coupling = 0.45 * topo_coupling.min(1.0) + 0.30 * tag_sim + 0.25 * kw_sim;
                 if coupling >= cfg.macro_merge_threshold {
                     pair_scores.push((coupling, ca, cb));
                 }
@@ -987,5 +1270,17 @@ mod tests {
         );
         assert_eq!(top_risks.len(), 3);
         assert!(top_risks.iter().all(|(r, _)| !r.key_risks.is_empty()));
+
+        // Verify top-down Dynamic Community Selection builds Level-1 macro clusters and
+        // prunes unrelated domains (`auth`, `ml_infra`) when querying `payments`!
+        let dyn_sel = hier.select_communities_dynamic("PaymentGateway Stripe webhook pool", 4, 12);
+        assert!(
+            !dyn_sel.selected.is_empty(),
+            "expected matching payment communities"
+        );
+        assert!(
+            dyn_sel.communities_pruned >= 2,
+            "expected unrelated domain subtrees to be pruned, got {dyn_sel:?}"
+        );
     }
 }

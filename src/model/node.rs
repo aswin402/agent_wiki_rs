@@ -75,6 +75,70 @@ impl fmt::Display for NodeKind {
     }
 }
 
+/// OpenViking-inspired 6-category memory taxonomy splitting **User Scope** (shared factual
+/// memory across agents) from **Agent Scope** (operational execution memory).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MemoryCategory {
+    /// User scope: foundational identity & persona attributes (`wiki://user/memories/profile/`).
+    Profile,
+    /// User scope: likes, dislikes, coding conventions, constraints (`wiki://user/memories/preferences/`).
+    Preference,
+    /// User scope: persistent named entities & environment specs (`wiki://user/memories/entities/`).
+    Entity,
+    /// User scope: chronological dated events & decisions (`wiki://user/memories/events/`, time-decay protected!).
+    Event,
+    /// Agent scope: concrete solved problem cases & task episodes (`wiki://agent/memories/cases/`).
+    Case,
+    /// Agent scope: recurring behavioral & operational patterns (`wiki://agent/memories/patterns/`).
+    Pattern,
+}
+
+impl MemoryCategory {
+    /// Canonical lowercase category segment used in `wiki://` URIs and persistence.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Profile => "profile",
+            Self::Preference => "preferences",
+            Self::Entity => "entities",
+            Self::Event => "events",
+            Self::Case => "cases",
+            Self::Pattern => "patterns",
+        }
+    }
+
+    /// Parses a category string (`profile|preference|preferences|entity|entities|event|events|case|cases|pattern|patterns`).
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "profile" => Some(Self::Profile),
+            "preference" | "preferences" => Some(Self::Preference),
+            "entity" | "entities" => Some(Self::Entity),
+            "event" | "events" => Some(Self::Event),
+            "case" | "cases" => Some(Self::Case),
+            "pattern" | "patterns" => Some(Self::Pattern),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` for user-scoped memory categories (`Profile`, `Preference`, `Entity`, `Event`),
+    /// and `false` for agent-scoped operational categories (`Case`, `Pattern`).
+    #[must_use]
+    pub const fn is_user_scoped(self) -> bool {
+        matches!(
+            self,
+            Self::Profile | Self::Preference | Self::Entity | Self::Event
+        )
+    }
+
+    /// Returns `true` when time-decay erosion is disabled (`Event` historical timeline facts
+    /// and `Profile` identity anchors remain durable regardless of age).
+    #[must_use]
+    pub const fn is_decay_protected(self) -> bool {
+        matches!(self, Self::Event | Self::Profile)
+    }
+}
+
 /// Lifecycle status of a knowledge node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NodeStatus {
@@ -301,6 +365,23 @@ impl ActrTrace {
     pub fn normalized_activation(&self, now: Timestamp) -> f64 {
         let b = self.base_level_activation(now);
         1.0 / (1.0 + (-0.65 * (b + 1.0)).exp())
+    }
+
+    /// OpenViking-inspired sigmoid active-count hotness with optional **Event Time-Decay Protection**:
+    /// - When `decay_protected` is `true` (`MemoryCategory::Event` / `Profile`), computes pure
+    ///   frequency reinforcement `sigmoid(ln(1 + active_count))` without exponential age decay so
+    ///   historical dates & identity facts never fade away over multi-month horizons!
+    /// - When `decay_protected` is `false`, blends ACT-R base-level activation with sigmoid active-count hotness.
+    #[must_use]
+    pub fn hotness_activation(&self, now: Timestamp, decay_protected: bool) -> f64 {
+        let active_count = self.accesses.len().max(1) as f64;
+        let sigmoid_freq = 1.0 / (1.0 + (-(active_count.ln_1p() - 0.5)).exp());
+        if decay_protected {
+            sigmoid_freq.clamp(0.55, 1.0)
+        } else {
+            let actr = self.normalized_activation(now);
+            (0.75 * actr + 0.25 * sigmoid_freq).clamp(0.0, 1.0)
+        }
     }
 }
 
@@ -661,6 +742,8 @@ pub struct Node {
     pub access: AccessPolicy,
     /// Optional Time-To-Live expiration timestamp (`MemLifecycle` auto-expiry).
     pub expires_at: Option<Timestamp>,
+    /// Optional `OpenViking` 6-category memory classification (`User` vs `Agent` scope + Event decay protection).
+    pub memory_category: Option<MemoryCategory>,
     /// Monotonic version counter incremented on revision/refinement.
     pub version: u32,
 }
@@ -672,6 +755,16 @@ impl Node {
         match self.expires_at {
             Some(exp) => now.raw() >= exp.raw(),
             None => false,
+        }
+    }
+
+    /// Returns cognitive activation in `(0, 1]`, automatically applying **Event Time-Decay
+    /// Protection** and sigmoid active-count hotness when [`Self::memory_category`] is set.
+    #[must_use]
+    pub fn cognitive_activation(&self, now: Timestamp) -> f64 {
+        match self.memory_category {
+            Some(cat) => self.actr.hotness_activation(now, cat.is_decay_protected()),
+            None => self.actr.normalized_activation(now),
         }
     }
 }
@@ -723,6 +816,8 @@ pub struct NodeDraft {
     pub access: AccessPolicy,
     /// Optional Time-To-Live expiration timestamp.
     pub expires_at: Option<Timestamp>,
+    /// Optional `OpenViking` 6-category memory classification (`User` vs `Agent` scope).
+    pub memory_category: Option<MemoryCategory>,
 }
 
 impl NodeDraft {
@@ -757,7 +852,16 @@ impl NodeDraft {
             extra_frontmatter: BTreeMap::new(),
             access: AccessPolicy::public(),
             expires_at: None,
+            memory_category: None,
         }
+    }
+
+    /// Assigns an `OpenViking` 6-category memory classification (enables `wiki://user|agent/memories/...`
+    /// routing and automatic Event/Profile time-decay protection).
+    #[must_use]
+    pub const fn with_memory_category(mut self, category: MemoryCategory) -> Self {
+        self.memory_category = Some(category);
+        self
     }
 
     /// Sets a custom concise L1 digest.

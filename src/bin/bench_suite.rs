@@ -1,4 +1,4 @@
-//! CLI runner for the 26-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 29-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v17 (Hybrid Graph+RAG Fusion)",
+        "AgentWiki v0.6.0 (OpenViking + GraphRAG)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 26-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 29-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -568,5 +568,27 @@ fn main() {
         t28.rq4_cache_load_us,
         t28.parallel_sync_deterministic,
         t28.hotpath_wand_exact
+    );
+
+    let t29 = &summary.track29_v060_openviking_graphrag;
+    println!(
+        "\nTRACK 29: v0.6.0 OpenViking + Microsoft GraphRAG Frontier (ER, LazyGraphRAG, DynComm, Covariates, Auto-Tune, Dedup, TypedQuery)"
+    );
+    println!("{}", "-".repeat(84));
+    println!(
+        "  Entity Resolution Exact: {} | LazyGraphRAG NP + Budget-q: {} | Dynamic Communities Pruned: {}",
+        t29.entity_resolution_exact,
+        t29.lazy_noun_phrase_and_budget_q_ok,
+        t29.dynamic_communities_pruned
+    );
+    println!(
+        "  Covariates + Inline Citations: {} | Zero-LLM Auto-Tune: {} | 6-Cat VFS + Event Protection: {}",
+        t29.covariates_and_citations_ok, t29.auto_tune_ok, t29.taxonomy_and_event_decay_ok
+    );
+    println!(
+        "  Cross-Turn Dedup Savings: {:.1}% | Session Commit + memory_diff.json: {} | Composite TypedQuery (3 Scopes): {}",
+        t29.cross_turn_dedup_savings * 100.0,
+        t29.session_commit_and_diff_ok,
+        t29.composite_typed_query_ok
     );
 }

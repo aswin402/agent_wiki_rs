@@ -104,8 +104,48 @@ pub struct ContextPacket {
     pub stable_prefix_hash: u64,
     /// Token count residing inside the stable KV-cache prefix.
     pub stable_prefix_tokens: usize,
+    /// Tokens saved on this turn by cross-turn `dedup_turns` collapsing (`OpenViking`).
+    pub tokens_saved_by_dedup: usize,
     /// Pre-formatted markdown block ready for prompt/tool injection.
     pub rendered: String,
+}
+
+/// Cross-turn session working-memory tracker (`OpenViking` `dedup_turns`).
+///
+/// Tracks which knowledge nodes were already emitted at full resolution (`L1`/`L2`)
+/// in recent turns so follow-up turns collapse repeated entries into compact 1-line
+/// `L0` reference pointers without losing context pointers or breaking expiry refresh.
+#[derive(Debug, Clone)]
+pub struct SessionContextWindow {
+    /// Session identifier (e.g. MCP session ID or conversation ID).
+    pub session_id: String,
+    /// 1-based monotonically increasing turn counter.
+    pub current_turn: usize,
+    /// Number of recent turns within which a previously emitted node at `>= tier`
+    /// is collapsed to a compact 1-line `L0` reference pointer (default: `4`).
+    pub dedup_turns: usize,
+    /// Map from `NodeId` to `(turn_emitted_full, emitted_tier)`.
+    pub seen_at_turn: BTreeMap<NodeId, (usize, ResolutionTier)>,
+}
+
+impl SessionContextWindow {
+    /// Creates a new cross-turn deduplication window with `dedup_turns = 4`.
+    #[must_use]
+    pub fn new(session_id: impl Into<String>) -> Self {
+        Self {
+            session_id: session_id.into(),
+            current_turn: 0,
+            dedup_turns: 4,
+            seen_at_turn: BTreeMap::new(),
+        }
+    }
+
+    /// Sets the number of recent turns within which duplicate entries are collapsed.
+    #[must_use]
+    pub const fn with_dedup_turns(mut self, dedup_turns: usize) -> Self {
+        self.dedup_turns = dedup_turns;
+        self
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,6 +282,7 @@ pub fn pack_context_for_agent(
             conflict_alerts: retrieval.conflict_alerts.clone(),
             stable_prefix_hash,
             stable_prefix_tokens,
+            tokens_saved_by_dedup: 0,
             rendered,
         };
     }
@@ -285,6 +326,7 @@ pub fn pack_context_for_agent(
             conflict_alerts: retrieval.conflict_alerts.clone(),
             stable_prefix_hash: 0,
             stable_prefix_tokens: 0,
+            tokens_saved_by_dedup: 0,
             rendered: String::new(),
         };
     }
@@ -456,8 +498,119 @@ pub fn pack_context_for_agent(
         conflict_alerts: retrieval.conflict_alerts.clone(),
         stable_prefix_hash,
         stable_prefix_tokens,
+        tokens_saved_by_dedup: 0,
         rendered,
     }
+}
+
+/// Packs context with cross-turn deduplication (`OpenViking` `dedup_turns`).
+///
+/// Nodes already emitted at an equal or higher resolution tier within the last
+/// `window.dedup_turns` turns are collapsed from `L1`/`L2` down to a compact 1-line `L0`
+/// reference pointer (`[in-context @ turn T] ...`), reducing repeated multi-turn token
+/// overhead while automatically refreshing full content once the dedup window expires.
+#[must_use]
+pub fn pack_context_dedup(
+    store: &HypergraphStore,
+    lexical: &LexicalIndex,
+    retrieval: &RetrievalResult,
+    cfg: PackerConfig,
+    agent_id: Option<&str>,
+    window: &mut SessionContextWindow,
+) -> ContextPacket {
+    window.current_turn = window.current_turn.saturating_add(1);
+    let mut packet = pack_context_for_agent(store, lexical, retrieval, cfg, agent_id);
+    if window.dedup_turns == 0 || packet.entries.is_empty() {
+        for entry in &packet.entries {
+            window
+                .seen_at_turn
+                .insert(entry.node_id, (window.current_turn, entry.tier));
+        }
+        return packet;
+    }
+
+    let mut tokens_saved = 0_usize;
+    for entry in &mut packet.entries {
+        let should_collapse =
+            window
+                .seen_at_turn
+                .get(&entry.node_id)
+                .copied()
+                .filter(|&(prev_turn, prev_tier)| {
+                    window.current_turn.saturating_sub(prev_turn) <= window.dedup_turns
+                        && prev_tier >= entry.tier
+                        && entry.tier != ResolutionTier::L0
+                });
+
+        if let Some((prev_turn, _prev_tier)) = should_collapse {
+            let short_ref = store.node(entry.node_id).map_or_else(
+                || entry.node_id.to_string(),
+                |n| {
+                    let clean = n.title.trim();
+                    let label = if clean.is_empty() {
+                        n.content.handle.trim()
+                    } else {
+                        clean
+                    };
+                    let mut out = String::new();
+                    for ch in label.chars().take(68) {
+                        out.push(ch);
+                    }
+                    out
+                },
+            );
+            let collapsed_text = format!("[in-context @ turn {prev_turn}] {short_ref}");
+            let collapsed_tokens = estimate_tokens(&collapsed_text).min(entry.tokens);
+            let saved = entry.tokens.saturating_sub(collapsed_tokens);
+            if saved > 0 {
+                tokens_saved += saved;
+                entry.tier = ResolutionTier::L0;
+                entry.tokens = collapsed_tokens;
+                entry.text = collapsed_text;
+                entry.pitfall_warnings.clear();
+            }
+        } else {
+            window
+                .seen_at_turn
+                .insert(entry.node_id, (window.current_turn, entry.tier));
+        }
+    }
+
+    if tokens_saved == 0 {
+        return packet;
+    }
+
+    let (pinned_section, pinned_tokens) =
+        render_pinned_blocks_budgeted(store.core_blocks(), agent_id, cfg.token_budget);
+    let total_tokens: usize =
+        packet.entries.iter().map(|e| e.tokens).sum::<usize>() + pinned_tokens;
+    let (rendered, stable_prefix_hash, stable_prefix_tokens) = if cfg.cache_aligned {
+        render_cache_aligned_packet(
+            &packet.entries,
+            &packet.conflict_alerts,
+            &pinned_section,
+            pinned_tokens,
+            total_tokens,
+            cfg.token_budget,
+        )
+    } else {
+        let text = render_packet(
+            &packet.entries,
+            &packet.conflict_alerts,
+            &pinned_section,
+            total_tokens,
+            cfg.token_budget,
+        );
+        let h = fnv1a_64(text.as_bytes());
+        (text, h, pinned_tokens)
+    };
+
+    packet.total_tokens = total_tokens;
+    packet.stable_prefix_hash = stable_prefix_hash;
+    packet.stable_prefix_tokens = stable_prefix_tokens;
+    packet.tokens_saved_by_dedup = tokens_saved;
+    packet.rendered = rendered;
+    packet
 }
 
 fn run_celf_knapsack(
@@ -793,4 +946,74 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
     h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{NodeDraft, Timestamp};
+    use crate::retrieval::cognitive::{QueryRequest, RetrievalEngine, RetrievalWeights};
+
+    #[test]
+    fn cross_turn_dedup_collapses_repeats_and_refreshes_after_window_expiry() {
+        let mut store = HypergraphStore::new();
+        let mut engine = RetrievalEngine::new(RetrievalWeights::default());
+        let now = Timestamp(100);
+        let long_body_a = "Write-Ahead Log (WAL) guarantees crash-safe atomic durability by appending CRC32-checksummed JSONL frames before acknowledging writes. On recovery, truncated tail lines are skipped cleanly and valid frames are replayed idempotently into the hypergraph snapshot so state never corrupts across power loss or process restarts.";
+        let long_body_b = "Compaction folds all replayed WAL frames into a fresh v7 atomic snapshot using a temporary staging file and atomic rename, then truncates the WAL journal back to zero bytes while preserving pinned core memory blocks, ontology rules, and chained evolution ledger hashes.";
+        let id_a = store.insert_raw_node(
+            NodeDraft::new(
+                NodeKind::WikiPage,
+                "WAL Crash Recovery Protocol",
+                long_body_a,
+                now,
+            )
+            .with_digest("WAL crash recovery checksum protocol"),
+        );
+        let id_b = store.insert_raw_node(
+            NodeDraft::new(NodeKind::Skill, "WAL Compaction Runbook", long_body_b, now)
+                .with_digest("WAL compaction runbook steps"),
+        );
+
+        let res = engine.search(
+            &store,
+            &QueryRequest::current("WAL crash recovery compaction", now),
+        );
+        let cfg = PackerConfig::with_budget(400);
+        let mut win = SessionContextWindow::new("sess-1").with_dedup_turns(2);
+
+        // Turn 1: full emission, 0 dedup savings.
+        let p1 = pack_context_dedup(&store, &engine.lexical, &res, cfg, None, &mut win);
+        assert_eq!(p1.tokens_saved_by_dedup, 0);
+        assert!(
+            p1.entries
+                .iter()
+                .any(|e| e.node_id == id_a || e.node_id == id_b)
+        );
+        assert!(p1.total_tokens >= 60);
+
+        // Turn 2 (within dedup_turns=2): collapses repeated L1/L2 entries to 1-line pointers!
+        let p2 = pack_context_dedup(&store, &engine.lexical, &res, cfg, None, &mut win);
+        assert!(
+            p2.tokens_saved_by_dedup > 0,
+            "turn 2 should save tokens via cross-turn dedup"
+        );
+        assert!(
+            p2.total_tokens * 2 <= p1.total_tokens,
+            "turn 2 should save >=50% tokens (t1={}, t2={}, saved={})",
+            p1.total_tokens,
+            p2.total_tokens,
+            p2.tokens_saved_by_dedup
+        );
+        assert!(p2.rendered.contains("[in-context @ turn 1]"));
+
+        // Turn 3 (still within dedup_turns=2, delta=2 <= 2): still collapsed.
+        let p3 = pack_context_dedup(&store, &engine.lexical, &res, cfg, None, &mut win);
+        assert!(p3.tokens_saved_by_dedup > 0);
+
+        // Turn 4 (delta=3 > dedup_turns=2): window expired, refreshes full body!
+        let p4 = pack_context_dedup(&store, &engine.lexical, &res, cfg, None, &mut win);
+        assert_eq!(p4.tokens_saved_by_dedup, 0);
+        assert_eq!(p4.total_tokens, p1.total_tokens);
+    }
 }

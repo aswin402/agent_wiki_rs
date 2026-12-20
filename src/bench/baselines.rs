@@ -140,6 +140,7 @@ pub fn baseline_pack(
         conflict_alerts: Vec::new(),
         stable_prefix_hash: 0,
         stable_prefix_tokens: 0,
+        tokens_saved_by_dedup: 0,
         rendered: String::new(),
     }
 }

@@ -1,6 +1,7 @@
 //! Stdio Model Context Protocol (MCP) JSON-RPC 2.0 server for AI agent harnesses
 //! (Claude Code, Codex CLI, `OpenCode`, Hermes Agent, Oh My Pi, Mercury Agent, Prime Agent).
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, BufRead, Write};
@@ -9,19 +10,19 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::Result;
 use crate::evolve::{
-    DreamConfig, DriftConfig, EpisodeFeedback, EvolutionEvalCase, EvolutionTarget, FileBackRequest,
-    GepaConfig, InstinctConfig, LintConfig, NudgeConfig, PlaybookDelta, SchedulerConfig,
-    SkillEvalCase, SkillOptConfig, SleepCycleConfig, ToolCallTrace, TurnObservation,
-    active_instincts_for_project, approve_pending_mutation, attach_drift_edges,
-    curate_node_playbook, detect_doc_code_drift, enforce_shield_quarantine,
+    AutoTuneConfig, DreamConfig, DriftConfig, EpisodeFeedback, EvolutionEvalCase, EvolutionTarget,
+    FileBackRequest, GepaConfig, InstinctConfig, LintConfig, NudgeConfig, PlaybookDelta,
+    SchedulerConfig, SkillEvalCase, SkillOptConfig, SleepCycleConfig, ToolCallTrace,
+    TurnObservation, active_instincts_for_project, approve_pending_mutation, attach_drift_edges,
+    auto_tune_corpus, curate_node_playbook, detect_doc_code_drift, enforce_shield_quarantine,
     evolve_instincts_to_skills, evolve_target_gepa, file_back_synthesis, observe_instinct,
     optimize_skill_text, predict_next_turn, prefetch_and_pin_hot_block, record_episode_feedback,
     reject_pending_mutation, review_turn_and_nudge, rollback_mutation, run_dream_cycle,
     run_sleep_cycle, run_structural_lint, scan_store_security,
 };
 use crate::graph::{
-    DEFAULT_COMPLEXITY_THRESHOLD, EpisodeOutcome, HypergraphStore, analyze_impact,
-    analyze_topology, retain_node,
+    DEFAULT_COMPLEXITY_THRESHOLD, EntityResolutionConfig, EpisodeOutcome, HypergraphStore,
+    analyze_impact, analyze_topology, resolve_duplicate_entities, retain_node,
 };
 use crate::ingest::{SyncManifest, ingest_transcript_text, sync_directory};
 use crate::io::compile_wiki::{WikiVerbosity, compile_wiki_tree};
@@ -30,6 +31,7 @@ use crate::io::json::JsonValue;
 use crate::io::memcube::{MemCubeExportConfig, export_memcube, inspect_memcube, mount_memcube};
 use crate::io::okf::export_okf_bundle;
 use crate::io::persistence::{parse_kind, parse_node_id, parse_trust, save_full_snapshot};
+use crate::io::session_commit::{SessionTurnInput, commit_session, parse_session_transcript_text};
 use crate::io::skill_packager::{SkillPackageConfig, SkillPackageTarget, package_agent_skills};
 use crate::io::wal::{WalOp, append_wal_op, compact_wal_to_snapshot, inspect_wal};
 use crate::io::watch::{WatchConfig, WatchState, watch_once};
@@ -40,9 +42,10 @@ use crate::model::{
 };
 use crate::retrieval::{
     CcrCache, CompressConfig, DeepResearchConfig, GraphRagConfig, GraphRagMode, MemR3Config,
-    PackerConfig, PageIndexTree, QueryRequest, RetrievalEngine, SessionSearchConfig,
-    VfsSearchConfig, auto_ask, render_session_hits_markdown, run_deep_research, run_graph_rag,
-    run_memr3, vfs_cat, vfs_grep, vfs_ls, vfs_tree,
+    PackerConfig, PageIndexTree, QueryRequest, RetrievalEngine, SessionContextWindow,
+    SessionSearchConfig, VfsSearchConfig, auto_ask, pack_context_dedup,
+    render_session_hits_markdown, run_deep_research, run_graph_rag, run_memr3, run_planned_ask,
+    vfs_cat, vfs_grep, vfs_ls, vfs_tree,
 };
 
 /// `CodeWiki v2.0`-inspired MCP file side-channel spillover: if `content` exceeds `max_inline_tokens`,
@@ -136,6 +139,7 @@ pub fn run_mcp_stdio(
     let stdout = io::stdout();
     let mut out = stdout.lock();
     let mut ccr = CcrCache::new();
+    let mut dedup_windows: BTreeMap<String, SessionContextWindow> = BTreeMap::new();
 
     for line_res in stdin.lock().lines() {
         let line = line_res?;
@@ -177,7 +181,7 @@ pub fn run_mcp_stdio(
                         "serverInfo",
                         JsonValue::object(vec![
                             ("name", JsonValue::String("agent-wiki-rs".to_string())),
-                            ("version", JsonValue::String("0.3.0".to_string())),
+                            ("version", JsonValue::String("0.6.0".to_string())),
                         ]),
                     ),
                 ]),
@@ -190,8 +194,16 @@ pub fn run_mcp_stdio(
                     .and_then(JsonValue::as_str)
                     .unwrap_or("");
                 let args = params.and_then(|p| p.field("arguments"));
-                let resp =
-                    handle_tool_call(store, engine, manifest, &mut ccr, snapshot_path, tool, args);
+                let resp = handle_tool_call(
+                    store,
+                    engine,
+                    manifest,
+                    &mut ccr,
+                    &mut dedup_windows,
+                    snapshot_path,
+                    tool,
+                    args,
+                );
                 rpc_result(id, resp)
             }
             _ => rpc_error(id, -32601, "method not found"),
@@ -204,11 +216,13 @@ pub fn run_mcp_stdio(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_tool_call(
     store: &mut HypergraphStore,
     engine: &mut RetrievalEngine,
     manifest: &mut SyncManifest,
     ccr: &mut CcrCache,
+    dedup_windows: &mut BTreeMap<String, SessionContextWindow>,
     snapshot_path: Option<&Path>,
     tool: &str,
     args: Option<&JsonValue>,
@@ -228,6 +242,14 @@ fn handle_tool_call(
                 .and_then(|a| a.field("cache_aligned"))
                 .and_then(JsonValue::as_bool)
                 .unwrap_or(false);
+            let session_id = args
+                .and_then(|a| a.field("session_id"))
+                .and_then(JsonValue::as_str)
+                .filter(|s| !s.trim().is_empty());
+            let dedup_turns = args
+                .and_then(|a| a.field("dedup_turns"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(4) as usize;
             let tags = str_list(args.and_then(|a| a.field("tags")));
             let req = QueryRequest::current(query, now).with_tags(tags);
             let pcfg = if cache_aligned {
@@ -235,8 +257,25 @@ fn handle_tool_call(
             } else {
                 PackerConfig::with_budget(budget)
             };
-            let packet = engine.pack(store, &req, pcfg);
-            packet.rendered
+            if let Some(sid) = session_id {
+                let win = dedup_windows.entry(sid.to_string()).or_insert_with(|| {
+                    SessionContextWindow::new(sid).with_dedup_turns(dedup_turns)
+                });
+                win.dedup_turns = dedup_turns;
+                let res = engine.search(store, &req);
+                let packet = pack_context_dedup(store, &engine.lexical, &res, pcfg, None, win);
+                if packet.tokens_saved_by_dedup > 0 {
+                    format!(
+                        "<!-- dedup_saved={}t turn={} session={} -->\n{}",
+                        packet.tokens_saved_by_dedup, win.current_turn, sid, packet.rendered
+                    )
+                } else {
+                    packet.rendered
+                }
+            } else {
+                let packet = engine.pack(store, &req, pcfg);
+                packet.rendered
+            }
         }
         "wiki_search" => {
             let query = args
@@ -1801,6 +1840,10 @@ fn handle_tool_call(
                 .and_then(|a| a.field("token_budget"))
                 .and_then(JsonValue::as_u64)
                 .unwrap_or(900) as usize;
+            let budget_q = args
+                .and_then(|a| a.field("relevance_budget_q"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(36) as usize;
             let agent_id = args
                 .and_then(|a| a.field("agent_id"))
                 .and_then(JsonValue::as_str)
@@ -1817,6 +1860,7 @@ fn handle_tool_call(
                 &GraphRagConfig {
                     mode,
                     token_budget: budget.max(120),
+                    relevance_budget_q: budget_q,
                     agent_id,
                     project_scope,
                     ..GraphRagConfig::default()
@@ -1911,6 +1955,161 @@ fn handle_tool_call(
                 tree.render_toc()
             } else {
                 tree.search(query, top_k, budget).rendered
+            }
+        }
+        "wiki_resolve_entities" => {
+            let rep = resolve_duplicate_entities(store, EntityResolutionConfig::default(), now);
+            if rep.entities_merged > 0
+                && let Some(p) = snapshot_path
+            {
+                let _ = compact_wal_to_snapshot(store, manifest, p);
+            }
+            let merges_json: Vec<JsonValue> = rep
+                .merges
+                .iter()
+                .map(|m| {
+                    JsonValue::object(vec![
+                        ("merged_id", JsonValue::String(m.merged_id.to_string())),
+                        ("merged_title", JsonValue::String(m.merged_title.clone())),
+                        (
+                            "canonical_id",
+                            JsonValue::String(m.canonical_id.to_string()),
+                        ),
+                        (
+                            "canonical_title",
+                            JsonValue::String(m.canonical_title.clone()),
+                        ),
+                        ("reason", JsonValue::String(m.reason.to_string())),
+                        ("similarity", JsonValue::Number(m.similarity)),
+                    ])
+                })
+                .collect();
+            JsonValue::object(vec![
+                (
+                    "entities_scanned",
+                    JsonValue::Number(rep.entities_scanned as f64),
+                ),
+                (
+                    "entities_merged",
+                    JsonValue::Number(rep.entities_merged as f64),
+                ),
+                (
+                    "aliases_attached",
+                    JsonValue::Number(rep.aliases_attached as f64),
+                ),
+                ("edges_rewired", JsonValue::Number(rep.edges_rewired as f64)),
+                ("merges", JsonValue::Array(merges_json)),
+            ])
+            .to_json_string()
+        }
+        "wiki_auto_tune" => {
+            let apply = args
+                .and_then(|a| a.field("apply"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let rep = auto_tune_corpus(
+                store,
+                AutoTuneConfig {
+                    apply_to_store: apply,
+                    ..AutoTuneConfig::default()
+                },
+                now,
+            );
+            if apply && let Some(p) = snapshot_path {
+                let _ = compact_wal_to_snapshot(store, manifest, p);
+            }
+            rep.markdown
+        }
+        "wiki_session_commit" => {
+            let session_id = args
+                .and_then(|a| a.field("session_id"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("mcp-session");
+            let project_scope = args
+                .and_then(|a| a.field("project_scope"))
+                .and_then(JsonValue::as_str);
+            let diff_out_path = args
+                .and_then(|a| a.field("diff_out_path"))
+                .and_then(JsonValue::as_str)
+                .map(PathBuf::from);
+            let turns: Vec<SessionTurnInput> = if let Some(arr) = args
+                .and_then(|a| a.field("turns"))
+                .and_then(JsonValue::as_array)
+            {
+                arr.iter()
+                    .filter_map(|item| {
+                        let role = item
+                            .field("role")
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("user");
+                        let content = item
+                            .field("content")
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("")
+                            .trim();
+                        if content.is_empty() {
+                            None
+                        } else {
+                            Some(SessionTurnInput::new(role, content))
+                        }
+                    })
+                    .collect()
+            } else {
+                let raw = args
+                    .and_then(|a| a.field("transcript"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("");
+                parse_session_transcript_text(raw, now)
+            };
+            match commit_session(
+                store,
+                session_id,
+                project_scope,
+                &turns,
+                diff_out_path.as_deref(),
+                now,
+            ) {
+                Ok(rep) => {
+                    if let Some(p) = snapshot_path {
+                        let _ = compact_wal_to_snapshot(store, manifest, p);
+                    }
+                    format!(
+                        "{}\n## memory_diff.json\n```json\n{}\n```",
+                        rep.working_memory_md, rep.memory_diff_json
+                    )
+                }
+                Err(err) => format!("wiki_session_commit error: {err}"),
+            }
+        }
+        "wiki_plan_ask" => {
+            let query = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let budget = args
+                .and_then(|a| a.field("token_budget"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(900) as usize;
+            let agent = args
+                .and_then(|a| a.field("agent_id"))
+                .and_then(JsonValue::as_str);
+            let project = args
+                .and_then(|a| a.field("project_scope"))
+                .and_then(JsonValue::as_str);
+            let mut tmp_wiki = crate::AgentWiki {
+                store: std::mem::take(store),
+                engine: std::mem::take(engine),
+                sync_manifest: std::mem::take(manifest),
+                ccr: std::mem::take(ccr),
+            };
+            let res = run_planned_ask(&mut tmp_wiki, query, agent, project, budget, now);
+            *store = tmp_wiki.store;
+            *engine = tmp_wiki.engine;
+            *manifest = tmp_wiki.sync_manifest;
+            *ccr = tmp_wiki.ccr;
+            match res {
+                Ok(rep) => rep.rendered,
+                Err(err) => format!("wiki_plan_ask error: {err}"),
             }
         }
         _ => format!("unknown tool: {tool}"),
@@ -2078,6 +2277,22 @@ fn tool_manifest(store: &HypergraphStore) -> JsonValue {
         (
             "wiki_pageindex",
             "Build a PageIndex vectorless hierarchical ToC document tree over Markdown/specs and retrieve exact [Lstart-Lend] sections via top-down beam-pruned tree reasoning.",
+        ),
+        (
+            "wiki_resolve_entities",
+            "Zero-LLM deterministic entity resolution and alias canonicalization (acronyms, corporate suffixes, plurals) rewiring incident hyperedges while preserving history.",
+        ),
+        (
+            "wiki_auto_tune",
+            "Zero-LLM corpus auto-tuning (GraphRAG prompt-tune equivalent): discovers corpus hub stopwords, domain entity types, is_a ontology edges, aliases, and recommended retrieval profile.",
+        ),
+        (
+            "wiki_session_commit",
+            "Two-phase OpenViking session commit: archives raw turns, compresses ov_wm_v2 working memory, distills 6-category memories via AGM, canonicalizes entities, and emits memory_diff.json.",
+        ),
+        (
+            "wiki_plan_ask",
+            "Composite multi-scope TypedQuery intent planner (OpenViking): decomposes multi-faceted queries across Resource, Memory, and Skill VFS scopes and fuses hits under a strict token budget.",
         ),
     ];
     let tools: Vec<JsonValue> = base_tools

@@ -173,6 +173,12 @@ pub fn save_full_snapshot(
             if let Some(exp) = n.expires_at {
                 fields.push(("expires_at", JsonValue::Number(exp.raw() as f64)));
             }
+            if let Some(cat) = n.memory_category {
+                fields.push((
+                    "memory_category",
+                    JsonValue::String(cat.as_str().to_string()),
+                ));
+            }
             if let Some(ref c) = n.claim_key {
                 fields.push((
                     "claim",
@@ -730,6 +736,9 @@ pub fn load_full_snapshot(path: impl AsRef<Path>) -> Result<(HypergraphStore, Sy
                 }
                 if let Some(ver) = item.field("version").and_then(JsonValue::as_u64) {
                     node.version = ver as u32;
+                }
+                if let Some(cat_str) = item.field("memory_category").and_then(JsonValue::as_str) {
+                    node.memory_category = crate::model::MemoryCategory::parse(cat_str);
                 }
             }
             id_map.insert(old_id, new_id);

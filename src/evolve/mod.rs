@@ -2,6 +2,7 @@
 //! MDL workflow induction, offline Dream consolidation, `AgentShield` security auditing,
 //! declarative evals, and held-out Pareto validation gates.
 
+pub mod auto_tune;
 pub mod curator;
 pub mod dream;
 pub mod drift;
@@ -23,6 +24,9 @@ pub mod stats;
 pub mod user_model;
 pub mod workflow_miner;
 
+pub use auto_tune::{
+    AutoTuneConfig, AutoTuneReport, RecommendedRetrievalProfile, auto_tune_corpus,
+};
 pub use curator::{
     CurationReport, Playbook, PlaybookBullet, PlaybookDelta, attribute_episode_to_playbook_bullets,
     curate_node_playbook,

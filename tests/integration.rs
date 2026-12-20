@@ -542,6 +542,18 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert!(t28.rq4_cache_exact);
     assert!(t28.parallel_sync_deterministic);
     assert!(t28.hotpath_wand_exact);
+
+    // Track 29: v0.6.0 OpenViking + Microsoft GraphRAG unified frontier.
+    let t29 = &summary.track29_v060_openviking_graphrag;
+    assert!(t29.entity_resolution_exact);
+    assert!(t29.lazy_noun_phrase_and_budget_q_ok);
+    assert!(t29.dynamic_communities_pruned >= 1);
+    assert!(t29.covariates_and_citations_ok);
+    assert!(t29.auto_tune_ok);
+    assert!(t29.taxonomy_and_event_decay_ok);
+    assert!(t29.cross_turn_dedup_savings >= 0.45);
+    assert!(t29.session_commit_and_diff_ok);
+    assert!(t29.composite_typed_query_ok);
 }
 
 #[test]
@@ -1901,6 +1913,99 @@ fn v050_end_to_end_rq4_auto_attach_mcp_config_and_rich_symbol_bodies() {
         Some(".agent_wiki/model.m2v4"),
     );
     assert!(mcp.contains("mcpServers") && mcp.contains("AGENT_WIKI_M2V"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v060_end_to_end_snapshot_taxonomy_session_commit_web_api_and_plan_ask() {
+    use agent_wiki_rs::io::{SessionTurnInput, handle_http_request};
+    use agent_wiki_rs::model::MemoryCategory;
+    use agent_wiki_rs::retrieval::{QueryTargetScope, node_vfs_uri};
+
+    let dir = temp_dir("v060_e2e");
+    let snap_path = dir.join("store_v060.json");
+    let diff_path = dir.join("memory_diff.json");
+    let now = Timestamp(2_000);
+
+    let mut wiki = AgentWiki::new();
+    let _ = wiki.store.insert_raw_node(NodeDraft::new(
+        NodeKind::WikiPage,
+        "WAL Storage Design",
+        "Write-Ahead Log ensures atomic durability with CRC32 framing.",
+        now,
+    ));
+    let turns = vec![
+        SessionTurnInput::new(
+            "user",
+            "I always use pure-std Rust with zero dependencies. We need to audit WAL recovery.",
+        ),
+        SessionTurnInput::new(
+            "assistant",
+            "Pattern: whenever compacting WAL, write temp snapshot then atomic rename. Shipped v0.6.0 milestone.",
+        ),
+    ];
+    let commit = wiki
+        .commit_session(
+            "e2e-sess",
+            Some("agent_wiki"),
+            &turns,
+            Some(&diff_path),
+            now,
+        )
+        .expect("commit");
+    assert!(diff_path.exists());
+    assert!(commit.memories_extracted >= 3);
+
+    // Verify lossless v7 snapshot round-trip preserves `memory_category` & `wiki://user|agent/memories/...` URI!
+    wiki.save(&snap_path).expect("save");
+    let mut reloaded = AgentWiki::load(&snap_path).expect("reload");
+    let event_nodes: Vec<_> = reloaded
+        .store
+        .nodes()
+        .filter(|n| n.memory_category == Some(MemoryCategory::Event))
+        .collect();
+    assert!(
+        !event_nodes.is_empty(),
+        "Event category must survive snapshot reload"
+    );
+    assert!(node_vfs_uri(event_nodes[0]).starts_with("wiki://user/memories/events/agent_wiki/"));
+
+    // Verify composite multi-scope `plan_ask` routes across Resource + Memory + Skill!
+    let planned = reloaded
+        .plan_ask(
+            "Check WAL storage code following my Rust preference and compaction pattern runbook",
+            None,
+            None,
+            700,
+            now,
+        )
+        .expect("plan_ask");
+    assert_eq!(planned.typed_queries.len(), 3);
+    assert!(
+        planned
+            .per_scope_hits
+            .contains_key(&QueryTargetScope::Resource)
+    );
+    assert!(
+        planned
+            .per_scope_hits
+            .contains_key(&QueryTargetScope::Memory)
+    );
+    assert!(
+        planned
+            .per_scope_hits
+            .contains_key(&QueryTargetScope::Skill)
+    );
+
+    // Verify Web HTTP `/api/auto-tune` and `/api/covariates` endpoints!
+    let tune_resp = handle_http_request(&mut reloaded, "GET", "/api/auto-tune", now);
+    assert_eq!(tune_resp.status, 200);
+    assert!(tune_resp.body.contains("archetype"));
+
+    let cov_resp = handle_http_request(&mut reloaded, "GET", "/api/covariates?q=rust", now);
+    assert_eq!(cov_resp.status, 200);
+    assert!(cov_resp.body.contains("covariates"));
 
     let _ = fs::remove_dir_all(&dir);
 }

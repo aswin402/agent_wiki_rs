@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::AgentWiki;
 use crate::error::Result;
-use crate::evolve::{DriftConfig, LintConfig};
+use crate::evolve::{AutoTuneConfig, DriftConfig, LintConfig};
 use crate::graph::CommunityConfig;
 use crate::io::dox::lint_store_dox_contracts;
 use crate::io::json::JsonValue;
@@ -525,11 +525,118 @@ pub fn handle_http_request(
                     JsonValue::Number(res.community_hits.len() as f64),
                 ),
                 (
+                    "communities_pruned",
+                    JsonValue::Number(res.communities_pruned as f64),
+                ),
+                (
+                    "communities_expanded",
+                    JsonValue::Number(res.communities_expanded as f64),
+                ),
+                (
+                    "relevance_tests_used",
+                    JsonValue::Number(res.relevance_tests_used as f64),
+                ),
+                (
+                    "covariates_count",
+                    JsonValue::Number(res.covariates.len() as f64),
+                ),
+                ("citations_footer", JsonValue::String(res.citations_footer)),
+                (
                     "pcst_bridges",
                     JsonValue::Number(res.subgraph.bridge_nodes.len() as f64),
                 ),
                 ("paths", JsonValue::Array(paths_json)),
                 ("rendered", JsonValue::String(res.rendered)),
+            ]))
+        }
+        "/api/auto-tune" => {
+            let apply = query_param(query_str, "apply").is_some_and(|v| v == "1" || v == "true");
+            let rep = wiki.auto_tune(
+                AutoTuneConfig {
+                    apply_to_store: apply,
+                    ..AutoTuneConfig::default()
+                },
+                now,
+            );
+            HttpResponse::json(&JsonValue::object(vec![
+                ("nodes_sampled", JsonValue::Number(rep.nodes_sampled as f64)),
+                (
+                    "archetype",
+                    JsonValue::String(rep.profile.corpus_archetype.to_string()),
+                ),
+                (
+                    "recommended_relevance_budget_q",
+                    JsonValue::Number(rep.profile.recommended_relevance_budget_q as f64),
+                ),
+                (
+                    "hub_stopwords",
+                    JsonValue::Array(
+                        rep.hub_stopwords
+                            .into_iter()
+                            .map(|(tok, _, _)| JsonValue::String(tok))
+                            .collect(),
+                    ),
+                ),
+                (
+                    "entity_types",
+                    JsonValue::Array(
+                        rep.discovered_entity_types
+                            .into_iter()
+                            .map(|(ty, _)| JsonValue::String(ty))
+                            .collect(),
+                    ),
+                ),
+                (
+                    "ontology_edges",
+                    JsonValue::Number(rep.discovered_ontology_edges.len() as f64),
+                ),
+                (
+                    "alias_candidates",
+                    JsonValue::Number(rep.discovered_aliases.len() as f64),
+                ),
+                ("markdown", JsonValue::String(rep.markdown)),
+            ]))
+        }
+        "/api/covariates" => {
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let agent_id = query_param(query_str, "agent");
+            let res = wiki.graph_rag(
+                &q,
+                now,
+                &GraphRagConfig {
+                    mode: GraphRagMode::Auto,
+                    token_budget: 900,
+                    agent_id,
+                    ..GraphRagConfig::default()
+                },
+            );
+            let rows: Vec<JsonValue> = res
+                .covariates
+                .iter()
+                .map(|c| {
+                    JsonValue::object(vec![
+                        ("node_id", JsonValue::String(c.node_id.to_string())),
+                        ("subject", JsonValue::String(c.subject.clone())),
+                        ("predicate", JsonValue::String(c.predicate.clone())),
+                        ("value", JsonValue::String(c.value.clone())),
+                        ("status", JsonValue::String(c.status.to_string())),
+                        ("valid_from", JsonValue::Number(c.valid_from as f64)),
+                        (
+                            "source_loc",
+                            match &c.source_loc {
+                                Some(loc) => JsonValue::String(loc.clone()),
+                                None => JsonValue::Null,
+                            },
+                        ),
+                        ("belief", JsonValue::Number(c.belief)),
+                    ])
+                })
+                .collect();
+            HttpResponse::json(&JsonValue::object(vec![
+                ("query", JsonValue::String(q)),
+                ("count", JsonValue::Number(rows.len() as f64)),
+                ("citations_footer", JsonValue::String(res.citations_footer)),
+                ("covariates", JsonValue::Array(rows)),
             ]))
         }
         "/api/communities" => {
@@ -1239,5 +1346,13 @@ mod tests {
         let lint = handle_http_request(&mut wiki, "GET", "/api/lint", now);
         assert_eq!(lint.status, 200);
         assert!(lint.body.contains("health_score"));
+
+        let tune = handle_http_request(&mut wiki, "GET", "/api/auto-tune", now);
+        assert_eq!(tune.status, 200);
+        assert!(tune.body.contains("recommended_relevance_budget_q"));
+
+        let cov = handle_http_request(&mut wiki, "GET", "/api/covariates?q=submodular", now);
+        assert_eq!(cov.status, 200);
+        assert!(cov.body.contains("covariates"));
     }
 }

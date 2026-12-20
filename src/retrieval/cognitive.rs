@@ -498,7 +498,7 @@ impl RetrievalEngine {
                 continue;
             }
 
-            let actr = node.actr.normalized_activation(ref_time);
+            let actr = node.cognitive_activation(ref_time);
             let belief = node.opinion.projected_probability();
 
             let mut base_score =

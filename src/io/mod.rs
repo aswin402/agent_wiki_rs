@@ -13,6 +13,7 @@ pub mod memcube;
 pub mod mermaid;
 pub mod okf;
 pub mod persistence;
+pub mod session_commit;
 pub mod skill_packager;
 pub mod staging;
 pub mod static_site;
@@ -50,6 +51,10 @@ pub use okf::{
     export_okf_bundle, import_okf_bundle, validate_okf_bundle,
 };
 pub use persistence::{load_full_snapshot, load_snapshot, save_full_snapshot, save_snapshot};
+pub use session_commit::{
+    MemoryDiffOp, SessionCommitReport, SessionTurnInput, commit_session,
+    parse_session_transcript_text,
+};
 pub use skill_packager::{
     RouterManifest, RouterRoute, SkillPackageConfig, SkillPackageReport, SkillPackageTarget,
     package_agent_skills, render_llms_txt_pair, route_query_to_subskills,

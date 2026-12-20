@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::Result;
-use crate::graph::{HypergraphStore, retain_node};
+use crate::graph::{HypergraphStore, resolve_entity_surface_form, retain_node};
 use crate::model::node::estimate_tokens;
 use crate::model::{
     BiTemporal, EdgeKind, NodeDraft, NodeId, NodeKind, NodeStatus, Opinion, Participant,
@@ -525,6 +525,13 @@ pub fn extract_prose_entities(text: &str, max_entities: usize) -> Vec<String> {
         }
     }
 
+    // 3C. Zero-LLM `FastGraphRAG` / `LazyGraphRAG` multi-word lowercase domain noun-phrase
+    //     extraction (captures lowercase technical concepts like `"write ahead log"`, `"rate limiter"`,
+    //     `"connection pool"`, `"adoption agency"` missed by uppercase-only NER!).
+    for phrase in extract_lowercase_noun_phrases(text, 3) {
+        record(&phrase, 2);
+    }
+
     let mut ranked: Vec<(String, u32, u32)> = candidates.into_values().collect();
     ranked.sort_by(|a, b| {
         (b.1 * 10 + b.2.min(10))
@@ -633,30 +640,31 @@ pub fn ingest_document_graph_rag(
             let mut seen_eids = BTreeSet::new();
             for ent_name in &p.entities {
                 let key = ent_name.trim().to_ascii_lowercase();
-                let eid = if let Some(&existing) = entity_index.get(&key) {
-                    existing
-                } else {
-                    let mut e_tags: Vec<String> =
-                        vec!["auto_entity".to_string(), "graph_rag".to_string()];
-                    e_tags.extend(tags.iter().cloned());
-                    let mut e_draft = NodeDraft::new(
-                        NodeKind::Entity,
-                        ent_name.clone(),
-                        format!(
-                            "Auto-extracted technical entity `{ent_name}` mentioned in `{}`.",
-                            p.breadcrumb
-                        ),
-                        now,
-                    )
-                    .with_trust(trust, 0.82)
-                    .with_tags(e_tags);
-                    if let Some(ps) = project_scope {
-                        e_draft = e_draft.with_project_scope(ps);
-                    }
-                    let created = retain_node(store, e_draft)?.node_id;
-                    entity_index.insert(key, created);
-                    created
-                };
+                let eid =
+                    if let Some(existing) = resolve_entity_surface_form(&entity_index, ent_name) {
+                        existing
+                    } else {
+                        let mut e_tags: Vec<String> =
+                            vec!["auto_entity".to_string(), "graph_rag".to_string()];
+                        e_tags.extend(tags.iter().cloned());
+                        let mut e_draft = NodeDraft::new(
+                            NodeKind::Entity,
+                            ent_name.clone(),
+                            format!(
+                                "Auto-extracted technical entity `{ent_name}` mentioned in `{}`.",
+                                p.breadcrumb
+                            ),
+                            now,
+                        )
+                        .with_trust(trust, 0.82)
+                        .with_tags(e_tags);
+                        if let Some(ps) = project_scope {
+                            e_draft = e_draft.with_project_scope(ps);
+                        }
+                        let created = retain_node(store, e_draft)?.node_id;
+                        entity_index.insert(key, created);
+                        created
+                    };
                 if seen_eids.insert(eid) {
                     resolved_entities.insert(eid);
                     participants.push(Participant::new(eid, ParticipantRole::Object));
@@ -734,6 +742,161 @@ fn trailing_sentences(text: &str, count: usize) -> Option<String> {
 
 fn starts_with_upper_alpha(s: &str) -> bool {
     s.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+}
+
+/// Zero-LLM `FastGraphRAG` / `LazyGraphRAG` lowercase multi-word technical/domain noun-phrase
+/// extractor (e.g. `"connection pool"`, `"write ahead log"`, `"rate limiter"`, `"adoption agency"`).
+///
+/// Scans prose outside fenced code blocks for contiguous 2-word noun/compound phrases where
+/// neither word is a stopword/verb/filler and at least one word is a concrete domain term (`>= 5`
+/// chars), deduplicated and scored by frequency + specificity.
+fn extract_lowercase_noun_phrases(text: &str, max_phrases: usize) -> Vec<String> {
+    if max_phrases == 0 {
+        return Vec::new();
+    }
+    let mut freq: BTreeMap<String, usize> = BTreeMap::new();
+    let mut in_fence = false;
+
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence || t.starts_with("[Context:") || t.starts_with('#') {
+            continue;
+        }
+        let words: Vec<&str> = t.split_whitespace().collect();
+        for win in words.windows(2) {
+            let w0_raw = win[0];
+            let w1_raw = win[1];
+            // Never span across punctuation boundaries!
+            if w0_raw.ends_with(['.', ',', ';', ':', '!', '?', ')', ']']) {
+                continue;
+            }
+            let w0 = w0_raw.trim_matches(|c: char| !c.is_ascii_alphabetic());
+            let w1 = w1_raw.trim_matches(|c: char| !c.is_ascii_alphabetic());
+            if w0.len() < 4
+                || w1.len() < 4
+                || !w0.chars().all(|c| c.is_ascii_lowercase())
+                || !w1.chars().all(|c| c.is_ascii_lowercase())
+            {
+                continue;
+            }
+            if is_phrase_non_noun_stopword(w0) || is_phrase_non_noun_stopword(w1) {
+                continue;
+            }
+            if w0 == w1 || (w0.len() < 5 && w1.len() < 5) {
+                continue;
+            }
+            let phrase = format!("{w0} {w1}");
+            *freq.entry(phrase).or_insert(0) += 1;
+        }
+    }
+
+    let mut ranked: Vec<(String, usize)> = freq
+        .into_iter()
+        .filter(|(p, c)| *c >= 2 || p.len() >= 13)
+        .collect();
+    ranked.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| b.0.len().cmp(&a.0.len()))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    ranked.truncate(max_phrases);
+    ranked.into_iter().map(|(p, _)| p).collect()
+}
+
+fn is_phrase_non_noun_stopword(w: &str) -> bool {
+    is_generic_entity_stopword(w)
+        || matches!(
+            w,
+            "have"
+                | "been"
+                | "were"
+                | "will"
+                | "would"
+                | "could"
+                | "should"
+                | "must"
+                | "does"
+                | "using"
+                | "used"
+                | "uses"
+                | "make"
+                | "makes"
+                | "made"
+                | "also"
+                | "just"
+                | "only"
+                | "more"
+                | "most"
+                | "some"
+                | "many"
+                | "much"
+                | "such"
+                | "very"
+                | "then"
+                | "than"
+                | "them"
+                | "they"
+                | "their"
+                | "there"
+                | "here"
+                | "each"
+                | "both"
+                | "into"
+                | "onto"
+                | "about"
+                | "above"
+                | "below"
+                | "other"
+                | "first"
+                | "second"
+                | "every"
+                | "still"
+                | "never"
+                | "always"
+                | "often"
+                | "without"
+                | "within"
+                | "across"
+                | "between"
+                | "against"
+                | "provide"
+                | "provides"
+                | "support"
+                | "supports"
+                | "require"
+                | "requires"
+                | "include"
+                | "includes"
+                | "ensure"
+                | "ensures"
+                | "return"
+                | "returns"
+                | "allows"
+                | "allow"
+                | "avoid"
+                | "avoids"
+                | "handles"
+                | "handle"
+                | "keeps"
+                | "keep"
+                | "runs"
+                | "running"
+                | "works"
+                | "working"
+                | "needs"
+                | "need"
+                | "want"
+                | "wants"
+                | "going"
+                | "really"
+                | "actually"
+                | "currently"
+                | "previously"
+        )
 }
 
 fn is_pascal_or_camel(w: &str) -> bool {

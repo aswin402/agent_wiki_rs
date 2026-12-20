@@ -1,6 +1,6 @@
-# Iterative Benchmark Log (`v1` → `v19`)
+# Iterative Benchmark Log (`v1` → `v20`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 28-track Rust benchmark suite (`cargo run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 29-track Rust benchmark suite (`cargo run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
@@ -26,7 +26,19 @@ Every architectural decision in `agent_wiki_rs` was verified through a repeatabl
 | **T25: Autonomous Loop & 25K Pure-Synonym Scale** | — | — | — | — | — | — | — | — | Pre-Sleep / Exact / 100%@`2µs` / 25K `3.31ms` | **Pre-Sleep / Exact / 100%@`2.0µs` / `+1.000` / 100% / 25K `2.92ms`** |
 | **T26: Hybrid Graph+RAG Fusion (`Tri-Graph`, `PCST`/`PathRAG`, `Global`/`DRIFT`, `Int8` HNSW)** | 75% (Naive Chunk) | 40% (Local-Only) | — | — | — | — | — | — | — | **100% Chunk / 100% Bridge & Prune / 100% Global / 100% HNSW @ `34µs` (`8.3×`) / Exact** |
 | **T27: 4-Bit Neural & Frontier IR (`Model2Vec-Q4`, `RaBitQ-4bit`, `MUVERA`, `TemporalAnchor`, `MemR³`, `PageIndex`, `BMW`)** | — | — | — | — | — | — | — | — | — | **`6.40×` (`0.9976` cos) / 100% @ `51µs` (`5.57×`) / Top-1 / 100% / Exact / Tree / Exact (18 blk skip)** |
-| **T28: `v0.5.0` Production Frontier (4-Bit `MaxSim`, `MemR³` SPO, Rich Code Bodies, `.rq4` Cache, Parallel Sync, Hot WAND)** | — | — | — | — | — | — | — | — | — | **Exact / 100.0% / Exact / Exact (`41µs` load) / Deterministic / Exact (`25K` p50 `1.09ms`)** |
+| **T28: `v0.5.0` Production Frontier (4-Bit `MaxSim`, `MemR³` SPO, Rich Code Bodies, `.rq4` Cache, Parallel Sync, Hot WAND)** | — | — | — | — | — | — | — | — | — | **Exact / 100.0% / Exact / Exact (`42µs` load) / Deterministic / Exact (`25K` p50 `1.14ms`)** |
+| **T29: `v0.6.0` `OpenViking` + `Microsoft GraphRAG` Frontier (ER, `LazyGraphRAG`+`q`, DynComm Prune, Covariates+Citations, Auto-Tune, 6-Cat+Event, `dedup_turns`, `session commit`, `TypedQuery`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / `6` Pruned / Exact / Exact / Exact / `-80.0%` tok / Exact / 3-Scope Exact** |
+
+## v19 → v20 (`v0.5.0` → `v0.6.0`): `OpenViking` + `Microsoft GraphRAG` Unified Synthesis (Track 29)
+
+Synthesized 8 high-leverage zero-LLM algorithms from `volcengine/OpenViking` and `microsoft/graphrag` into pure-`std` Rust and verified them in **Track 29** + **84/84 unit & integration tests** with zero regression across Tracks 1–28:
+
+- **Deterministic Entity Resolution (`src/graph/entity_resolution.rs`):** Merges acronyms (`WAL` ↔ `Write-Ahead Log`), corporate legal suffixes (`Microsoft Corp` ↔ `Microsoft`), and plurals while preferring expanded clean canonical survivors, rewiring all incident hyperedges, attaching searchable aliases, and strictly preserving distinct numbered versions (`Shard 1` vs `Shard 2`).
+- **`LazyGraphRAG` Lowercase Noun-Phrase Co-Occurrence + Dynamic Community Selection + Budget `q` (`src/ingest/chunker.rs`, `src/graph/communities.rs`, `src/retrieval/graph_rag.rs`):** Extracts multi-word lowercase domain concepts zero-LLM, upgrades Level-1 macro aggregation with attributed tag affinity, and prunes irrelevant macro subtrees top-down before scoring their Level-0 children (**`6` sub-communities pruned** in Track 29) within `relevance_budget_q`.
+- **Bi-Temporal Covariate Claims + Verifiable Inline Citations (`src/retrieval/graph_rag.rs`, `src/retrieval/deep_research.rs`, Web `/api/covariates`):** Emits structured Subjective-Logic claim tables and `[Data: Nodes (...); Communities (...); Claims (...)]` provenance footers.
+- **Zero-LLM Corpus Auto-Tuning (`src/evolve/auto_tune.rs`, CLI `auto-tune`, MCP `wiki_auto_tune`, Web `/api/auto-tune`):** Discovers corpus hub stopwords (`df >= 28%`), domain entity categories, `child is_a parent` `OntologySchema` edges, entity alias candidates, and recommended retrieval profiles (`relevance_budget_q`, `hnsw_ef_search`, `block_max_wand_active`).
+- **6-Category Memory Taxonomy + Sigmoid Active-Count Hotness + Event Time-Decay Protection (`src/model/node.rs`, `src/retrieval/vfs.rs`, `src/retrieval/cognitive.rs`, `src/io/persistence.rs`):** Routes `Profile`/`Preference`/`Entity`/`Event` vs `Case`/`Pattern` into `wiki://user|agent/memories/...` and protects `Event`/`Profile` memories from decay at `dt = 10,000,000`.
+- **Cross-Turn `dedup_turns` + Two-Phase `session commit` (`ov_wm_v2` + `memory_diff.json`) + Composite 3-Scope `TypedQuery` (`src/retrieval/packer.rs`, `src/io/session_commit.rs`, `src/retrieval/auto_router.rs`):** Saves **`80.0%` tokens** on repeated turn 2 via `dedup_turns` (auto-refreshing after expiry), commits lossless archive + `ov_wm_v2` working memory + valid `memory_diff.json`, and decomposes multi-facet prompts across `Resource` + `Memory` + `Skill` lanes under strict token budgets.
 
 ## v17 → v19 (`v0.4.0` → `v0.5.0`): 4-Bit `Model2Vec` + `ColBERT MaxSim`, `MemR³` SPO Abstention, Rich Code Bodies, `.rq4` Cache, Parallel Sync & Hot-Path `Block-Max WAND` (Tracks 27 & 28)
 

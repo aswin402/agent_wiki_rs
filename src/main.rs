@@ -8,19 +8,19 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use agent_wiki_rs::AgentWiki;
 use agent_wiki_rs::evolve::{
-    AbEvalConfig, DreamConfig, DriftConfig, FileBackRequest, InstinctConfig, LintConfig,
-    LiveAbConfig, SchedulerConfig, SkillEvalCase, SkillOptConfig, SleepCycleConfig,
+    AbEvalConfig, AutoTuneConfig, DreamConfig, DriftConfig, FileBackRequest, InstinctConfig,
+    LintConfig, LiveAbConfig, SchedulerConfig, SkillEvalCase, SkillOptConfig, SleepCycleConfig,
     active_instincts_for_project, parse_eval_suite_json, parse_live_ab_manifest_json,
     parse_paired_observations_json, parse_swebench_tasks_json,
 };
-use agent_wiki_rs::graph::{CommunityConfig, git_changed_files};
+use agent_wiki_rs::graph::{CommunityConfig, EntityResolutionConfig, git_changed_files};
 use agent_wiki_rs::ingest::ChunkerConfig;
 use agent_wiki_rs::io::{
     HarnessTarget, MemCubeExportConfig, PreCompactRequest, SkillPackageConfig, SkillPackageTarget,
     StagedFile, ToolObservation, WalOp, WatchConfig, WatchState, WikiVerbosity,
     generate_harness_hooks_config, generate_mcp_server_config, hook_observe, hook_pre_compact,
-    hook_session_end_with_observations, hook_session_start, list_staged_proposals, run_mcp_stdio,
-    serve_web_ui, wal_path_for, watch_loop,
+    hook_session_end_with_observations, hook_session_start, list_staged_proposals,
+    parse_session_transcript_text, run_mcp_stdio, serve_web_ui, wal_path_for, watch_loop,
 };
 use agent_wiki_rs::model::{
     AccessVisibility, BlockEditOp, BlockVisibility, CoreMemoryBlock, DEFAULT_BLOCK_CHAR_LIMIT,
@@ -1934,7 +1934,7 @@ fn run() -> agent_wiki_rs::error::Result<()> {
         "graph-rag" => {
             if args.len() < 2 {
                 eprintln!(
-                    "Usage: agent-wiki graph-rag <query> [--mode auto|local|global|dual|drift] [--budget N] [--agent <id>]"
+                    "Usage: agent-wiki graph-rag <query> [--mode auto|local|global|dual|drift] [--budget N] [--budget-q N] [--agent <id>]"
                 );
                 process::exit(2);
             }
@@ -1943,6 +1943,9 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             let budget = flag_value(&args, "--budget")
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(900);
+            let budget_q = flag_value(&args, "--budget-q")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(36);
             let agent = flag_value(&args, "--agent").map(ToString::to_string);
             let project = flag_value(&args, "--project").map(ToString::to_string);
             let mut wiki = load_with_local_model(&db_path)?;
@@ -1952,6 +1955,7 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 &GraphRagConfig {
                     mode,
                     token_budget: budget,
+                    relevance_budget_q: budget_q,
                     agent_id: agent,
                     project_scope: project,
                     ..GraphRagConfig::default()
@@ -1965,6 +1969,89 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             } else {
                 println!("{}", res.rendered);
             }
+        }
+        "resolve-entities" => {
+            let mut wiki = load_or_new(&db_path)?;
+            let rep = wiki.resolve_entities(EntityResolutionConfig::default(), now_ts());
+            if rep.entities_merged > 0 {
+                wiki.save(&db_path)?;
+            }
+            println!(
+                "Entity Resolution: scanned={}, merged={}, aliases_attached={}, edges_rewired={}",
+                rep.entities_scanned, rep.entities_merged, rep.aliases_attached, rep.edges_rewired
+            );
+            for m in &rep.merges {
+                println!(
+                    "  - `{}` ({}) -> `{}` ({}) [{} sim={:.2}]",
+                    m.merged_title,
+                    m.merged_id,
+                    m.canonical_title,
+                    m.canonical_id,
+                    m.reason,
+                    m.similarity
+                );
+            }
+        }
+        "auto-tune" => {
+            let apply = args.iter().any(|a| a == "--apply");
+            let mut wiki = load_or_new(&db_path)?;
+            let rep = wiki.auto_tune(
+                AutoTuneConfig {
+                    apply_to_store: apply,
+                    ..AutoTuneConfig::default()
+                },
+                now_ts(),
+            );
+            if apply {
+                wiki.save(&db_path)?;
+            }
+            println!("{}", rep.markdown);
+        }
+        "session-commit" => {
+            if args.len() < 3 {
+                eprintln!(
+                    "Usage: agent-wiki session-commit <session_id> <transcript_file> [--project <p>] [--diff-out <memory_diff.json>]"
+                );
+                process::exit(2);
+            }
+            let session_id = &args[1];
+            let raw = fs::read_to_string(&args[2])?;
+            let project = flag_value(&args[3..], "--project");
+            let diff_out = flag_value(&args[3..], "--diff-out").map(PathBuf::from);
+            let now = now_ts();
+            let turns = parse_session_transcript_text(&raw, now);
+            let mut wiki = load_or_new(&db_path)?;
+            let rep = wiki.commit_session(session_id, project, &turns, diff_out.as_deref(), now)?;
+            wiki.save(&db_path)?;
+            println!(
+                "Committed session '{}': archive={} checkpoint={} ({}t -> {}t), memories={}, merged_entities={}, diff_ops={}\n\n{}",
+                rep.session_id,
+                rep.archive_uri,
+                rep.checkpoint_uri,
+                rep.raw_tokens,
+                rep.compressed_tokens,
+                rep.memories_extracted,
+                rep.entities_merged,
+                rep.diff_ops.len(),
+                rep.working_memory_md
+            );
+        }
+        "plan-ask" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki plan-ask <query> [--budget N] [--agent <id>] [--project <p>]"
+                );
+                process::exit(2);
+            }
+            let query = &args[1];
+            let budget = flag_value(&args[2..], "--budget")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(900);
+            let agent = flag_value(&args[2..], "--agent");
+            let project = flag_value(&args[2..], "--project");
+            let mut wiki = load_with_local_model(&db_path)?;
+            let res = wiki.plan_ask(query, agent, project, budget, now_ts())?;
+            println!("{}", res.rendered);
         }
         "communities" => {
             let agent = flag_value(&args, "--agent");
@@ -2143,6 +2230,10 @@ fn print_usage() {
            vfs <ls|tree|cat|grep|find> [wiki://...]                  Browse wiki:// Virtual Context FS or run Directory Recursive Retrieval (OpenViking)\n  \
            ontology <load|show|expand> [...]                         Load/inspect Cognee-style domain ontology (is_a closure + Lint Check #11)\n  \
            ask <query> [--budget N] [--agent <id>]                   Intent-driven Auto-Router (Direct/Temporal/Procedural/DeepResearch/Impact/VFS)\n  \
+           plan-ask <query> [--budget N] [--agent <id>]              Composite multi-scope TypedQuery planner (Resource + Memory + Skill VFS scopes)\n  \
+           resolve-entities                                          Zero-LLM deterministic entity resolution & alias canonicalization (WAL <-> Write-Ahead Log)\n  \
+           auto-tune [--apply]                                       Zero-LLM corpus auto-tuner (hub stopwords, ontology hierarchy, aliases & profile)\n  \
+           session-commit <id> <file> [--project <p>] [--diff-out]   Two-phase session archive + ov_wm_v2 compression + 6-category memory_diff.json\n  \
            cube <export|inspect|mount|sweep-ttl> [...]               Governed portable .memcube.json containers with RBAC ACL, TTL & checksum (MemOS)\n  \
            prefetch <node_ids...> [--pin] [--agent <id>]             MemScheduler 2nd-order Markov predictive next-turn working-memory prefetch\n  \
            ledger <list|verify|approve|reject|rollback> [id]         Inspect cryptographic Evolution Ledger, approve/reject queue, or selectively rollback\n  \
@@ -2185,7 +2276,7 @@ fn print_usage() {
            compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (drift, how-to guides, llms.txt, static HTML)\n  \
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (38 tools + Graph+RAG + MemR3 + PageIndex + 4-bit auto-attach)\n\n\
-         Run `cargo run --release --bin agent-wiki-bench` for the 28-track benchmark suite."
+           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (42 tools + Graph+RAG + MemR3 + PageIndex + cross-turn dedup + 4-bit auto-attach)\n\n\
+         Run `cargo run --release --bin agent-wiki-bench` for the 29-track benchmark suite."
     );
 }

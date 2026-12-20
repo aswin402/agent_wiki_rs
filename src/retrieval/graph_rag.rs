@@ -70,6 +70,28 @@ impl GraphRagMode {
     }
 }
 
+/// Structured temporal **Covariate Claim** surfaced alongside Graph+RAG retrieval
+/// (inspired by `microsoft/graphrag` `covariates` upgraded with Subjective Logic & Bi-Temporal intervals).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CovariateClaim {
+    /// Backing `Fact` node ID.
+    pub node_id: NodeId,
+    /// Canonical claim subject.
+    pub subject: String,
+    /// Claim predicate / relation.
+    pub predicate: String,
+    /// Asserted claim value.
+    pub value: String,
+    /// Epistemic status (`"VERIFIED"`, `"SUPPORTED"`, `"DISPUTED"`, `"HISTORICAL"`).
+    pub status: &'static str,
+    /// Subjective Logic projected belief probability in `[0.0, 1.0]`.
+    pub belief: f64,
+    /// Valid-time start timestamp.
+    pub valid_from: u64,
+    /// Optional `file:line` or source URI provenance.
+    pub source_loc: Option<String>,
+}
+
 /// Configuration for [`run_graph_rag`].
 #[derive(Debug, Clone)]
 pub struct GraphRagConfig {
@@ -85,6 +107,11 @@ pub struct GraphRagConfig {
     pub context_tags: Vec<String>,
     /// Maximum community reports surfaced in `Global` / `Dual` / `Drift` modes (default `5`).
     pub top_communities: usize,
+    /// `LazyGraphRAG` configurable relevance-test budget `q` governing top-down community evaluation
+    /// and iterative deepening (`16` fast lookup .. `120` deep synthesis; default `48`).
+    pub relevance_budget_q: usize,
+    /// Enables top-down **Dynamic Community Selection** branch pruning (`Microsoft GraphRAG`, default `true`).
+    pub dynamic_community_selection: bool,
     /// Whether to fuse pure-`std` HNSW dense vectors when indexed (default `true`).
     pub use_hnsw_vectors: bool,
     /// Subgraph PCST & `PathRAG` extraction parameters.
@@ -102,6 +129,8 @@ impl Default for GraphRagConfig {
             project_scope: None,
             context_tags: Vec::new(),
             top_communities: 5,
+            relevance_budget_q: 48,
+            dynamic_community_selection: true,
             use_hnsw_vectors: true,
             subgraph: SubgraphConfig::default(),
             community: CommunityConfig::default(),
@@ -118,6 +147,16 @@ pub struct GraphRagResult {
     pub sub_questions: Vec<String>,
     /// Top attributed community reports surfaced (non-empty in `Global`, `Dual`, `Drift`).
     pub community_hits: Vec<CommunityReport>,
+    /// Child sub-communities pruned top-down by Dynamic Community Selection.
+    pub communities_pruned: usize,
+    /// Macro super-communities expanded during iterative deepening.
+    pub communities_expanded: usize,
+    /// Relevance tests consumed against `cfg.relevance_budget_q`.
+    pub relevance_tests_used: usize,
+    /// Structured entity-bound temporal **Covariate Claims** surfaced in context.
+    pub covariates: Vec<CovariateClaim>,
+    /// Verifiable `GraphRAG` provenance citation footer (`[Data: Nodes (...); Communities (...); Claims (...)]`).
+    pub citations_footer: String,
     /// Extracted `PCST` connected subgraph (with recruited bridges) & `PathRAG` chains.
     pub subgraph: SubgraphExtraction,
     /// Final submodular CELF packed context entries.
@@ -320,6 +359,11 @@ pub fn run_graph_rag(
             mode_used,
             sub_questions,
             community_hits: Vec::new(),
+            communities_pruned: 0,
+            communities_expanded: 0,
+            relevance_tests_used: 0,
+            covariates: Vec::new(),
+            citations_footer: String::new(),
             subgraph: SubgraphExtraction::default(),
             packed: ContextPacket {
                 entries: Vec::new(),
@@ -329,6 +373,7 @@ pub fn run_graph_rag(
                 conflict_alerts: Vec::new(),
                 stable_prefix_hash: 0,
                 stable_prefix_tokens: 0,
+                tokens_saved_by_dedup: 0,
                 rendered: String::new(),
             },
             rendered: String::new(),
@@ -338,8 +383,12 @@ pub fn run_graph_rag(
         };
     }
 
-    // 2. Build or reuse cached Attributed Community Hierarchy for Global / Dual / Drift modes!
+    // 2. Build or reuse cached Attributed Community Hierarchy for Global / Dual / Drift modes,
+    //    applying Top-Down Dynamic Community Selection & LazyGraphRAG budget-`q` iterative deepening!
     let mut community_hits: Vec<CommunityReport> = Vec::new();
+    let mut communities_pruned = 0_usize;
+    let mut communities_expanded = 0_usize;
+    let mut relevance_tests_used = 0_usize;
     let needs_communities = matches!(
         mode_used,
         GraphRagMode::Global | GraphRagMode::Dual | GraphRagMode::Drift
@@ -352,20 +401,38 @@ pub fn run_graph_rag(
             now,
             cfg.community,
         );
-        // Prefer Level-0 fine clusters for sharp specificity, supplementing with Level-1 macro
-        // themes when the graph has many clusters!
-        let mut ranked_l0 = hier.rank_for_query(query, Some(0), cfg.top_communities.max(2));
-        if ranked_l0.is_empty() {
-            ranked_l0 = hier.rank_for_query(query, None, cfg.top_communities.max(2));
-        }
-        for (rep, _) in ranked_l0 {
-            community_hits.push(rep.clone());
+        if cfg.dynamic_community_selection {
+            let dyn_sel = hier.select_communities_dynamic(
+                query,
+                cfg.top_communities.max(2),
+                cfg.relevance_budget_q.max(4),
+            );
+            communities_pruned = dyn_sel.communities_pruned;
+            communities_expanded = dyn_sel.communities_expanded;
+            relevance_tests_used = dyn_sel.communities_evaluated;
+            for (cid, _) in dyn_sel.selected {
+                if let Some(rep) = hier.reports.get(&cid) {
+                    community_hits.push(rep.clone());
+                }
+            }
+        } else {
+            let mut ranked_l0 = hier.rank_for_query(query, Some(0), cfg.top_communities.max(2));
+            if ranked_l0.is_empty() {
+                ranked_l0 = hier.rank_for_query(query, None, cfg.top_communities.max(2));
+            }
+            relevance_tests_used = hier.reports.len();
+            for (rep, _) in ranked_l0 {
+                community_hits.push(rep.clone());
+            }
         }
 
-        // DRIFT Primer Phase: derive targeted follow-up sub-queries from top community entities & risks!
-        if mode_used == GraphRagMode::Drift && sub_questions.len() == 1 {
+        // DRIFT / LazyGraphRAG Iterative Deepening Primer: derive targeted follow-up sub-queries
+        // from top community entities & risks scaled by remaining relevance budget `q`!
+        let remaining_q = cfg.relevance_budget_q.saturating_sub(relevance_tests_used);
+        let max_followups = if remaining_q >= 24 { 3 } else { 2 };
+        if mode_used == GraphRagMode::Drift && sub_questions.len() == 1 && remaining_q > 0 {
             let mut followups: Vec<String> = Vec::new();
-            for rep in community_hits.iter().take(2) {
+            for rep in community_hits.iter().take(max_followups) {
                 if let Some((_, ent_title)) = rep.key_entities.first() {
                     let kw = rep.top_keywords.first().map_or("", String::as_str);
                     let fq = if kw.is_empty() {
@@ -375,10 +442,11 @@ pub fn run_graph_rag(
                     };
                     if !followups.iter().any(|x| x.eq_ignore_ascii_case(&fq)) {
                         followups.push(fq);
+                        relevance_tests_used += 1;
                     }
                 }
             }
-            sub_questions.extend(followups.into_iter().take(2));
+            sub_questions.extend(followups.into_iter().take(max_followups));
         }
     }
 
@@ -518,6 +586,11 @@ pub fn run_graph_rag(
             mode_used,
             sub_questions,
             community_hits: Vec::new(),
+            communities_pruned,
+            communities_expanded,
+            relevance_tests_used,
+            covariates: Vec::new(),
+            citations_footer: String::new(),
             subgraph: SubgraphExtraction::default(),
             packed: ContextPacket {
                 entries: Vec::new(),
@@ -527,6 +600,7 @@ pub fn run_graph_rag(
                 conflict_alerts: Vec::new(),
                 stable_prefix_hash: 0,
                 stable_prefix_tokens: 0,
+                tokens_saved_by_dedup: 0,
                 rendered: String::new(),
             },
             rendered: String::new(),
@@ -577,14 +651,25 @@ pub fn run_graph_rag(
     });
     ranked.truncate(28);
 
-    // 5. Partition `budget` cleanly between Header + Macro Themes + PathRAG Chains + Packed Evidence
-    //    so `total_tokens <= cfg.token_budget` ALWAYS holds!
+    // 4B. Extract structured temporal **Covariate Claims** bound to retrieved/subgraph nodes!
+    let covariates = extract_covariate_claims(
+        store,
+        &ranked,
+        &subgraph.selected_nodes,
+        cfg.agent_id.as_deref(),
+        now,
+        6,
+    );
+
+    // 5. Partition `budget` cleanly between Header + Macro Themes + PathRAG Chains + Covariates +
+    //    Packed Evidence + Verifiable `[Data: ...]` Citations Footer so `total_tokens <= cfg.token_budget`!
     let mut header = format!(
-        "# AgentWiki Hybrid Graph+RAG [mode: `{}` | sub_queries: {} | pcst_bridges: {} | paths: {}]\n",
+        "# AgentWiki Hybrid Graph+RAG [mode: `{}` | sub_queries: {} | pcst_bridges: {} | paths: {} | comm_pruned: {}]\n",
         mode_used.as_str(),
         sub_questions.len(),
         subgraph.bridge_nodes.len(),
-        subgraph.paths.len()
+        subgraph.paths.len(),
+        communities_pruned
     );
     let header_tokens = estimate_tokens(&header);
 
@@ -676,9 +761,36 @@ pub fn run_graph_rag(
     }
     let path_tokens = estimate_tokens(&path_section);
 
-    // 5C. Pack Grounded Passages & Hypergraph Nodes with remaining budget via CELF Packer!
-    let used_so_far = header_tokens + comm_tokens + path_tokens;
-    let pack_budget = budget.saturating_sub(used_so_far + 16);
+    // 5C. Render compact Covariate Claims section when structured claims exist.
+    let cov_budget = budget
+        .saturating_sub(header_tokens + comm_tokens + path_tokens)
+        .min(120);
+    let mut cov_section = String::new();
+    if cov_budget >= 24 && !covariates.is_empty() {
+        cov_section.push_str("\n## Covariate Claims (Bi-Temporal Grounded)\n");
+        let mut used = estimate_tokens(&cov_section);
+        for c in &covariates {
+            let loc_str = c
+                .source_loc
+                .as_deref()
+                .map_or_else(String::new, |l| format!(" @ `{l}`"));
+            let line = format!(
+                "- [{} {} p={:.2} t>={}] `{}` {} = `{}`{loc_str}\n",
+                c.node_id, c.status, c.belief, c.valid_from, c.subject, c.predicate, c.value
+            );
+            let lt = estimate_tokens(&line);
+            if used + lt > cov_budget {
+                break;
+            }
+            cov_section.push_str(&line);
+            used += lt;
+        }
+    }
+    let cov_tokens = estimate_tokens(&cov_section);
+
+    // 5D. Pack Grounded Passages & Hypergraph Nodes with remaining budget via CELF Packer!
+    let used_so_far = header_tokens + comm_tokens + path_tokens + cov_tokens;
+    let pack_budget = budget.saturating_sub(used_so_far + 28);
     let synth_retrieval = RetrievalResult {
         ranked,
         conflict_alerts: all_conflicts,
@@ -702,18 +814,30 @@ pub fn run_graph_rag(
             conflict_alerts: synth_retrieval.conflict_alerts,
             stable_prefix_hash: 0,
             stable_prefix_tokens: 0,
+            tokens_saved_by_dedup: 0,
             rendered: String::new(),
         }
     };
 
+    // Build verifiable GraphRAG inline provenance citation footer (`[Data: Nodes (...); Communities (...); Claims (...)]`).
+    let citations_footer = build_verifiable_citations_footer(&packed, &community_hits, &covariates);
+
     // Assemble final rendered packet strictly <= cfg.token_budget!
     header.push_str(&comm_section);
     header.push_str(&path_section);
+    header.push_str(&cov_section);
     if !packed.rendered.is_empty()
         && estimate_tokens(&header) + estimate_tokens(&packed.rendered) <= budget
     {
         header.push('\n');
         header.push_str(&packed.rendered);
+    }
+    if !citations_footer.is_empty()
+        && estimate_tokens(&header) + estimate_tokens(&citations_footer) + 2 <= budget
+    {
+        header.push('\n');
+        header.push_str(&citations_footer);
+        header.push('\n');
     }
     let total_tokens = estimate_tokens(&header);
 
@@ -721,12 +845,107 @@ pub fn run_graph_rag(
         mode_used,
         sub_questions,
         community_hits,
+        communities_pruned,
+        communities_expanded,
+        relevance_tests_used,
+        covariates,
+        citations_footer,
         subgraph,
         packed,
         rendered: header,
         total_tokens,
         confidence: best_conf.clamp(0.0, 1.0),
         abstained: false,
+    }
+}
+
+fn extract_covariate_claims(
+    store: &HypergraphStore,
+    ranked: &[ScoredNode],
+    subgraph_nodes: &[NodeId],
+    agent_id: Option<&str>,
+    now: Timestamp,
+    limit: usize,
+) -> Vec<CovariateClaim> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    let cand_ids = ranked
+        .iter()
+        .map(|s| s.node_id)
+        .chain(subgraph_nodes.iter().copied());
+
+    for nid in cand_ids {
+        if !seen.insert(nid) {
+            continue;
+        }
+        let Some(node) = store.node(nid) else {
+            continue;
+        };
+        if node.is_expired_at(now) || !node.access.can_read(agent_id) {
+            continue;
+        }
+        let Some(ref claim) = node.claim_key else {
+            continue;
+        };
+        let belief = node.opinion.projected_probability();
+        let status = match node.status {
+            NodeStatus::Disputed => "DISPUTED",
+            NodeStatus::Superseded | NodeStatus::Archived => "HISTORICAL",
+            _ if belief >= 0.85 => "VERIFIED",
+            _ => "SUPPORTED",
+        };
+        out.push(CovariateClaim {
+            node_id: nid,
+            subject: claim.subject.clone(),
+            predicate: claim.predicate.clone(),
+            value: claim.value.clone(),
+            status,
+            belief,
+            valid_from: node.temporal.valid_from.raw(),
+            source_loc: node.source_loc.clone(),
+        });
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
+}
+
+fn build_verifiable_citations_footer(
+    packed: &ContextPacket,
+    communities: &[CommunityReport],
+    covariates: &[CovariateClaim],
+) -> String {
+    let mut parts = Vec::new();
+    if !packed.entries.is_empty() {
+        let nodes: Vec<String> = packed
+            .entries
+            .iter()
+            .take(8)
+            .map(|e| e.node_id.to_string())
+            .collect();
+        parts.push(format!("Nodes ({})", nodes.join(", ")));
+    }
+    if !communities.is_empty() {
+        let comms: Vec<String> = communities
+            .iter()
+            .take(5)
+            .map(|c| format!("c{}", c.id))
+            .collect();
+        parts.push(format!("Communities ({})", comms.join(", ")));
+    }
+    if !covariates.is_empty() {
+        let claims: Vec<String> = covariates
+            .iter()
+            .take(6)
+            .map(|c| c.node_id.to_string())
+            .collect();
+        parts.push(format!("Claims ({})", claims.join(", ")));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("[Data: {}]", parts.join("; "))
     }
 }
 

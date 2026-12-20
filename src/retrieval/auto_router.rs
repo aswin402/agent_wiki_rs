@@ -5,13 +5,14 @@
 //! `BlastRadiusImpact`, or `VfsRecursive`) and executes it through a single unified entry point
 //! ([`auto_ask`]), returning both the result and an explainable [`IntentClassification`].
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::AgentWiki;
 use crate::error::Result;
 use crate::model::{NodeId, NodeKind, TemporalQuery, Timestamp};
 use crate::retrieval::{
-    DeepResearchConfig, GraphRagConfig, GraphRagMode, QueryRequest, VfsSearchConfig,
+    DeepResearchConfig, GraphRagConfig, GraphRagMode, QueryRequest, VfsSearchConfig, node_vfs_uri,
 };
 
 /// Retrieval strategy automatically selected by [`classify_query_intent`].
@@ -77,6 +78,415 @@ pub struct AutoAskReport {
     pub top_nodes: Vec<NodeId>,
     /// Ready-to-read Markdown answer/context packet.
     pub rendered: String,
+}
+
+/// Target VFS / knowledge scope for a decomposed [`TypedQuery`] (`OpenViking` `IntentAnalyzer`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum QueryTargetScope {
+    /// Codebases, architecture wiki pages, domain entities, and raw specs/docs.
+    Resource,
+    /// User/agent durable memories: profiles, preferences, events, cases, facts, episodes.
+    Memory,
+    /// Executable skills, runbooks, procedures, and multi-step workflows.
+    Skill,
+}
+
+impl QueryTargetScope {
+    /// Canonical lowercase label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Resource => "resource",
+            Self::Memory => "memory",
+            Self::Skill => "skill",
+        }
+    }
+
+    /// Canonical `wiki://` URI prefix for this scope.
+    #[must_use]
+    pub const fn uri_prefix(self) -> &'static str {
+        match self {
+            Self::Resource => "wiki://resources",
+            Self::Memory => "wiki://user/memories",
+            Self::Skill => "wiki://skills",
+        }
+    }
+
+    /// Knowledge node kinds routed into this scope lane.
+    #[must_use]
+    pub fn node_kinds(self) -> Vec<NodeKind> {
+        match self {
+            Self::Resource => vec![NodeKind::WikiPage, NodeKind::Entity, NodeKind::RawSource],
+            Self::Memory => vec![NodeKind::Fact, NodeKind::Episode],
+            Self::Skill => vec![NodeKind::Skill, NodeKind::Workflow],
+        }
+    }
+}
+
+/// A single scope-targeted sub-query emitted by [`plan_typed_queries`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypedQuery {
+    /// Focused sub-query text routed to `target`.
+    pub query: String,
+    /// Target knowledge scope (`Resource`, `Memory`, or `Skill`).
+    pub target: QueryTargetScope,
+    /// Canonical `wiki://` URI prefix hint.
+    pub uri_prefix: &'static str,
+    /// Normalized relative token-budget weight in `(0.0, 1.0]`.
+    pub weight: f64,
+}
+
+/// A ranked hit returned inside one [`QueryTargetScope`] lane of [`PlannedQueryResult`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScopedHit {
+    /// Scope lane that surfaced this hit.
+    pub target: QueryTargetScope,
+    /// Grounded node ID.
+    pub node_id: NodeId,
+    /// Human-readable title.
+    pub title: String,
+    /// Canonical `wiki://` VFS URI.
+    pub uri: String,
+    /// Retrieval score.
+    pub score: f64,
+    /// Packed text snippet.
+    pub text: String,
+}
+
+/// Composite multi-scope retrieval result returned by [`run_planned_ask`].
+#[derive(Debug, Clone)]
+pub struct PlannedQueryResult {
+    /// Original user/agent prompt.
+    pub original_query: String,
+    /// Decomposed scope-targeted sub-queries executed.
+    pub typed_queries: Vec<TypedQuery>,
+    /// Ranked hits grouped by [`QueryTargetScope`].
+    pub per_scope_hits: BTreeMap<QueryTargetScope, Vec<ScopedHit>>,
+    /// Total tokens consumed across all scope lanes.
+    pub total_tokens: usize,
+    /// Ready-to-read multi-scope Markdown context packet.
+    pub rendered: String,
+}
+
+/// Deterministically decomposes a potentially multi-faceted prompt into 1–3
+/// scope-targeted [`TypedQuery`] plans (`Resource`, `Memory`, `Skill`).
+#[must_use]
+pub fn plan_typed_queries(query: &str) -> Vec<TypedQuery> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let low = trimmed.to_ascii_lowercase();
+
+    let clauses = split_composite_clauses(trimmed);
+    let mut resource_clauses = Vec::new();
+    let mut memory_clauses = Vec::new();
+    let mut skill_clauses = Vec::new();
+
+    for clause in &clauses {
+        let cl = clause.to_ascii_lowercase();
+        let is_skill = has_skill_facet(&cl);
+        let is_memory = has_memory_facet(&cl);
+        let is_resource = has_resource_facet(clause, &cl);
+
+        if is_resource {
+            resource_clauses.push(clause.clone());
+        }
+        if is_memory {
+            memory_clauses.push(clause.clone());
+        }
+        if is_skill {
+            skill_clauses.push(clause.clone());
+        }
+    }
+
+    // Whole-query fallback cues in case a cue spans clause boundaries.
+    if skill_clauses.is_empty() && has_skill_facet(&low) {
+        skill_clauses.push(trimmed.to_string());
+    }
+    if memory_clauses.is_empty() && has_memory_facet(&low) {
+        memory_clauses.push(trimmed.to_string());
+    }
+    if resource_clauses.is_empty() && has_resource_facet(trimmed, &low) {
+        resource_clauses.push(trimmed.to_string());
+    }
+
+    let mut raw_plans: Vec<(QueryTargetScope, String, f64)> = Vec::new();
+    if !resource_clauses.is_empty() {
+        raw_plans.push((
+            QueryTargetScope::Resource,
+            join_unique_clauses(&resource_clauses, trimmed),
+            0.45,
+        ));
+    }
+    if !memory_clauses.is_empty() {
+        raw_plans.push((
+            QueryTargetScope::Memory,
+            join_unique_clauses(&memory_clauses, trimmed),
+            0.28,
+        ));
+    }
+    if !skill_clauses.is_empty() {
+        raw_plans.push((
+            QueryTargetScope::Skill,
+            join_unique_clauses(&skill_clauses, trimmed),
+            0.27,
+        ));
+    }
+
+    // Generic plain question with no explicit facet cues -> balanced Resource + Memory lookup.
+    if raw_plans.is_empty() {
+        raw_plans.push((QueryTargetScope::Resource, trimmed.to_string(), 0.65));
+        raw_plans.push((QueryTargetScope::Memory, trimmed.to_string(), 0.35));
+    }
+
+    let weight_sum: f64 = raw_plans.iter().map(|(_, _, w)| *w).sum();
+    let denom = if weight_sum > 0.0 { weight_sum } else { 1.0 };
+
+    raw_plans
+        .into_iter()
+        .map(|(target, q, w)| TypedQuery {
+            query: q,
+            target,
+            uri_prefix: target.uri_prefix(),
+            weight: w / denom,
+        })
+        .collect()
+}
+
+/// Executes a composite multi-scope query plan across `Resource`, `Memory`, and `Skill`
+/// VFS scopes and fuses the results under `token_budget`.
+pub fn run_planned_ask(
+    wiki: &mut AgentWiki,
+    query: &str,
+    agent_id: Option<&str>,
+    project_scope: Option<&str>,
+    token_budget: usize,
+    now: Timestamp,
+) -> Result<PlannedQueryResult> {
+    let budget = token_budget.max(120);
+    let typed_queries = plan_typed_queries(query);
+    let mut per_scope_hits: BTreeMap<QueryTargetScope, Vec<ScopedHit>> = BTreeMap::new();
+    let mut seen_nodes = BTreeSet::new();
+    let mut total_tokens = 0_usize;
+
+    let mut rendered = String::new();
+    let _ = writeln!(rendered, "# Planned Multi-Scope Retrieval (`{query}`)\n");
+    rendered.push_str("## Query Plan\n");
+    for tq in &typed_queries {
+        let _ = writeln!(
+            rendered,
+            "- **{}** (`{}`, weight={:.2}): `{}`",
+            tq.target.as_str().to_uppercase(),
+            tq.uri_prefix,
+            tq.weight,
+            tq.query
+        );
+    }
+
+    let plan_count = typed_queries.len().max(1);
+    let mut remaining_budget = budget;
+
+    for (idx, tq) in typed_queries.iter().enumerate() {
+        if remaining_budget < 24 {
+            break;
+        }
+        let is_last = idx + 1 == plan_count;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let lane_budget = if is_last {
+            remaining_budget
+        } else {
+            ((budget as f64 * tq.weight).round() as usize).clamp(64, remaining_budget)
+        };
+
+        let mut req = QueryRequest::current(&tq.query, now)
+            .with_kinds(tq.target.node_kinds())
+            .with_top_k(6);
+        if let Some(a) = agent_id {
+            req = req.with_agent_id(a);
+        }
+        if let Some(p) = project_scope {
+            req = req.with_project_scope(p);
+        }
+
+        let pkt = wiki.pack_cache_aligned(&req, lane_budget);
+        let mut hits = Vec::new();
+        for entry in &pkt.entries {
+            if !seen_nodes.insert(entry.node_id) {
+                continue;
+            }
+            let title = wiki
+                .store
+                .node(entry.node_id)
+                .map_or_else(|| entry.node_id.to_string(), |n| n.title.clone());
+            let uri = wiki
+                .store
+                .node(entry.node_id)
+                .map_or_else(|| format!("wiki://nodes/{}", entry.node_id), node_vfs_uri);
+            hits.push(ScopedHit {
+                target: tq.target,
+                node_id: entry.node_id,
+                title,
+                uri,
+                score: entry.score,
+                text: entry.text.clone(),
+            });
+            total_tokens += entry.tokens;
+        }
+        remaining_budget = remaining_budget.saturating_sub(pkt.total_tokens);
+
+        let _ = writeln!(
+            rendered,
+            "\n## [{}] Scope (`{}`, {} hits)",
+            tq.target.as_str().to_uppercase(),
+            tq.uri_prefix,
+            hits.len()
+        );
+        for hit in &hits {
+            let _ = writeln!(
+                rendered,
+                "- `{}` ({}, {:.3}) **{}** — {}",
+                hit.uri, hit.node_id, hit.score, hit.title, hit.text
+            );
+        }
+        per_scope_hits.insert(tq.target, hits);
+    }
+
+    Ok(PlannedQueryResult {
+        original_query: query.to_string(),
+        typed_queries,
+        per_scope_hits,
+        total_tokens,
+        rendered,
+    })
+}
+
+fn split_composite_clauses(query: &str) -> Vec<String> {
+    let mut normalized = query.to_string();
+    for sep in [
+        " following ",
+        " using ",
+        " based on ",
+        " respecting ",
+        " plus ",
+        " and ",
+        ";",
+        ",",
+    ] {
+        normalized = normalized.replace(sep, "\n");
+    }
+    let parts: Vec<String> = normalized
+        .lines()
+        .map(|s| s.trim().to_string())
+        .filter(|s| s.len() >= 3)
+        .collect();
+    if parts.is_empty() {
+        vec![query.trim().to_string()]
+    } else {
+        parts
+    }
+}
+
+fn join_unique_clauses(clauses: &[String], fallback: &str) -> String {
+    let mut seen = BTreeSet::new();
+    let mut ordered = Vec::new();
+    for c in clauses {
+        let key = c.to_ascii_lowercase();
+        if seen.insert(key) {
+            ordered.push(c.as_str());
+        }
+    }
+    if ordered.is_empty() {
+        fallback.to_string()
+    } else {
+        ordered.join(" ")
+    }
+}
+
+fn has_skill_facet(low: &str) -> bool {
+    [
+        "skill",
+        "runbook",
+        "playbook",
+        "workflow",
+        "deploy",
+        "procedure",
+        "how to ",
+        "steps to ",
+        "checklist",
+        "troubleshoot",
+        "migration",
+        "migrate",
+        "recipe",
+    ]
+    .iter()
+    .any(|kw| low.contains(kw))
+}
+
+fn has_memory_facet(low: &str) -> bool {
+    [
+        "my ",
+        "prefer",
+        "preference",
+        "remember",
+        "user ",
+        "decision",
+        "decided",
+        "convention",
+        "style",
+        "history",
+        "previously",
+        "last session",
+        "always ",
+        "never ",
+        "profile",
+        "event",
+        "pitfall",
+        "case",
+    ]
+    .iter()
+    .any(|kw| low.contains(kw))
+}
+
+fn has_resource_facet(raw: &str, low: &str) -> bool {
+    if raw.contains('/')
+        || raw.contains("::")
+        || raw.contains(".rs")
+        || raw.contains(".ts")
+        || raw.contains(".py")
+    {
+        return true;
+    }
+    [
+        "bug",
+        "code",
+        "module",
+        "struct",
+        "function",
+        "architecture",
+        "schema",
+        "table",
+        "api",
+        "endpoint",
+        "wal",
+        "checksum",
+        "index",
+        "config",
+        "spec",
+        "doc",
+        "wiki",
+        "graph",
+        "fix ",
+        "error",
+        "crash",
+        "latency",
+        "service",
+        "database",
+        "storage",
+        "parser",
+    ]
+    .iter()
+    .any(|kw| low.contains(kw))
 }
 
 /// Deterministically classifies `query` into the optimal [`SearchIntent`].
@@ -524,5 +934,26 @@ mod tests {
             classify_query_intent("What port does the billing service listen on?").intent,
             SearchIntent::DirectLookup
         );
+    }
+
+    #[test]
+    fn composite_typed_query_planner_decomposes_multi_scope_prompt() {
+        let plans = plan_typed_queries(
+            "Fix WAL checksum bug following my Rust preference and deploy skill",
+        );
+        assert_eq!(
+            plans.len(),
+            3,
+            "expected Resource + Memory + Skill plans: {plans:?}"
+        );
+        assert_eq!(plans[0].target, QueryTargetScope::Resource);
+        assert_eq!(plans[1].target, QueryTargetScope::Memory);
+        assert_eq!(plans[2].target, QueryTargetScope::Skill);
+        let sum_w: f64 = plans.iter().map(|p| p.weight).sum();
+        assert!((sum_w - 1.0).abs() < 1e-6);
+
+        let skill_only = plan_typed_queries("How to run the zero-downtime deploy runbook");
+        assert_eq!(skill_only.len(), 1);
+        assert_eq!(skill_only[0].target, QueryTargetScope::Skill);
     }
 }

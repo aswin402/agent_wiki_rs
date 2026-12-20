@@ -27,9 +27,9 @@
     <br />
     <a href="docs/EXTERNAL_BENCHMARK_SHOWDOWN.md">External Showdown</a>
     &middot;
-    <a href="docs/BENCHMARK_LOG.md">28-Track Benchmarks</a>
+    <a href="docs/BENCHMARK_LOG.md">29-Track Benchmarks</a>
     &middot;
-    <a href="CHANGELOG.md">Changelog (v0.5.0)</a>
+    <a href="CHANGELOG.md">Changelog (v0.6.0)</a>
     &middot;
     <a href="https://github.com/aswin402/agent_wiki_rs/issues/new">Report Bug</a>
     &middot;
@@ -140,6 +140,7 @@ flowchart TD
 | **Ontology, Auto-Router & `MemOS`** | **Strict-Boundary `is_a` Ontology + 6-Intent Auto-Router + Idempotent `MemCube` + 2nd-Order `MemScheduler`** | Expands abstract taxonomy queries with zero false positives + Lint #11, auto-routes queries across 6 strategies with `PascalCase` impact targets (`ask`), enforces RBAC ACLs, TTL expiry & idempotent/v2-superseding `.memcube.json` sharing, and predicts next-turn hot context via discounted 2nd-order Markov transitions |
 | **Closed-Loop Self-Improvement OS** | **Bullet Credit + Online Nudge + `ACE` Curator + Trace-Mined `GEPA` + `Sleep-Time Compute` + `session_search` + Chained Ledger** | Attributes failures to exact ACE bullets (filtering harmful rules at `L1`/`L2` pre-sleep), detects explicit & implicit corrections across 10 slots (`0%` FP), searches past episodes/`observations.jsonl` in `2 µs`, evolves skills/tool descriptions/blocks autonomously from execution traces behind an Anti-Goodhart lock, runs idempotent watermarked lifecycle hooks, and supports surgical stacked rollback |
 | **Hybrid Graph+RAG Fusion** | **Contextual Tri-Graph Chunker + Pure-`std` `Int8` HNSW + 2-Phase `ArchRAG` Communities + `PCST` + `PathRAG` + `Global`/`Dual`/`DRIFT`** | Chunks long docs with `[Doc > H2 > H3]` breadcrumbs & zero-LLM `MentionsEntity` hyperedges (`100%` needle recall), searches `5K` quantized vectors in `25 µs` (`100%` R@10, `9.9×` vs exact), synthesizes corpus-wide `Global`/`DRIFT` themes via MMR-diversified 2-phase Louvain communities (`100%` vs `40%` local-only), recovers zero-prize multi-hop `PCST` bridges, prunes `100%` noisy 1-hop distractors into ascending-reliability `PathRAG` chains, and decomposes compound queries with strict bi-temporal truth |
+| **`OpenViking` + `GraphRAG` Synthesis (`v0.6.0`)** | **Entity Resolution + `LazyGraphRAG` Budget-`q` + Dynamic Community Pruning + Covariates/Citations + Auto-Tune + 6-Cat Taxonomy + Cross-Turn `dedup_turns` + `TypedQuery`** | Canonicalizes duplicate aliases (`WAL` ↔ `Write-Ahead Log`) while protecting numbered versions (`Shard 1` ≠ `Shard 2`), prunes irrelevant Level-1 macro community subtrees top-down, emits bi-temporal Covariates & verifiable `[Data: Nodes (...); ...]` citations, auto-tunes corpus stopwords/ontology zero-LLM, protects historical `Event` memories from time decay across `wiki://user\|agent/memories/...`, cuts repeated multi-turn tokens **`80%`** via `dedup_turns`, commits `ov_wm_v2` + `memory_diff.json`, and decomposes multi-scope prompts across `Resource` + `Memory` + `Skill` |
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -157,9 +158,9 @@ flowchart TD
 <!-- BENCHMARKS -->
 ## Benchmarks
 
-Measured deterministically across **28 adversarial evaluation tracks** (`cargo run --release --bin agent-wiki-bench`) against standard harness baselines (`FlatBM25`, `HybridRRF`, `BinaryGraphPPR`). See the full `v1 → v19` iteration log in [docs/BENCHMARK_LOG.md](docs/BENCHMARK_LOG.md).
+Measured deterministically across **29 adversarial evaluation tracks** (`cargo run --release --bin agent-wiki-bench`) against standard harness baselines (`FlatBM25`, `HybridRRF`, `BinaryGraphPPR`). See the full `v1 → v20` iteration log in [docs/BENCHMARK_LOG.md](docs/BENCHMARK_LOG.md).
 
-| Track & Metric | FlatBM25 (FTS5-like) | HybridRRF (QMD-like) | BinaryGraphPPR (GraphRAG-like) | **`agent_wiki_rs` v0.5.0** |
+| Track & Metric | FlatBM25 (FTS5-like) | HybridRRF (QMD-like) | BinaryGraphPPR (GraphRAG-like) | **`agent_wiki_rs` v0.6.0** |
 |---|---:|---:|---:|---:|
 | **T1 — Multi-Hop Recall@5 / MRR / NDCG@10** | 44.4% / 0.173 / 0.275 | 47.2% / 0.179 / 0.272 | 80.6% / 0.319 / 0.516 | **100.0% / 0.944 / 0.961** |
 | **T1 — 3-Hop Hit@5 / Hub-Clean%** | 50.0% / 77.8% | 60.0% / 77.8% | 40.0% / 44.4% | **100.0% / 100.0%** |
@@ -196,6 +197,7 @@ Measured deterministically across **28 adversarial evaluation tracks** (`cargo r
 | **T26 — Hybrid Graph+RAG Fusion (Tri-Graph Chunks / PCST & PathRAG / 5-Domain Global / `Int8` HNSW 5K / Compound+BiTemp)** | 75.0% (Naive Chunks) | 40.0% (Local-Only) | — | **100% / 100% Bridge & Prune / 100% Global / 100% @ `34µs` (`8.3×`) / Exact** |
 | **T27 — 4-Bit Neural & Frontier IR (`Model2Vec-Q4` / `RaBitQ-4bit` HNSW 2.5K / `MUVERA` / `TemporalAnchor` / `MemR³` / `PageIndex` / `BMW`)** | — | — | — | **`6.40×` (`0.9976` cos) / 100% @ `51µs` (`5.57×`) / Top-1 / 100% / Exact / Tree / Exact (18 blk skip)** |
 | **T28 — `v0.5.0` Production Frontier (4-Bit `MaxSim` / `MemR³` SPO / Rich Code Bodies / `.rq4` Cache / Parallel Sync / Hot WAND)** | — | — | — | **Exact / 100.0% / Exact / Exact (`41µs` load) / Deterministic / Exact** |
+| **T29 — `v0.6.0` `OpenViking` + `Microsoft GraphRAG` Frontier (ER / `LazyGraphRAG`+`q` / DynComm Prune / Covariates+Citations / Auto-Tune / 6-Cat+Event / `dedup_turns` / `session commit` / `TypedQuery`)** | — | — | — | **Exact / Exact / `6` Pruned / Exact / Exact / Exact / `-80.0%` tok / Exact / 3-Scope Exact** |
 
 ### Real-World External Datasets, 4-Bit `Model2Vec` (`4.51 MB` RAM) & Live OpenAI Codex CLI A/B (`v0.5.0`)
 
@@ -251,7 +253,7 @@ bash benchmarks/run_live_codex_ab.sh /tmp/agent_wiki_ext_datasets /tmp/agent_wik
    ```sh
    cargo test
    ```
-4. Reproduce the full 28-track benchmark suite
+4. Reproduce the full 29-track benchmark suite
    ```sh
    cargo run --release --bin agent-wiki-bench
    ```
@@ -326,7 +328,11 @@ bash benchmarks/run_live_codex_ab.sh /tmp/agent_wiki_ext_datasets /tmp/agent_wik
 ./target/release/agent-wiki ingest-doc docs/architecture.md --title "Architecture RFC" --tags arch,core
 ./target/release/agent-wiki communities --limit 10
 ./target/release/agent-wiki graph-rag "What are the primary architectural risks across all domains?" --mode global --budget 700
-./target/release/agent-wiki graph-rag "Compare HnswIndex vs VfsIndex retrieval" --mode auto --budget 700
+./target/release/agent-wiki graph-rag "Compare HnswIndex vs VfsIndex retrieval" --mode auto --budget 700 --budget-q 24
+./target/release/agent-wiki resolve-entities
+./target/release/agent-wiki auto-tune --apply
+./target/release/agent-wiki plan-ask "Fix WAL checksum bug following my Rust preference and deploy skill" --budget 800
+./target/release/agent-wiki session-commit sess-01 chat.jsonl --project my_app --diff-out memory_diff.json
 ./target/release/agent-wiki user-model observe tooling::crates "Zero external Rust crates; std only."
 ./target/release/agent-wiki sleep-cycle --project my_app
 ./target/release/agent-wiki session-search "openssl linker error" 5 --success-only
@@ -347,7 +353,7 @@ bash benchmarks/run_live_codex_ab.sh /tmp/agent_wiki_ext_datasets /tmp/agent_wik
 
 ### MCP Server Integration
 
-`agent-wiki mcp` runs a built-in JSON-RPC 2.0 **Model Context Protocol (MCP)** stdio server exposing **36 tools** (`wiki_pack`, `wiki_search`, `wiki_retain`, `wiki_feedback`, `wiki_reflect`, `wiki_inspect`, `wiki_sync`, `wiki_ingest_transcript`, `wiki_lint`, `wiki_file_back`, `wiki_research`, `wiki_compile_wiki`, `wiki_topology`, `wiki_impact`, `wiki_shield`, `wiki_instinct`, `wiki_drift`, `wiki_skill_opt`, `wiki_package_skills`, `wiki_compress`, `wiki_retrieve_cached`, `wiki_dox_resolve`, `wiki_okf_export`, `wiki_wal_compact`, `wiki_watch_tick`, `wiki_block_edit`, `wiki_vfs`, `wiki_ask`, `wiki_cube`, `wiki_prefetch`, `wiki_turn_review`, `wiki_curate`, `wiki_evolve`, `wiki_self_improve`, `wiki_session_search`, `wiki_graph_rag`) with live evolved tool descriptions, $O(1)$ WAL durability, automatic file side-channel spillover, and reversible CCR cache.
+`agent-wiki mcp` runs a built-in JSON-RPC 2.0 **Model Context Protocol (MCP)** stdio server exposing **42 tools** (`wiki_pack` with automatic cross-turn `dedup_turns` via `session_id`, `wiki_search`, `wiki_retain`, `wiki_feedback`, `wiki_reflect`, `wiki_inspect`, `wiki_sync`, `wiki_ingest_transcript`, `wiki_lint`, `wiki_file_back`, `wiki_research`, `wiki_compile_wiki`, `wiki_topology`, `wiki_impact`, `wiki_shield`, `wiki_instinct`, `wiki_drift`, `wiki_skill_opt`, `wiki_package_skills`, `wiki_compress`, `wiki_retrieve_cached`, `wiki_dox_resolve`, `wiki_okf_export`, `wiki_wal_compact`, `wiki_watch_tick`, `wiki_block_edit`, `wiki_vfs`, `wiki_ask`, `wiki_cube`, `wiki_prefetch`, `wiki_turn_review`, `wiki_curate`, `wiki_evolve`, `wiki_self_improve`, `wiki_session_search`, `wiki_graph_rag`, `wiki_memr3`, `wiki_pageindex`, `wiki_resolve_entities`, `wiki_auto_tune`, `wiki_session_commit`, `wiki_plan_ask`) with live evolved tool descriptions, transparent 4-bit `Model2Vec`/`.rq4` auto-attach, $O(1)$ WAL durability, automatic file side-channel spillover, and reversible CCR cache.
 
 Drop it into **Claude Code**, **Codex CLI**, **OpenCode**, **Hermes Agent**, or **Oh My Pi**:
 
@@ -432,7 +438,8 @@ _For architectural specifications and mathematical derivations, see [docs/RESEAR
 - [x] Closed-Loop Self-Improvement OS: Online friction detector & proactive nudges (14d/30d stale skill lifecycle), `ACE` anti-collapse delta-playbook curator + `Dynamic Cheatsheet`, `GEPA`/Darwinian Pareto Archive with 2-parent crossover & Anti-Goodhart safety lock (skills, tool descriptions, core blocks), Subjective-Logic Dialectic `user_model`/`env_model` blocks, unified 6-phase `Sleep-Time Compute`, `Hermes` `FrozenSessionSnapshot` KV pinning, and cryptographic `EvolutionLedger` with non-clobbering surgical stacked rollback
 - [x] Bullet-level ACE credit assignment + utility-aware `L1`/`L2` prompt filtering, sub-millisecond cross-session `session_search` (`2.0 µs` @ 1K episodes + `observations.jsonl`), watermarked idempotent lifecycle hooks, trace-mined zero-config GEPA + 10-slot implicit correction detector, and 25,000-node coverage-gated pure-synonym scale (`3.31 ms` p50)
 - [x] Hybrid Graph+RAG Fusion: structural contextual document chunker + zero-LLM `Passages <-> Entities` bipartite Tri-Graph, pure-`std` `Int8`-quantized HNSW vector index (`100%` R@10 @ `25 µs`, `9.9×` vs exact), 2-phase `ArchRAG` attributed hierarchical communities + MMR Global/Dual/DRIFT search (`100%` vs `40%` local-only), `G-Retriever` `PCST` bridge recovery, `PathRAG` ascending-reliability flow pruning, and `KAG` compound sub-question decomposition
-- [x] 26-track comparative benchmark suite (incl. Track 26 Hybrid Graph+RAG Fusion, Track 25 autonomous loop & 25K scale, Track 24 `Evo-Memory` 50-task lifelong self-improvement & Track 23 adversarial 2K-node OS-context stress) scaling to 25,000+ nodes & 36-tool MCP server (schema v7)
+- [x] `v0.6.0` `OpenViking` + `Microsoft GraphRAG` Synthesis: Cross-turn `dedup_turns` (`-80%` repeat-turn tokens), Two-Phase `session commit` (`ov_wm_v2` + `memory_diff.json`), 6-Category `User`/`Agent` Memory Taxonomy + Event time-decay protection, Composite 3-Scope `TypedQuery` Planner, Deterministic Entity Resolution (`WAL` ↔ `Write-Ahead Log`), `LazyGraphRAG` lowercase noun-phrase extraction + relevance budget `q`, Top-Down Dynamic Community Selection subtree pruning, Structured Bi-Temporal Covariate Claims + verifiable `[Data: Nodes (...); ...]` citations, and Zero-LLM Corpus Auto-Tuning (`auto-tune`)
+- [x] 29-track comparative benchmark suite scaling to 25,000+ nodes & 42-tool MCP server (schema v7)
 - [ ] Optional TLS (`https://`) feature flag for remote OpenAI/Anthropic embedding & extraction APIs
 - [ ] Published crates.io release & Homebrew tap formula for one-line global installs
 
@@ -490,8 +497,8 @@ Design ideas and algorithmic inspirations synthesized from across the AI agent &
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- MARKDOWN LINKS & IMAGES -->
-[release-shield]: https://img.shields.io/badge/version-v0.5.0-F97316?style=for-the-badge
-[release-url]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.5.0
+[release-shield]: https://img.shields.io/badge/version-v0.6.0-F97316?style=for-the-badge
+[release-url]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.6.0
 [repo-url]: https://github.com/aswin402/agent_wiki_rs
 [zero-deps-shield]: https://img.shields.io/badge/dependencies-0_crates-10B981?style=for-the-badge
 [contributors-shield]: https://img.shields.io/github/contributors/aswin402/agent_wiki_rs.svg?style=for-the-badge

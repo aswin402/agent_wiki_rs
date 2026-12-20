@@ -219,6 +219,18 @@ pub fn node_vfs_uri(node: &Node) -> String {
     let slug = slugify(&node.title);
     let unique_slug = format!("{slug}_n{}", node.id.raw());
 
+    if let Some(cat) = node.memory_category {
+        let root_ns = if cat.is_user_scoped() {
+            "user"
+        } else {
+            "agent"
+        };
+        return format!(
+            "wiki://{root_ns}/memories/{}/{scope}/{unique_slug}",
+            cat.as_str()
+        );
+    }
+
     match node.kind {
         NodeKind::Skill => format!("wiki://skills/{scope}/{unique_slug}"),
         NodeKind::Workflow => format!("wiki://workflows/{scope}/{unique_slug}"),

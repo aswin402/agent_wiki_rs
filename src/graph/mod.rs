@@ -2,6 +2,7 @@
 
 pub mod belief_revision;
 pub mod communities;
+pub mod entity_resolution;
 pub mod store;
 pub mod topology;
 
@@ -9,7 +10,12 @@ pub use belief_revision::{
     ConflictAlert, RetainAction, RetainOutcome, active_conflicts, contract_node, retain_node,
 };
 pub use communities::{
-    CommunityConfig, CommunityHierarchy, CommunityReport, build_attributed_community_hierarchy,
+    CommunityConfig, CommunityHierarchy, CommunityReport, DynamicCommunitySelection,
+    build_attributed_community_hierarchy,
+};
+pub use entity_resolution::{
+    EntityMergeRecord, EntityResolutionConfig, EntityResolutionReport, jaro_winkler,
+    match_entity_titles, resolve_duplicate_entities, resolve_entity_surface_form,
 };
 pub use store::{EpisodeOutcome, EpisodeRecord, HypergraphStore, LogEntry};
 pub use topology::{

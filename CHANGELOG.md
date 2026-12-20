@@ -6,6 +6,37 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.6.0] - 2026-12-20
+
+Major **`OpenViking` + `Microsoft GraphRAG` Synthesis Release** — adding **8 zero-LLM pure-`std` algorithmic capabilities** inspired by `volcengine/OpenViking` and `microsoft/graphrag` (`LazyGraphRAG`, `FastGraphRAG`, `Dynamic Community Selection`, `Covariates`, `prompt-tune`), expanding the MCP server to **42 tools** with automatic multi-turn cross-turn context deduplication, adding **4 new CLI commands** & **2 new Web API routes**, and shipping **Track 29** across **84 unit & integration tests** — all in **100% pure-`std` safe Rust** (`unsafe_code = "forbid"`, **0 external crates**).
+
+### ✨ New `OpenViking` + `Microsoft GraphRAG` Capabilities
+
+- **Cross-Turn Context Deduplication (`dedup_turns`) + Two-Phase `session commit` & `memory_diff.json` (`src/retrieval/packer.rs`, `src/io/session_commit.rs`, CLI `session-commit`, MCP `wiki_pack` + `wiki_session_commit`)**
+  - Added `SessionContextWindow` and `pack_context_dedup` collapsing `L1`/`L2` entries already emitted within the last `dedup_turns` turns (default `4`) down to compact 1-line `L0` reference pointers (`[in-context @ turn T] ...`) while refreshing full content automatically once the window expires — saving **`80.0%` tokens on repeated turns** in Track 29 and automatically active in MCP `wiki_pack` whenever `session_id` is passed.
+  - Added `commit_session` (Phase 1 synchronous lossless transcript archive under `wiki://episodes/...`, Phase 2 `ov_wm_v2` structured working-memory compression + 6-category AGM memory distillation + deterministic Entity Resolution + deterministic `memory_diff.json` audit document).
+- **6-Category `User` / `Agent` Memory Taxonomy + Sigmoid Active-Count Hotness + Event Time-Decay Protection (`src/model/node.rs`, `src/retrieval/vfs.rs`, `src/retrieval/cognitive.rs`, `src/io/persistence.rs`)**
+  - Added `MemoryCategory::{Profile, Preference, Entity, Event, Case, Pattern}` routing categorized nodes into `wiki://user/memories/{profile|preferences|entities|events}/{scope}/{slug}` vs `wiki://agent/memories/{cases|patterns}/{scope}/{slug}` (100% backward-compatible with v1–v7 snapshots and uncategorized nodes).
+  - Upgraded cognitive activation (`ActrTrace::hotness_activation` / `Node::cognitive_activation`) with sigmoid active-count hotness and automatic **Event/Profile time-decay protection** so historical milestones stay recallable even at `dt = 10,000,000`.
+- **Composite Multi-Scope Query Planner (`IntentAnalyzer` -> `TypedQuery[]`) (`src/retrieval/auto_router.rs`, CLI `plan-ask`, MCP `wiki_plan_ask`)**
+  - Added `QueryTargetScope::{Resource, Memory, Skill}`, `TypedQuery`, `plan_typed_queries`, and `run_planned_ask` deterministically decomposing multi-faceted prompts (e.g., `"Fix WAL checksum bug following my Rust preference and compaction runbook skill"`) across `Resource`, `Memory`, and `Skill` VFS lanes and fusing deduplicated hits under a strict token budget.
+- **Zero-LLM Deterministic Entity Resolution & Alias Canonicalization (`src/graph/entity_resolution.rs`, `src/ingest/chunker.rs`, CLI `resolve-entities`, MCP `wiki_resolve_entities`)**
+  - Canonicalizes duplicate conceptual `Entity` nodes (`WAL` ↔ `Write-Ahead Log`, `Microsoft Corp` ↔ `Microsoft`, singular/plural variants) via Jaro-Winkler + character-trigram cosine + acronym initialism matching, preferring expanded clean canonical titles, rewiring all incident hyperedges onto canonical survivors, attaching searchable aliases, and **strictly refusing to merge distinct numbered versions** (`Shard 1` vs `Shard 2`).
+- **`LazyGraphRAG` Multi-Word Lowercase Noun-Phrase Co-Occurrence + Top-Down Dynamic Community Selection + Relevance Budget `q` (`src/ingest/chunker.rs`, `src/graph/communities.rs`, `src/retrieval/graph_rag.rs`, CLI `graph-rag --budget-q`)**
+  - Added Stage 3C `extract_lowercase_noun_phrases` capturing multi-word lowercase domain concepts (`crash recovery journal`, `snapshot compaction`) without LLM calls.
+  - Upgraded Level-1 macro community aggregation with attributed tag affinity and added `CommunityHierarchy::select_communities_dynamic(query, top_k, relevance_budget_q)` pruning irrelevant Level-1 macro branches before ever scoring their Level-0 children (`6` irrelevant sub-communities pruned in Track 29) and bounding DRIFT iterative deepening strictly within `relevance_budget_q`.
+- **Structured Bi-Temporal Covariate Claims + Verifiable Inline Citations (`src/retrieval/graph_rag.rs`, `src/retrieval/deep_research.rs`, Web `/api/covariates`)**
+  - Surfaces entity-bound `CovariateClaim` tables (`subject`, `predicate`, `value`, epistemic status, Subjective Logic belief, `valid_from`, `source_loc`) inside `GraphRagResult` and appends verifiable inline provenance footers (`[Data: Nodes (...); Communities (...); Claims (...)]`) across both Hybrid Graph+RAG and 3-pass `DeepResearch`.
+- **Zero-LLM Corpus Auto-Tuning (`src/evolve/auto_tune.rs`, CLI `auto-tune [--apply]`, MCP `wiki_auto_tune`, Web `/api/auto-tune`)**
+  - Pure-`std` `GraphRAG prompt-tune` equivalent that samples the hypergraph to discover corpus-specific hub stopwords (`df >= 28%`), domain entity categories, `child is_a parent` `OntologySchema` edges, entity alias candidates, and recommended retrieval hyperparameters (`relevance_budget_q`, `hnsw_ef_search`, `block_max_wand_active`), with optional non-destructive `--apply`.
+
+### 📊 Verification & 29-Track Benchmark Results (`v0.6.0`)
+
+- **Track 29 (`v0.6.0` `OpenViking` + `Microsoft GraphRAG` Frontier):** Entity Resolution `exact=true` | `LazyGraphRAG` NP + Budget-`q` `true` | Dynamic Communities Pruned **`6`** | Covariates + Inline Citations `true` | Zero-LLM `auto-tune` `true` | 6-Cat VFS + Event Time-Decay Protection `true` | Cross-Turn `dedup_turns` Token Savings **`80.0%`** | Two-Phase `session commit` + `memory_diff.json` `true` | Composite 3-Scope `TypedQuery` `true`.
+- **84 unit & integration tests** (`68` unit + `16` integration) and **all 29 benchmark tracks** passing (`25K`-node search p50 **`1.14 ms`**, 0 regressions) with zero `clippy::pedantic` or `rustdoc` warnings and `AgentShield` `PASS (clean)`.
+
+---
+
 ## [0.5.0] - 2026-12-20
 
 Major **Production & Frontier Release** — pushing real-world `LoCoMo` (`64.8% → 66.5%`), `LongMemEval` (`88.9% → 89.1%`), adversarial abstention (`LoCoMo Cat 5` `0% → 33.4%`, `LongMemEval _abs` `20.0% → 36.7%`), live OpenAI Codex CLI codebase token savings (`-1.8% → -20.4%`, `11.3×` lift via rich symbol bodies), live multi-session self-improvement (`0% → 100%` pass, `-84.1%` tokens), persistent `< 5 ms` `.rq4` 4-bit HNSW caching, pure-`std` multi-threaded sync, hot-path `Block-Max WAND` (`25K`-node search p50 `2.92 ms → 1.09 ms`), one-command harness `setup`/`doctor`, and automated GitHub Actions CI & cross-platform Release workflows — all in **100% pure-`std` safe Rust** (`unsafe_code = "forbid"`, **0 external crates**).

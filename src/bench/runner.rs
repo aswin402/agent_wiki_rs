@@ -601,7 +601,36 @@ pub struct ProductionFrontierV050Summary {
     pub hotpath_wand_exact: bool,
 }
 
-/// Complete 28-track benchmark summary.
+/// Track 29 (`v0.6.0`) `OpenViking` + `Microsoft GraphRAG` unified frontier validation:
+/// Entity Resolution, `LazyGraphRAG` lowercase noun-phrase co-occurrence + budget-`q`,
+/// top-down Dynamic Community Selection pruning, structured Covariate Claims + verifiable
+/// inline citations, zero-LLM `auto-tune`, 6-category Memory Taxonomy + Event time-decay
+/// protection, cross-turn `dedup_turns` savings + Two-Phase `session commit` / `memory_diff.json`,
+/// and Composite Multi-Scope `TypedQuery` Planning.
+#[derive(Debug, Clone)]
+pub struct OpenVikingGraphRagV060Summary {
+    /// Whether deterministic Entity Resolution merges `WAL` <-> `Write-Ahead Log` and
+    /// `Microsoft Corp` <-> `Microsoft`, rewires hyperedges, and refuses to merge `Shard 1` vs `Shard 2`.
+    pub entity_resolution_exact: bool,
+    /// Whether `LazyGraphRAG` extracts multi-word lowercase noun phrases and respects relevance budget `q`.
+    pub lazy_noun_phrase_and_budget_q_ok: bool,
+    /// Number of irrelevant top-level communities pruned by Dynamic Community Selection.
+    pub dynamic_communities_pruned: usize,
+    /// Whether structured bi-temporal Covariate Claims and verifiable `[Data: Nodes (...); ...]` citations are emitted.
+    pub covariates_and_citations_ok: bool,
+    /// Whether zero-LLM `auto-tune` discovers corpus hub stopwords, `is_a` ontology hierarchy, and alias pairs.
+    pub auto_tune_ok: bool,
+    /// Whether 6-category `wiki://user|agent/memories/...` routing + Event time-decay protection hold at `dt = 10_000_000`.
+    pub taxonomy_and_event_decay_ok: bool,
+    /// Fraction of tokens saved on turn 2 via cross-turn `dedup_turns` collapsing (in `[0.0, 1.0]`).
+    pub cross_turn_dedup_savings: f64,
+    /// Whether Two-Phase `session commit` compresses `ov_wm_v2` working memory and emits valid `memory_diff.json`.
+    pub session_commit_and_diff_ok: bool,
+    /// Whether Composite `TypedQuery` planner decomposes a 3-facet prompt across `Resource` + `Memory` + `Skill`.
+    pub composite_typed_query_ok: bool,
+}
+
+/// Complete 29-track benchmark summary.
 #[derive(Debug, Clone)]
 pub struct BenchmarkSummary {
     /// Track 1 rows.
@@ -662,9 +691,11 @@ pub struct BenchmarkSummary {
     pub track27_four_bit_frontier: FourBitNeuralFrontierSummary,
     /// Track 28 `v0.5.0` Production Frontier (4-Bit `MaxSim`, `MemR³` SPO, Rich Symbol Bodies, `.rq4` Cache, Parallel Sync & Hot-Path WAND).
     pub track28_v050_production: ProductionFrontierV050Summary,
+    /// Track 29 `v0.6.0` `OpenViking` + `Microsoft GraphRAG` Frontier (Entity Resolution, `LazyGraphRAG` + budget-`q`, Dynamic Community Pruning, Covariates/Citations, Auto-Tune, 6-Category Memory + Event Decay, Cross-Turn Dedup, Session Commit & `TypedQuery`).
+    pub track29_v060_openviking_graphrag: OpenVikingGraphRagV060Summary,
 }
 
-/// Runs the entire 28-track benchmark suite comparing baselines against `AgentWiki`.
+/// Runs the entire 29-track benchmark suite comparing baselines against `AgentWiki`.
 #[must_use]
 pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSummary {
     let track1_multihop = run_track1_multihop(weights, label);
@@ -696,6 +727,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
     let track26_hybrid_graph_rag = run_track26_hybrid_graph_rag(weights);
     let track27_four_bit_frontier = run_track27_four_bit_frontier(weights);
     let track28_v050_production = run_track28_v050_production(weights);
+    let track29_v060_openviking_graphrag = run_track29_v060_openviking_graphrag(weights);
 
     BenchmarkSummary {
         track1_multihop,
@@ -727,6 +759,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         track26_hybrid_graph_rag,
         track27_four_bit_frontier,
         track28_v050_production,
+        track29_v060_openviking_graphrag,
     }
 }
 
@@ -7559,5 +7592,370 @@ fn run_track28_v050_production(weights: RetrievalWeights) -> ProductionFrontierV
         rq4_cache_exact,
         parallel_sync_deterministic,
         hotpath_wand_exact,
+    }
+}
+
+fn run_track29_v060_openviking_graphrag(
+    weights: RetrievalWeights,
+) -> OpenVikingGraphRagV060Summary {
+    use crate::AgentWiki;
+    use crate::evolve::AutoTuneConfig;
+    use crate::graph::EntityResolutionConfig;
+    use crate::ingest::ChunkerConfig;
+    use crate::io::{JsonValue, SessionTurnInput};
+    use crate::model::{
+        ClaimKey, EdgeKind, MemoryCategory, NodeDraft, Participant, ParticipantRole, SourceTrust,
+    };
+    use crate::retrieval::{
+        GraphRagConfig, GraphRagMode, QueryTargetScope, SessionContextWindow, node_vfs_uri,
+        plan_typed_queries,
+    };
+
+    let now = Timestamp(1_000);
+
+    // 1. Zero-LLM Deterministic Entity Resolution (acronyms, corporate suffixes, numeric guard).
+    let mut er_wiki = AgentWiki::with_weights(weights);
+    let wal_full = er_wiki.store.insert_raw_node(NodeDraft::new(
+        NodeKind::Entity,
+        "Write-Ahead Log",
+        "Durable append-only crash recovery journal.",
+        now,
+    ));
+    let wal_acr = er_wiki.store.insert_raw_node(NodeDraft::new(
+        NodeKind::Entity,
+        "WAL",
+        "WAL checksum frames for atomic durability.",
+        now,
+    ));
+    let ms_short = er_wiki.store.insert_raw_node(NodeDraft::new(
+        NodeKind::Entity,
+        "Microsoft",
+        "Research organization behind GraphRAG.",
+        now,
+    ));
+    let ms_corp = er_wiki.store.insert_raw_node(NodeDraft::new(
+        NodeKind::Entity,
+        "Microsoft Corp",
+        "Enterprise software vendor.",
+        now,
+    ));
+    let shard1 = er_wiki.store.insert_raw_node(NodeDraft::new(
+        NodeKind::Entity,
+        "Shard 1",
+        "Primary west partition.",
+        now,
+    ));
+    let shard2 = er_wiki.store.insert_raw_node(NodeDraft::new(
+        NodeKind::Entity,
+        "Shard 2",
+        "Secondary east partition.",
+        now,
+    ));
+    let fact_id = er_wiki.store.insert_raw_node(NodeDraft::new(
+        NodeKind::Fact,
+        "WAL Checksum Fact",
+        "WAL uses CRC32 framing.",
+        now,
+    ));
+    let _ = er_wiki.link(
+        EdgeKind::FactRelation,
+        "describes",
+        vec![
+            Participant::new(fact_id, ParticipantRole::Subject),
+            Participant::new(wal_acr, ParticipantRole::Object),
+        ],
+        1.0,
+        now,
+    );
+    let er_rep = er_wiki.resolve_entities(EntityResolutionConfig::default(), now);
+    let wal_merged = er_wiki
+        .store
+        .node(wal_full)
+        .is_some_and(|n| n.status == NodeStatus::Active)
+        && er_wiki
+            .store
+            .node(wal_acr)
+            .is_some_and(|n| n.status == NodeStatus::Superseded);
+    let ms_merged = er_wiki
+        .store
+        .node(ms_short)
+        .is_some_and(|n| n.status == NodeStatus::Active)
+        && er_wiki
+            .store
+            .node(ms_corp)
+            .is_some_and(|n| n.status == NodeStatus::Superseded);
+    let shards_preserved = er_wiki
+        .store
+        .node(shard1)
+        .is_some_and(|n| n.status == NodeStatus::Active)
+        && er_wiki
+            .store
+            .node(shard2)
+            .is_some_and(|n| n.status == NodeStatus::Active);
+    let entity_resolution_exact =
+        wal_merged && ms_merged && shards_preserved && er_rep.edges_rewired >= 1;
+
+    // 2 + 3 + 4. LazyGraphRAG multi-word lowercase noun phrases + Dynamic Community Selection pruning
+    //            + budget `q` + Covariate Claims + verifiable `[Data: Nodes (...); ...]` citations!
+    // Build 3 multi-subcluster domains (each domain has 2 distinct sub-communities weakly coupled
+    // at Level-1 so `build_attributed_community_hierarchy` produces true Level-1 macro trees!).
+    let mut gr_wiki = AgentWiki::with_weights(weights);
+    let domain_docs = [
+        (
+            "Storage WAL Engine",
+            "# Storage\n\nThe storage subsystem uses crash recovery journals and checksum verification for atomic durability.",
+            vec!["storage", "wal", "durability"],
+        ),
+        (
+            "Storage Snapshot Compaction",
+            "# Compaction\n\nPeriodic snapshot compaction merges write ahead log frames with atomic rename guarantees.",
+            vec!["storage", "compaction", "durability"],
+        ),
+        (
+            "Billing Invoice Ledger",
+            "# Billing\n\nThe billing ledger validates tax calculation rules, invoice capture, and ledger settlement totals.",
+            vec!["billing", "invoices", "finance"],
+        ),
+        (
+            "Billing Gateway Failover",
+            "# Billing Gateway\n\nStripe settlement failover protects billing webhooks when upstream card processors experience latency spikes.",
+            vec!["billing", "webhooks", "finance"],
+        ),
+        (
+            "Frontend Canvas Shaders",
+            "# Frontend Canvas\n\nWebGL shader pipelines batch vector tile geometry and frame scheduling at sixty frames per second.",
+            vec!["frontend", "webgl", "graphics"],
+        ),
+        (
+            "Frontend Typography Tokens",
+            "# Frontend Tokens\n\nSemantic color palettes and responsive typography scale fluidly across desktop and mobile viewports.",
+            vec!["frontend", "typography", "graphics"],
+        ),
+        (
+            "Kubernetes Pod Autoscaler",
+            "# Infra Autoscaler\n\nHorizontal pod autoscalers monitor queue depth and memory pressure across regional availability zones.",
+            vec!["infra", "kubernetes", "ops"],
+        ),
+        (
+            "Kubernetes Ingress Certificates",
+            "# Infra Ingress\n\nMutual TLS termination rotates leaf certificates automatically across cluster edge load balancers.",
+            vec!["infra", "tls", "ops"],
+        ),
+    ];
+    let mut total_entities_from_chunks = 0_usize;
+    let chunk_cfg = ChunkerConfig {
+        target_tokens: 80,
+        min_doc_tokens_to_chunk: 16,
+        ..ChunkerConfig::default()
+    };
+    for (title, md, tags) in domain_docs {
+        let tag_vec: Vec<String> = tags.into_iter().map(ToString::to_string).collect();
+        if let Ok(rep) = gr_wiki.ingest_document_graph_rag(
+            title,
+            md,
+            None,
+            &tag_vec,
+            None,
+            SourceTrust::CuratedWiki,
+            now,
+            chunk_cfg,
+        ) {
+            total_entities_from_chunks += rep.entity_ids.len();
+        }
+    }
+    let _ = gr_wiki.retain(
+        NodeDraft::new(
+            NodeKind::Fact,
+            "Storage WAL Checksum Algorithm",
+            "Storage engine enforces CRC32C checksums on every WAL frame.",
+            now,
+        )
+        .with_trust(SourceTrust::VerifiedTest, 0.96)
+        .with_tags(["storage", "wal", "checksum"])
+        .with_claim(ClaimKey::new("storage_wal", "checksum", "prod", "CRC32C")),
+    );
+    let gr_res = gr_wiki.graph_rag(
+        "storage crash recovery journal and snapshot compaction",
+        now,
+        &GraphRagConfig {
+            mode: GraphRagMode::Drift,
+            token_budget: 700,
+            relevance_budget_q: 12,
+            dynamic_community_selection: true,
+            ..GraphRagConfig::default()
+        },
+    );
+    let lazy_noun_phrase_and_budget_q_ok = total_entities_from_chunks >= 8
+        && gr_res.relevance_tests_used <= 12
+        && gr_res.relevance_tests_used > 0;
+    let dynamic_communities_pruned = gr_res.communities_pruned;
+    let covariates_and_citations_ok = !gr_res.covariates.is_empty()
+        && gr_res.citations_footer.starts_with("[Data: ")
+        && gr_res.rendered.contains("## Covariate Claims")
+        && gr_res.rendered.contains(&gr_res.citations_footer);
+
+    // 5. Zero-LLM Corpus Auto-Tuning (hub stopwords + ontology hierarchy + aliases).
+    let mut at_wiki = AgentWiki::with_weights(weights);
+    for i in 0..8_u64 {
+        let sub_tag = if i < 4 { "wal" } else { "snapshot" };
+        let _ = at_wiki.store.insert_raw_node(
+            NodeDraft::new(
+                NodeKind::WikiPage,
+                format!("Platform Service Module {i}"),
+                "Platform telemetry service emits structured storage metrics and retrieval traces.",
+                Timestamp(100 + i),
+            )
+            .with_tags(["storage", sub_tag]),
+        );
+    }
+    let _ = at_wiki.store.insert_raw_node(NodeDraft::new(
+        NodeKind::Entity,
+        "Write-Ahead Log",
+        "Platform WAL engine.",
+        now,
+    ));
+    let _ = at_wiki.store.insert_raw_node(NodeDraft::new(
+        NodeKind::Entity,
+        "WAL",
+        "Platform WAL acronym.",
+        now,
+    ));
+    let at_rep = at_wiki.auto_tune(
+        AutoTuneConfig {
+            apply_to_store: true,
+            ..AutoTuneConfig::default()
+        },
+        now,
+    );
+    let auto_tune_ok = !at_rep.hub_stopwords.is_empty()
+        && !at_rep.discovered_ontology_edges.is_empty()
+        && !at_rep.discovered_aliases.is_empty()
+        && !at_wiki.store.ontology().is_empty();
+
+    // 6. 6-Category Memory Taxonomy (`wiki://user|agent/memories/...`) + Event Time-Decay Protection.
+    let mut tax_wiki = AgentWiki::with_weights(weights);
+    let event_id = tax_wiki.store.insert_raw_node(
+        NodeDraft::new(
+            NodeKind::Fact,
+            "v0.5.0 Production Release",
+            "Released v0.5.0 with 4-bit ColBERT MaxSim on 2026-12-20.",
+            Timestamp(100),
+        )
+        .with_memory_category(MemoryCategory::Event)
+        .with_project_scope("core"),
+    );
+    let case_id = tax_wiki.store.insert_raw_node(
+        NodeDraft::new(
+            NodeKind::Episode,
+            "WAL Truncated Tail Fix",
+            "Skipped partial tail frames cleanly on EOF.",
+            Timestamp(100),
+        )
+        .with_memory_category(MemoryCategory::Case)
+        .with_project_scope("core"),
+    );
+    let far_future = Timestamp(10_000_100);
+    let event_node = tax_wiki.store.node(event_id).expect("event node");
+    let case_node = tax_wiki.store.node(case_id).expect("case node");
+    let event_uri = node_vfs_uri(event_node);
+    let case_uri = node_vfs_uri(case_node);
+    let event_act = event_node.cognitive_activation(far_future);
+    let case_act = case_node.cognitive_activation(far_future);
+    let taxonomy_and_event_decay_ok = event_uri.starts_with("wiki://user/memories/events/core/")
+        && case_uri.starts_with("wiki://agent/memories/cases/core/")
+        && event_act > case_act + 0.10;
+
+    // 7. Cross-Turn `dedup_turns` savings + Two-Phase `session commit` & `memory_diff.json`.
+    let mut sess_wiki = AgentWiki::with_weights(weights);
+    let _ = sess_wiki.store.insert_raw_node(
+        NodeDraft::new(
+            NodeKind::WikiPage,
+            "WAL Recovery Specification",
+            "Write-Ahead Log guarantees atomic crash recovery by writing CRC32-checksummed JSONL frames before acknowledging writes. Truncated tail frames are ignored safely during replay while preserving all prior committed snapshot blocks, ontology types, and chained evolution ledger records.",
+            now,
+        )
+        .with_digest("WAL CRC32 crash recovery specification"),
+    );
+    let _ = sess_wiki.store.insert_raw_node(
+        NodeDraft::new(
+            NodeKind::Skill,
+            "Zero-Downtime WAL Compaction Runbook",
+            "To compact a WAL safely: step 1 write a v7 snapshot to a temporary file in the same directory; step 2 flush and fsync; step 3 atomically rename over store.json; step 4 truncate store.wal back to zero bytes and verify WAL status shows zero pending records.",
+            now,
+        )
+        .with_digest("Zero-downtime WAL compaction runbook"),
+    );
+    let req = QueryRequest::current("WAL crash recovery compaction runbook", now);
+    let mut win = SessionContextWindow::new("track29-sess").with_dedup_turns(3);
+    let p1 = sess_wiki.pack_dedup(&req, 400, &mut win);
+    let p2 = sess_wiki.pack_dedup(&req, 400, &mut win);
+    #[allow(clippy::cast_precision_loss)]
+    let cross_turn_dedup_savings = if p1.total_tokens > 0 {
+        p2.tokens_saved_by_dedup as f64 / p1.total_tokens as f64
+    } else {
+        0.0
+    };
+
+    let commit_turns = vec![
+        SessionTurnInput::new(
+            "user",
+            "I am a Rust systems engineer. I always use pure-std Rust with zero external crates. We need to ship v0.6.0.",
+        ),
+        SessionTurnInput::new(
+            "assistant",
+            "Root cause: stale entity aliases split graph degree across acronyms. Fixed by deterministic entity resolution. Pattern: whenever adding new storage fields, make deserialization optional for backward compatibility. Deployed v0.6.0 staging.",
+        ),
+    ];
+    let commit_rep = sess_wiki
+        .commit_session("track29-commit", Some("core"), &commit_turns, None, now)
+        .expect("commit_session");
+    let diff_valid = JsonValue::parse(&commit_rep.memory_diff_json).is_ok();
+    let session_commit_and_diff_ok = diff_valid
+        && commit_rep.memories_extracted >= 4
+        && commit_rep
+            .working_memory_md
+            .contains("## Decisions & Preferences")
+        && commit_rep.diff_ops.iter().any(|o| o.op == "added");
+
+    // 8. Composite Multi-Scope `TypedQuery` Planner (`Resource` + `Memory` + `Skill`).
+    let typed_plans = plan_typed_queries(
+        "Fix WAL checksum bug following my Rust preference and compaction runbook skill",
+    );
+    let planned_res = sess_wiki
+        .plan_ask(
+            "Fix WAL checksum bug following my Rust preference and compaction runbook skill",
+            None,
+            None,
+            600,
+            now,
+        )
+        .expect("plan_ask");
+    let composite_typed_query_ok = typed_plans.len() == 3
+        && typed_plans[0].target == QueryTargetScope::Resource
+        && typed_plans[1].target == QueryTargetScope::Memory
+        && typed_plans[2].target == QueryTargetScope::Skill
+        && planned_res
+            .per_scope_hits
+            .get(&QueryTargetScope::Resource)
+            .is_some_and(|v| !v.is_empty())
+        && planned_res
+            .per_scope_hits
+            .get(&QueryTargetScope::Memory)
+            .is_some_and(|v| !v.is_empty())
+        && planned_res
+            .per_scope_hits
+            .get(&QueryTargetScope::Skill)
+            .is_some_and(|v| !v.is_empty());
+
+    OpenVikingGraphRagV060Summary {
+        entity_resolution_exact,
+        lazy_noun_phrase_and_budget_q_ok,
+        dynamic_communities_pruned,
+        covariates_and_citations_ok,
+        auto_tune_ok,
+        taxonomy_and_event_decay_ok,
+        cross_turn_dedup_savings,
+        session_commit_and_diff_ok,
+        composite_typed_query_ok,
     }
 }

@@ -487,6 +487,22 @@ fn render_dossier_markdown(store: &HypergraphStore, input: &DossierRenderInput<'
     }
 
     let _ = writeln!(out, "\n## Knowledge Subgraph\n\n```mermaid\n{mermaid}```\n");
+
+    // Verifiable structured GraphRAG provenance footer (`[Data: Nodes (...); Citations (...)]`).
+    let node_refs: Vec<String> = packet
+        .entries
+        .iter()
+        .take(10)
+        .map(|e| e.node_id.to_string())
+        .collect();
+    if !node_refs.is_empty() {
+        let _ = writeln!(
+            out,
+            "[Data: Nodes ({}); Citations ({})]",
+            node_refs.join(", "),
+            citations.len()
+        );
+    }
     out
 }
 

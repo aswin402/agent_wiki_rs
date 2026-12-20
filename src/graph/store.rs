@@ -519,6 +519,7 @@ impl HypergraphStore {
             extra_frontmatter: draft.extra_frontmatter,
             access: draft.access,
             expires_at: draft.expires_at,
+            memory_category: draft.memory_category,
             version: 1,
         };
         self.nodes.insert(id, node);

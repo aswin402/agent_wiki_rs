@@ -20,7 +20,8 @@ pub mod vector_index;
 pub mod vfs;
 
 pub use auto_router::{
-    AutoAskReport, IntentClassification, SearchIntent, auto_ask, classify_query_intent,
+    AutoAskReport, IntentClassification, PlannedQueryResult, QueryTargetScope, ScopedHit,
+    SearchIntent, TypedQuery, auto_ask, classify_query_intent, plan_typed_queries, run_planned_ask,
 };
 pub use cognitive::{QueryRequest, RetrievalEngine, RetrievalResult, RetrievalWeights, ScoredNode};
 pub use compressor::{
@@ -28,8 +29,8 @@ pub use compressor::{
 };
 pub use deep_research::{DeepResearchConfig, DeepResearchDossier, run_deep_research};
 pub use graph_rag::{
-    GraphRagConfig, GraphRagMode, GraphRagResult, decompose_compound_query, run_graph_rag,
-    select_graph_rag_mode,
+    CovariateClaim, GraphRagConfig, GraphRagMode, GraphRagResult, decompose_compound_query,
+    run_graph_rag, select_graph_rag_mode,
 };
 pub use lexical::{Embedder, LexicalIndex, NoopEmbedder};
 pub use memr3::{
@@ -37,7 +38,10 @@ pub use memr3::{
     assess_evidence_abstention, run_memr3, run_memr3_with_embedder,
 };
 pub use model2vec::{Model2VecModel, Q4_GROUP_SIZE};
-pub use packer::{ContextPacket, PackedEntry, PackerConfig, pack_context, pack_context_for_agent};
+pub use packer::{
+    ContextPacket, PackedEntry, PackerConfig, SessionContextWindow, pack_context,
+    pack_context_dedup, pack_context_for_agent,
+};
 pub use pageindex::{PageIndexHit, PageIndexSearchResult, PageIndexTree, PageSectionNode};
 pub use semantic::{LocalSemanticIndex, SEMANTIC_DIM};
 pub use session_search::{

@@ -16,8 +16,8 @@ pub use blocks::{
 pub use edge::{EdgeKind, Hyperedge, Participant, ParticipantRole};
 pub use id::{EdgeId, EpisodeId, NodeId, Timestamp};
 pub use node::{
-    AccessPolicy, AccessVisibility, ActrTrace, BanditStats, ClaimKey, Node, NodeDraft, NodeKind,
-    NodeStatus, ResolutionTier, RoutingMode, TierContent,
+    AccessPolicy, AccessVisibility, ActrTrace, BanditStats, ClaimKey, MemoryCategory, Node,
+    NodeDraft, NodeKind, NodeStatus, ResolutionTier, RoutingMode, TierContent,
 };
 pub use ontology::{AllowedRelation, OntologySchema, OntologyType, OntologyViolation};
 pub use temporal::{BiTemporal, TemporalQuery};

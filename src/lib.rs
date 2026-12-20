@@ -29,30 +29,31 @@ use std::path::Path;
 
 use crate::error::Result;
 use crate::evolve::{
-    AbEvalConfig, AbEvalReport, CurationReport, DialecticSyncReport, DreamConfig, DreamReport,
-    DriftConfig, DriftReport, EpisodeFeedback, EvalCase, EvalSuiteReport, EvolutionEvalCase,
-    EvolutionTarget, ExternalDatasetReport, ExternalQaCase, ExternalQaEvalReport, FeedbackSummary,
-    FileBackOutcome, FileBackRequest, FrozenSessionSnapshot, GateDecision, GepaConfig,
-    GepaEvolutionReport, InstinctConfig, InstinctDecayReport, InstinctEvolveReport,
-    InstinctObservationOutcome, LedgerActionOutcome, LintConfig, LintReport, LiveAbConfig,
-    LiveAbReport, LiveAbTask, MetaTuneReport, NudgeConfig, PairedObservation, PlaybookDelta,
-    PreferenceOutcome, PrefetchPlan, ReplayCase, SchedulerConfig, ShieldReport, SkillEvalCase,
-    SkillLifecycleReport, SkillOptConfig, SkillOptReport, SkillPatch, SleepCycleConfig,
-    SleepCycleReport, TurnObservation, TurnReviewReport, approve_pending_mutation,
-    attach_drift_edges, curate_node_playbook, decay_and_prune_instincts, detect_doc_code_drift,
-    enforce_shield_quarantine, evaluate_external_qa, evaluate_paired_ab,
-    evolve_instincts_to_skills, evolve_skill_from_traces, evolve_target_gepa, file_back_synthesis,
-    ingest_locomo_json, ingest_longmemeval_jsonl, meta_tune_weights, mine_eval_cases_from_episodes,
-    observe_instinct, optimize_skill_text, predict_next_turn, prefetch_and_pin_hot_block,
-    record_episode_feedback, reject_pending_mutation, review_turn_and_nudge, rollback_mutation,
-    run_dream_cycle, run_eval_suite, run_live_ab_suite, run_sleep_cycle, run_structural_lint,
-    scan_store_security, sweep_stale_skills, sync_dialectic_blocks,
-    validate_and_promote_candidates,
+    AbEvalConfig, AbEvalReport, AutoTuneConfig, AutoTuneReport, CurationReport,
+    DialecticSyncReport, DreamConfig, DreamReport, DriftConfig, DriftReport, EpisodeFeedback,
+    EvalCase, EvalSuiteReport, EvolutionEvalCase, EvolutionTarget, ExternalDatasetReport,
+    ExternalQaCase, ExternalQaEvalReport, FeedbackSummary, FileBackOutcome, FileBackRequest,
+    FrozenSessionSnapshot, GateDecision, GepaConfig, GepaEvolutionReport, InstinctConfig,
+    InstinctDecayReport, InstinctEvolveReport, InstinctObservationOutcome, LedgerActionOutcome,
+    LintConfig, LintReport, LiveAbConfig, LiveAbReport, LiveAbTask, MetaTuneReport, NudgeConfig,
+    PairedObservation, PlaybookDelta, PreferenceOutcome, PrefetchPlan, ReplayCase, SchedulerConfig,
+    ShieldReport, SkillEvalCase, SkillLifecycleReport, SkillOptConfig, SkillOptReport, SkillPatch,
+    SleepCycleConfig, SleepCycleReport, TurnObservation, TurnReviewReport,
+    approve_pending_mutation, attach_drift_edges, auto_tune_corpus, curate_node_playbook,
+    decay_and_prune_instincts, detect_doc_code_drift, enforce_shield_quarantine,
+    evaluate_external_qa, evaluate_paired_ab, evolve_instincts_to_skills, evolve_skill_from_traces,
+    evolve_target_gepa, file_back_synthesis, ingest_locomo_json, ingest_longmemeval_jsonl,
+    meta_tune_weights, mine_eval_cases_from_episodes, observe_instinct, optimize_skill_text,
+    predict_next_turn, prefetch_and_pin_hot_block, record_episode_feedback,
+    reject_pending_mutation, review_turn_and_nudge, rollback_mutation, run_dream_cycle,
+    run_eval_suite, run_live_ab_suite, run_sleep_cycle, run_structural_lint, scan_store_security,
+    sweep_stale_skills, sync_dialectic_blocks, validate_and_promote_candidates,
 };
 use crate::graph::{
     ArchitectureTopology, CommunityConfig, CommunityHierarchy, DEFAULT_COMPLEXITY_THRESHOLD,
-    HypergraphStore, ImpactReport, RetainOutcome, analyze_impact, analyze_topology,
-    build_attributed_community_hierarchy, git_changed_files, retain_node,
+    EntityResolutionConfig, EntityResolutionReport, HypergraphStore, ImpactReport, RetainOutcome,
+    analyze_impact, analyze_topology, build_attributed_community_hierarchy, git_changed_files,
+    resolve_duplicate_entities, retain_node,
 };
 use crate::ingest::{
     ChunkIngestReport, ChunkerConfig, SyncManifest, SyncReport, TranscriptIngestReport,
@@ -62,9 +63,10 @@ use crate::ingest::{
 use crate::io::{
     AdoptReport, CompileWikiReport, DoxCompileReport, DoxComplianceReport, DoxResolution,
     HarvestReport, MemCubeExportConfig, MemCubeExportReport, MemCubeMetadata, MemCubeMountReport,
-    OkfExportReport, OkfImportReport, OkfValidationReport, RollbackReport, SkillPackageConfig,
-    SkillPackageReport, StagedFile, StagedProposalManifest, StaticSiteReport, WalCompactionReport,
-    WalOp, WalReplayReport, WalStatus, WatchConfig, WatchState, WatchTickReport, WikiVerbosity,
+    OkfExportReport, OkfImportReport, OkfValidationReport, RollbackReport, SessionCommitReport,
+    SessionTurnInput, SkillPackageConfig, SkillPackageReport, StagedFile, StagedProposalManifest,
+    StaticSiteReport, WalCompactionReport, WalOp, WalReplayReport, WalStatus, WatchConfig,
+    WatchState, WatchTickReport, WikiVerbosity, commit_session,
 };
 use crate::model::{
     BiTemporal, BlockEditOp, BlockEditOutcome, CoreMemoryBlock, EdgeId, EdgeKind, NodeDraft,
@@ -73,11 +75,12 @@ use crate::model::{
 use crate::retrieval::{
     AutoAskReport, CcrCache, CompressConfig, CompressedOutput, ContextPacket, DeepResearchConfig,
     DeepResearchDossier, Embedder, GraphRagConfig, GraphRagResult, MemR3Config, MemR3Result,
-    PackerConfig, PageIndexTree, QueryRequest, RetrievalEngine, RetrievalResult, RetrievalWeights,
-    SessionHit, SessionSearchConfig, SubgraphConfig, SubgraphExtraction, VfsEntry, VfsGrepHit,
-    VfsSearchConfig, VfsSearchResult, auto_ask, extract_pcst_and_paths, local_dense_embed,
-    run_deep_research, run_graph_rag, run_memr3, run_memr3_with_embedder, vfs_cat, vfs_grep,
-    vfs_ls, vfs_recursive_search, vfs_tree,
+    PackerConfig, PageIndexTree, PlannedQueryResult, QueryRequest, RetrievalEngine,
+    RetrievalResult, RetrievalWeights, SessionContextWindow, SessionHit, SessionSearchConfig,
+    SubgraphConfig, SubgraphExtraction, VfsEntry, VfsGrepHit, VfsSearchConfig, VfsSearchResult,
+    auto_ask, extract_pcst_and_paths, local_dense_embed, pack_context_dedup, run_deep_research,
+    run_graph_rag, run_memr3, run_memr3_with_embedder, run_planned_ask, vfs_cat, vfs_grep, vfs_ls,
+    vfs_recursive_search, vfs_tree,
 };
 
 /// High-level facade combining the bi-temporal hypergraph store, sync manifest, CCR cache, and cognitive engine.
@@ -182,6 +185,75 @@ impl AgentWiki {
             req,
             PackerConfig::with_budget_cache_aligned(token_budget),
         )
+    }
+
+    /// Retrieves and packs context with cross-turn deduplication (`OpenViking` `dedup_turns`),
+    /// collapsing recently emitted `L1`/`L2` entries into compact 1-line `L0` reference pointers.
+    pub fn pack_dedup(
+        &mut self,
+        req: &QueryRequest,
+        token_budget: usize,
+        window: &mut SessionContextWindow,
+    ) -> ContextPacket {
+        let res = self.engine.search(&self.store, req);
+        pack_context_dedup(
+            &self.store,
+            &self.engine.lexical,
+            &res,
+            PackerConfig::with_budget(token_budget),
+            req.agent_id.as_deref(),
+            window,
+        )
+    }
+
+    /// Deterministically canonicalizes duplicate conceptual `Entity` nodes (acronyms, corporate
+    /// suffixes, singular/plural variants), rewiring incident hyperedges while preserving history.
+    pub fn resolve_entities(
+        &mut self,
+        cfg: EntityResolutionConfig,
+        now: Timestamp,
+    ) -> EntityResolutionReport {
+        resolve_duplicate_entities(&mut self.store, cfg, now)
+    }
+
+    /// Runs zero-LLM corpus auto-tuning (`GraphRAG` `prompt-tune` equivalent): discovers corpus
+    /// hub stopwords, domain entity categories, `is_a` ontology edges, aliases, and retrieval defaults.
+    pub fn auto_tune(&mut self, cfg: AutoTuneConfig, now: Timestamp) -> AutoTuneReport {
+        auto_tune_corpus(&mut self.store, cfg, now)
+    }
+
+    /// Runs Two-Phase Session Commit (`OpenViking` `session commit` + `ov_wm_v2` + `memory_diff.json`):
+    /// archives raw turns, writes a compressed working-memory checkpoint, distills 6-category
+    /// memories via AGM `retain_node`, canonicalizes duplicate entities, and emits `memory_diff.json`.
+    pub fn commit_session(
+        &mut self,
+        session_id: &str,
+        project_scope: Option<&str>,
+        turns: &[SessionTurnInput],
+        diff_out_path: Option<&Path>,
+        now: Timestamp,
+    ) -> Result<SessionCommitReport> {
+        commit_session(
+            &mut self.store,
+            session_id,
+            project_scope,
+            turns,
+            diff_out_path,
+            now,
+        )
+    }
+
+    /// Decomposes a multi-faceted query into scope-targeted `TypedQuery` plans (`Resource`,
+    /// `Memory`, `Skill`) and fuses their ranked hits under `token_budget`.
+    pub fn plan_ask(
+        &mut self,
+        query: &str,
+        agent_id: Option<&str>,
+        project_scope: Option<&str>,
+        token_budget: usize,
+        now: Timestamp,
+    ) -> Result<PlannedQueryResult> {
+        run_planned_ask(self, query, agent_id, project_scope, token_budget, now)
     }
 
     /// Compresses a verbose raw payload (JSON, log, code, or prose) via `SmartCrusher` and caches
