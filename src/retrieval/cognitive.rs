@@ -308,7 +308,10 @@ impl RetrievalEngine {
             for (nid, sim) in sem_pairs {
                 let entry = seed_signals.entry(nid).or_default();
                 entry.dense = entry.dense.max(sim);
-                let sem_boost = if entry.bm25 < 0.10 {
+                // Strictly monotonic semantic fusion: full zero-overlap synonym bridge when lexical
+                // coverage is sparse (`max_lex_cov < 0.35`), and smooth monotonic blending when
+                // strong lexical matches already exist so zero-overlap nodes never hijack top lexical hits!
+                let sem_boost = if entry.bm25 < 0.10 && max_lex_cov < 0.35 {
                     (sim * 0.88).clamp(0.0, 0.90)
                 } else {
                     (0.76 * entry.fused + 0.24 * sim).clamp(0.0, 1.0)
@@ -379,6 +382,9 @@ impl RetrievalEngine {
         let procedural_intent = detect_procedural_intent(&req.query);
         let procedural_only =
             !req.kind_filter.is_empty() && req.kind_filter.iter().all(|k| k.is_procedural());
+        let has_procedural_candidate = active_candidates
+            .iter()
+            .any(|&id| store.node(id).is_some_and(|n| n.kind.is_procedural()));
 
         let mut scored = Vec::with_capacity(active_candidates.len());
         let w = self.weights;
@@ -451,7 +457,9 @@ impl RetrievalEngine {
                     NodeKind::Skill => base_score *= if ppr > 0.25 { 1.48 } else { 1.25 },
                     NodeKind::WikiPage => base_score *= if ppr > 0.25 { 1.30 } else { 1.12 },
                     NodeKind::Fact | NodeKind::Entity
-                        if lex > 0.55 && !store.incident_edges(nid).is_empty() =>
+                        if has_procedural_candidate
+                            && lex > 0.55
+                            && !store.incident_edges(nid).is_empty() =>
                     {
                         // Pure lexical seed anchor: dampen slightly so the discovered remedy/bridge leads!
                         base_score *= 0.70;
@@ -644,7 +652,11 @@ fn detect_procedural_intent(query: &str) -> bool {
         "config",
         "need ",
         "running ",
-        "how ",
+        "how to ",
+        "how do ",
+        "how can ",
+        "how should ",
+        "how would ",
         "fix",
         "debug",
         "deploy",

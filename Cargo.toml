@@ -1,6 +1,6 @@
 [package]
 name = "agent_wiki_rs"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 license = "MIT"
 readme = "README.md"
@@ -21,6 +21,10 @@ path = "src/main.rs"
 [[bin]]
 name = "agent-wiki-bench"
 path = "src/bin/bench_suite.rs"
+
+[[bin]]
+name = "agent-wiki-ext-bench"
+path = "src/bin/ext_showdown.rs"
 
 [dependencies]
 

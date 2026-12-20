@@ -690,16 +690,18 @@ pub fn ingest_locomo_json(
                         sample_tag.to_ascii_lowercase(),
                         speaker.to_ascii_lowercase(),
                     ];
-                    if !sess_date.is_empty() {
-                        tags.push(sess_date.to_ascii_lowercase());
-                    }
                     if !dia_id.is_empty() {
                         tags.push(dia_id.to_ascii_lowercase());
                     }
+                    let full_text = if sess_date.is_empty() {
+                        text.to_string()
+                    } else {
+                        format!("[{sess_date}] {text}")
+                    };
                     turns.push(TranscriptTurn {
                         timestamp: Timestamp(current_ts + turn_idx as u64),
                         speaker,
-                        text: text.to_string(),
+                        text: full_text,
                         tags,
                     });
                 }
@@ -720,15 +722,16 @@ pub fn ingest_locomo_json(
                 }
                 let answer = qa
                     .field("answer")
+                    .or_else(|| qa.field("adversarial_answer"))
                     .map(json_value_to_plain_string)
                     .unwrap_or_default();
                 let cat_num = qa.field("category").and_then(JsonValue::as_u64);
                 let cat_str = qa.field("category").and_then(JsonValue::as_str);
                 let (category, expect_abstain) = match (cat_num, cat_str) {
-                    (Some(1), _) => ("single-hop".to_string(), false),
+                    (Some(1), _) => ("multi-hop".to_string(), false),
                     (Some(2), _) => ("temporal".to_string(), false),
                     (Some(3), _) => ("open-domain".to_string(), false),
-                    (Some(4), _) => ("multi-hop".to_string(), false),
+                    (Some(4), _) => ("single-hop".to_string(), false),
                     (Some(5), _) => ("adversarial-abstention".to_string(), true),
                     (_, Some(s)) => {
                         let low = s.to_ascii_lowercase();
@@ -806,14 +809,16 @@ pub fn ingest_longmemeval_jsonl(
                     if content.is_empty() {
                         continue;
                     }
-                    let mut tags = vec!["longmemeval".to_string(), qtype.to_ascii_lowercase()];
-                    if !date_label.is_empty() {
-                        tags.push(date_label.to_ascii_lowercase());
-                    }
+                    let tags = vec!["longmemeval".to_string(), qtype.to_ascii_lowercase()];
+                    let full_text = if date_label.is_empty() {
+                        content.to_string()
+                    } else {
+                        format!("[{date_label}] {content}")
+                    };
                     turns.push(TranscriptTurn {
                         timestamp: Timestamp(current_ts + t_idx as u64),
                         speaker: role.to_string(),
-                        text: content.to_string(),
+                        text: full_text,
                         tags,
                     });
                 }

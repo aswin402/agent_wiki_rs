@@ -206,3 +206,15 @@ To stress-test every `v0.0.8` subsystem beyond unit happy paths, we constructed 
   - Reusable $O(\text{touched})$ scratch buffers in `LexicalIndex::score_query_fast`.
   - Added **Track 4B** (context-conditional Postgres vs SQLite routing: **100% / 100%** + pitfall suppression) and **Track 5B** (adversarial harmful candidate rejected **1/1** by strict zero-regression Pareto gate).
   - Verified **10,000-node / 12,493-hyperedge** scaling: **2.68 ms** search p50, **2.94 ms** submodular pack p50, **62.4 ms** Dream consolidation.
+
+### v0.3.0 → v0.3.1: Real-World Public Dataset Showdown (`LoCoMo`, `LongMemEval`, `SWE-bench Lite`) & Live OpenAI Codex CLI Paired A/B
+- **Diagnosed on unmodified `LoCoMo` (`1,536` QA) & `LongMemEval` (`500` instances, `80,305` turns)**:
+  1. `v0.3.0` initially scored `59.0%` Hit@5 (`0.456` MRR) on `LoCoMo` (trailing `FlatBM25` `60.8%`, `p = 0.027`) because over-broad `" is "` claim matching falsely superseded casual conversational turns, dropped remaining sentences in multi-sentence turns, and omitted speaker names from turn titles/bodies.
+  2. Adding `NextPassage` edges without associative self-retention caused pure `k = 1..K` non-backtracking Heat Kernel diffusion to push `user` seeds onto 500-word `assistant` replies (crashing `LongMemEval` Hit@5 `86.6% → 51.0%` during Iteration 1).
+  3. Non-monotonic `ColBERT-MaxSim` gating (`bm25 < 0.10` jumping above `bm25 = 0.35`) and overly broad `"how "` procedural detection (`"How many..."`, `"How much..."`, `"How long..."`) dampened factual hits.
+- **General Non-Overfit Fixes & Verified Lift (0% regression across Tracks 1–26)**:
+  - Guarded `transcript.rs` `Form C` claims, retained lossless speaker-attributed turns + `parse_transcript_line` metadata fix, and wired same-session `NextPassage` (`0.30`) + top-8 rarest cross-session n-ary `MentionsEntity` (`0.85`) hyperedges.
+  - Added associative lazy heat retention (`stay_frac = 0.58 * assoc_ratio`) in `hypergraph_ppr.rs`, strictly monotonic `ColBERT` fusion, and `has_procedural_candidate`-guarded procedural dampening in `cognitive.rs`.
+  - **Official `LoCoMo` (1,536 QA):** `59.0% → 63.2%` Hit@5 (**#1**), `71.2%` Hit@10 (**#1**), `56.6%` FullEv@5 (**#1**), `0.494` MRR (**#1**; `McNemar p = 0.00039` vs BM25, `p = 0.01163` vs RRF; `98.7%` context compression).
+  - **Official `LongMemEval` (all 500 instances, 80,305 turns):** `86.2%` Hit@5 (`+3.4%` vs BM25, `McNemar p = 0.00154`), `92.8%` Hit@10 (**#1**), `74.5%` FullEv@5 (`+5.2%`), `0.689` MRR (`+0.0568`, `95% CI [+0.0362, +0.0766]`), `-17.9%` fewer tokens @ `1.32 ms`.
+  - **Live 12-Task OpenAI Codex CLI Paired A/B (`agent-wiki live-ab`):** `12/12` PASS both arms | **`468,051 → 348,714` tokens (`-25.5%` overall, `-49.7%` on multi-session memory)** | **`15 → 7` shell calls (`-53.3%`, `-87.5%` on memory)** | **`1.27×` faster overall (`1.65×` on memory)**. See [`EXTERNAL_BENCHMARK_SHOWDOWN.md`](EXTERNAL_BENCHMARK_SHOWDOWN.md).

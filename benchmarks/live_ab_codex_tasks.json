@@ -1,0 +1,86 @@
+[
+  {
+    "id": "repo-hnsw-defaults",
+    "prompt": "In this Rust repository, what are the exact default field values of HnswConfig (m, m_max0, ef_construction, ef_search) and the signed i8 coordinate max bound of QuantizedVec? Give the exact file path and exact numbers concisely.",
+    "expected_substrings": ["vector_index.rs", "12", "24", "48", "127"],
+    "forbidden_substrings": [],
+    "tags": ["repo", "hnsw", "vector-index"]
+  },
+  {
+    "id": "repo-pcst-config",
+    "prompt": "In this Rust repository, what are the exact default field values of SubgraphConfig (max_terminals, max_hops, max_subgraph_nodes, edge_cost_scale, min_path_flow, max_paths)? Give the exact file path and exact numbers concisely.",
+    "expected_substrings": ["subgraph.rs", "10", "16", "0.18", "0.06"],
+    "forbidden_substrings": [],
+    "tags": ["repo", "pcst", "pathrag"]
+  },
+  {
+    "id": "repo-lexical-bm25",
+    "prompt": "In this Rust repository, what are the exact numeric constant values for BM25_K1, BM25_B, BM25_DELTA, and RRF_K in the lexical retrieval index? Give the exact file path and exact numbers concisely.",
+    "expected_substrings": ["lexical.rs", "1.4", "0.65", "0.5", "35"],
+    "forbidden_substrings": [],
+    "tags": ["repo", "lexical", "bm25"]
+  },
+  {
+    "id": "repo-wal-checksum",
+    "prompt": "In this Rust repository, which hash algorithm and exact FNV_OFFSET_BASIS and FNV_PRIME constants are used to checksum append-only WAL frames, and what function replays the WAL into the store? Give the file path and exact names/constants concisely.",
+    "expected_substrings": ["wal.rs", "fnv", "8422", "01b3", "replay_wal_into_store"],
+    "forbidden_substrings": [],
+    "tags": ["repo", "wal", "persistence"]
+  },
+  {
+    "id": "repo-ledger-targets",
+    "prompt": "In this Rust repository, list all 6 variants of the MutationTarget enum in the cryptographic evolution ledger, the file path, and the canonical string prefixes for CoreBlock and ToolDescription concisely.",
+    "expected_substrings": ["ledger.rs", "SkillNode", "Playbook", "CoreBlock", "ToolDescription", "UserModel", "RetrievalWeights", "block:", "tool:"],
+    "forbidden_substrings": [],
+    "tags": ["repo", "ledger", "self-improvement"]
+  },
+  {
+    "id": "repo-nudge-kinds",
+    "prompt": "In this Rust repository, list all 7 variants of the NudgeKind enum in the proactive self-improvement nudge engine and the exact file path where it is defined concisely.",
+    "expected_substrings": ["nudge.rs", "CreateSkill", "PatchSkillBullet", "RecordPitfall", "AddCheatsheetSnippet", "UpdateUserModel", "UpdateToolDescription", "ArchiveStaleSkill"],
+    "forbidden_substrings": [],
+    "tags": ["repo", "nudge", "self-improvement"]
+  },
+  {
+    "id": "mem-locomo-01",
+    "prompt": "Using the multi-session conversation transcript locomo_conv0.md in the workspace, on what exact calendar date did Caroline attend the LGBTQ support group? Answer concisely with the resolved calendar date.",
+    "expected_substrings": ["7", "may", "2023"],
+    "forbidden_substrings": [],
+    "tags": ["memory", "locomo", "temporal"]
+  },
+  {
+    "id": "mem-locomo-02",
+    "prompt": "Using the multi-session conversation transcript locomo_conv1.md in the workspace, on what exact calendar date did Gina launch an ad campaign for her store? Answer concisely with the resolved calendar date.",
+    "expected_substrings": ["29", "january", "2023"],
+    "forbidden_substrings": [],
+    "tags": ["memory", "locomo", "temporal"]
+  },
+  {
+    "id": "mem-locomo-03",
+    "prompt": "Using the multi-session conversation transcript locomo_conv2.md in the workspace, what two martial arts has John done? Answer concisely listing both.",
+    "expected_substrings": ["kickboxing", "taekwondo"],
+    "forbidden_substrings": [],
+    "tags": ["memory", "locomo", "multi-hop"]
+  },
+  {
+    "id": "mem-lme-04",
+    "prompt": "Using the multi-session chat log lme_temporal.md in the workspace, what was the first issue the user had with their new car after its first service? Answer concisely.",
+    "expected_substrings": ["gps"],
+    "forbidden_substrings": [],
+    "tags": ["memory", "longmemeval", "temporal-reasoning"]
+  },
+  {
+    "id": "mem-lme-05",
+    "prompt": "Using the multi-session chat log lme_knowledge_update.md in the workspace, what is the user's latest personal best time in the charity 5K run? Answer concisely with minutes and seconds.",
+    "expected_substrings": ["25", "50"],
+    "forbidden_substrings": [],
+    "tags": ["memory", "longmemeval", "knowledge-update"]
+  },
+  {
+    "id": "mem-lme-06",
+    "prompt": "Using the multi-session chat log lme_assistant.md in the workspace, what is the exact name of the restaurant in Cihampelas Walk in Bandung that serves great Nasi Goreng? Answer concisely.",
+    "expected_substrings": ["miss bee providore"],
+    "forbidden_substrings": [],
+    "tags": ["memory", "longmemeval", "single-session-assistant"]
+  }
+]

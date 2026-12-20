@@ -56,6 +56,7 @@ pub struct HypergraphCache {
     node_ids: Vec<NodeId>,
     id_to_idx: HashMap<NodeId, usize>,
     node_out_deg: Vec<f64>,
+    node_assoc_out_deg: Vec<f64>,
     node_edge_count: Vec<usize>,
     /// Incident active hyperedge indices per node (`node_idx -> Vec<(edge_idx, out_weight)>`).
     node_adj: Vec<Vec<(usize, f64)>>,
@@ -154,6 +155,7 @@ fn build_topology(
 
     let mut edges = Vec::new();
     let mut node_out_deg = vec![0.0_f64; n];
+    let mut node_assoc_out_deg = vec![0.0_f64; n];
     let mut node_edge_count = vec![0_usize; n];
     let mut node_adj: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
     let is_current = matches!(temporal, TemporalQuery::Current(_));
@@ -210,9 +212,16 @@ fn build_topology(
 
         if members.len() >= 2 && in_sum > 1e-12 {
             let edge_idx = edges.len();
+            let is_assoc = matches!(
+                edge.kind,
+                EdgeKind::NextPassage | EdgeKind::MentionsEntity | EdgeKind::ContainsPassage
+            );
             for &(u, ow, _) in &members {
                 if ow > 0.0 {
                     node_out_deg[u] += eff_w * ow;
+                    if is_assoc {
+                        node_assoc_out_deg[u] += eff_w * ow;
+                    }
                     node_edge_count[u] += 1;
                     node_adj[u].push((edge_idx, eff_w * ow));
                 }
@@ -233,6 +242,7 @@ fn build_topology(
         node_ids,
         id_to_idx,
         node_out_deg,
+        node_assoc_out_deg,
         node_edge_count,
         node_adj,
         edges,
@@ -319,11 +329,23 @@ fn run_flat_heat_kernel(
                 topo.next_val[u] += 0.65 * mass_u;
                 continue;
             }
+            // Lazy heat retention on associative passage/entity graphs (`NextPassage` / `MentionsEntity`):
+            // primary seed passages keep their own heat mass so neighbors act as multi-hop companions
+            // without dethroning the exact lexical seed, while causal/procedural graphs stay 100% directional.
+            let assoc_ratio = (topo.node_assoc_out_deg[u] / deg_u).clamp(0.0, 1.0);
+            let stay_frac = 0.58 * assoc_ratio;
+            if stay_frac > 1e-6 {
+                if topo.next_val[u] == 0.0 {
+                    next_frontier.push(u);
+                }
+                topo.next_val[u] += stay_frac * mass_u;
+            }
+            let push_mass = (1.0 - stay_frac) * mass_u;
             for &(e_idx, ew_u) in &topo.node_adj[u] {
                 if topo.edge_inflow[e_idx] == 0.0 {
                     active_edges.push(e_idx);
                 }
-                topo.edge_inflow[e_idx] += mass_u * (ew_u / deg_u);
+                topo.edge_inflow[e_idx] += push_mass * (ew_u / deg_u);
                 topo.edge_active_srcs[e_idx] = topo.edge_active_srcs[e_idx].saturating_add(1);
             }
         }

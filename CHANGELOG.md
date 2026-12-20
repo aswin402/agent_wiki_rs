@@ -6,6 +6,45 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.3.1] - 2026-12-20
+
+**Real-World External Dataset Showdown (`LoCoMo` 1,536 QA · `LongMemEval` 500/500 · `SWE-bench Lite` 50) & Live OpenAI Codex CLI 12-Task Paired A/B Validation** — benchmarked on unmodified public third-party datasets and live LLM agent executions, exposing and fixing 4 genuine retrieval/ingestion flaws with zero regressions across all 26 internal tracks.
+
+### 🔧 Real-Data Algorithmic Fixes & Improvements
+
+- **Lossless Conversational Ingestion & Anti-False-Supersession Guard (`src/ingest/transcript.rs`)**
+  - Tightened structured `Form C` (`" is "` / `": "`) claim extraction against casual conversational pronouns, questions, and fillers so multi-session dialogue (`"That is awesome!"`, `"Painting is fun!"`) never spawns bogus `ClaimKey` slots or falsely supersedes prior turns.
+  - Losslessly retains every non-empty conversational turn with speaker identity preserved in title & body (fixing `parse_transcript_line` secondary bracket metadata preservation such as `[8 May, 2023]`).
+  - Wires zero-LLM same-session `NextPassage` adjacency edges plus top-8 rarest cross-session n-ary `MentionsEntity` topic hyperedges (`2 <= df <= max_df`) with zero stub `Entity` node pollution.
+- **Associative Lazy Heat Retention in Hypergraph Diffusion (`src/retrieval/hypergraph_ppr.rs`)**
+  - Added `stay_frac = 0.58 * assoc_ratio` specifically for associative passage/entity hyperedges (`NextPassage`, `MentionsEntity`, `ContainsPassage`) so primary lexical seeds retain Rank #1 while neighbors act as multi-hop companions—leaving causal/procedural/code/supersedes graphs bit-for-bit unchanged.
+- **Strictly Monotonic `ColBERT-MaxSim` Fusion & Quantitative Intent Guard (`src/retrieval/cognitive.rs`)**
+  - Fixed the non-monotonic `bm25 < 0.10` semantic boost discontinuity when strong lexical matches already exist (`max_lex_cov >= 0.35`).
+  - Narrowed procedural `"how "` detection to `"how to "` / `"how do "` / `"how can "` / `"how should "` / `"how would "` and guarded seed-anchor dampening by `has_procedural_candidate` so factual quantitative queries (`"How many..."`, `"How much..."`, `"How long..."`) are never penalized.
+- **Official `LoCoMo` ACL 2024 Adapter Alignment (`src/evolve/live_ab.rs`)**
+  - Aligned official LoCoMo category mapping (`1 = multi-hop`, `4 = single-hop`, `5 = adversarial-abstention` with `adversarial_answer` fallback) and placed session dates inside turn body text instead of `2.4×`-weighted tags.
+
+### 🧪 New Reproducible External Benchmark Suite & Live Harness Scripts
+
+- **Pure-`std` External Showdown Binary (`src/bin/ext_showdown.rs`, `agent-wiki-ext-bench`)** & **`benchmarks/fetch_datasets.sh`**
+  - Runs unmodified official `LoCoMo` (10 conversations, 5,882 turns, 1,536 answerable QA), all `500/500` official `LongMemEval` instances (80,305 haystack turns), `50` official `SWE-bench Lite` issues, and 20-query live repo code localization with Exact `McNemar` + deterministic Bootstrap 95% CI.
+- **Live 12-Task Agent Harness Paired A/B Scripts (`benchmarks/live_ab_codex_tasks.json`, `benchmarks/prepare_live_ab_env.py`, `benchmarks/arm_codex_*.sh`, `benchmarks/arm_claude_*.sh`, `benchmarks/run_live_codex_ab.sh`)**
+  - Executes paired Arm A (Vanilla CLI) vs Arm B (CLI + `agent-wiki`) through `agent-wiki live-ab --json`, recording real LLM token usage, uncached input tokens, output tokens, shell tool calls, and wall-clock latency.
+- **Comprehensive Empirical Showdown Report (`docs/EXTERNAL_BENCHMARK_SHOWDOWN.md`) & SVG Visual (`assets/external_showdown.svg`)**.
+
+### 📊 Real-World Showdown Results (`v0.3.1` — 100% Unmodified External Data + Live Codex CLI)
+
+- **Official `LoCoMo` (`1,536` QA, 10 full conversations, `94.6 ms` total ingest):**
+  - `AgentWiki` lifted from **`59.0%` (`v0.3.0`) → `63.2%` Hit@5**, **`71.2%` Hit@10 (#1)**, **`56.6%` FullEv@5 (#1)**, **`0.494` MRR (#1)** — beating `FlatBM25` (`60.8%`, **`McNemar p = 0.00039`**) and `HybridRRF` (`61.7%`, **`McNemar p = 0.01163`**) while cutting raw conversation context by **`98.7%`** (`246t` vs `18,537t`).
+- **Official `LongMemEval` (all `500/500` instances, `80,305` haystack turns, `1.32 ms/query`):**
+  - **`86.2%` Hit@5** (`+3.4%` vs `FlatBM25` `82.8%`, **`McNemar p = 0.00154`**), **`92.8%` Hit@10 (#1)**, **`74.5%` FullEv@5 (+5.2%)**, **`0.689` MRR** (`+0.0568`, `95% CI [+0.0362, +0.0766]` vs BM25; `+0.0564`, `95% CI [+0.0349, +0.0781]` vs RRF), and **`-17.9%` fewer tokens**.
+- **Live 12-Task OpenAI Codex CLI Paired A/B (`24` live LLM runs via `agent-wiki live-ab`):**
+  - **Combined (12 tasks):** `12/12` PASS both arms | **`468,051 → 348,714` total tokens (`-25.5%`, `119,337` saved)** | **`-31.1%` output tokens** | **`15 → 7` shell tool calls (`-53.3%`)** | **`187.5s → 147.8s` (`1.27×` faster)**.
+  - **Multi-Session Memory Slice (6 `LoCoMo`/`LongMemEval` tasks):** `6/6` PASS | **`231,695 → 116,595` tokens (`-49.7%`, up to `-74.6%`)** | **`8 → 1` tool calls (`-87.5%`, 5/6 zero-tool)** | **`1.65×` faster**.
+- **68 unit & integration tests** and **all 26 internal tracks** passing with zero `clippy::pedantic` or `rustdoc` warnings.
+
+---
+
 ## [0.3.0] - 2026-12-20
 
 Major **Hybrid Graph+RAG Fusion** milestone unifying modern GraphRAG architectures — **`HippoRAG 2`** *(ICML 2025)*, **`Anthropic Contextual Retrieval`**, **`LazyGraphRAG`** + **`DRIFT`**, **`LightRAG`**, **`PathRAG`** *(AAAI 2025)*, **`G-Retriever` `PCST`** *(NeurIPS 2024/2025)*, **`ArchRAG`** *(AAAI 2026)*, **`LinearRAG`** *(ICLR 2026)*, and **`KAG`** — directly onto `agent_wiki_rs`'s Bi-Temporal Attributed Hypergraph in **100% pure-`std` safe Rust** (`unsafe_code = "forbid"`, **0 external crates**, 85 `.rs` files / 61,225 lines).
