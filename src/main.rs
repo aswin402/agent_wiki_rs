@@ -13,7 +13,8 @@ use agent_wiki_rs::evolve::{
     active_instincts_for_project, parse_eval_suite_json, parse_live_ab_manifest_json,
     parse_paired_observations_json, parse_swebench_tasks_json,
 };
-use agent_wiki_rs::graph::git_changed_files;
+use agent_wiki_rs::graph::{CommunityConfig, git_changed_files};
+use agent_wiki_rs::ingest::ChunkerConfig;
 use agent_wiki_rs::io::{
     HarnessTarget, MemCubeExportConfig, PreCompactRequest, SkillPackageConfig, SkillPackageTarget,
     StagedFile, ToolObservation, WalOp, WatchConfig, WatchState, WikiVerbosity,
@@ -26,8 +27,8 @@ use agent_wiki_rs::model::{
     NodeDraft, NodeId, NodeKind, OntologySchema, ResolutionTier, SourceTrust, Timestamp,
 };
 use agent_wiki_rs::retrieval::{
-    CompressConfig, DeepResearchConfig, QueryRequest, SessionSearchConfig, VfsSearchConfig,
-    render_session_hits_markdown,
+    CompressConfig, DeepResearchConfig, GraphRagConfig, GraphRagMode, QueryRequest,
+    SessionSearchConfig, VfsSearchConfig, render_session_hits_markdown,
 };
 
 fn main() {
@@ -1608,6 +1609,100 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             );
             println!("{}", render_session_hits_markdown(query, &hits));
         }
+        "ingest-doc" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki ingest-doc <file.md> [--title <title>] [--tags a,b] [--project <p>]"
+                );
+                process::exit(2);
+            }
+            let file_path = &args[1];
+            let raw = fs::read_to_string(file_path)?;
+            let title = flag_value(&args, "--title").map_or_else(
+                || {
+                    std::path::Path::new(file_path)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Document")
+                        .to_string()
+                },
+                ToString::to_string,
+            );
+            let tags: Vec<String> = flag_value(&args, "--tags")
+                .map(|s| {
+                    s.split(',')
+                        .map(|t| t.trim().to_string())
+                        .filter(|t| !t.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let project = flag_value(&args, "--project");
+            let mut wiki = load_or_new(&db_path)?;
+            let rep = wiki.ingest_document_graph_rag(
+                &title,
+                &raw,
+                Some(file_path),
+                &tags,
+                project,
+                SourceTrust::HumanSpec,
+                now_ts(),
+                ChunkerConfig::default(),
+            )?;
+            let _ = wiki.compact_wal(&db_path)?;
+            println!(
+                "Ingested Graph+RAG doc '{}' ({}): passages={}, entities={}, bipartite_edges={}, next_edges={}",
+                title,
+                rep.doc_node_id,
+                rep.passage_ids.len(),
+                rep.entity_ids.len(),
+                rep.bipartite_edges_created,
+                rep.next_passage_edges_created
+            );
+        }
+        "graph-rag" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki graph-rag <query> [--mode auto|local|global|dual|drift] [--budget N] [--agent <id>]"
+                );
+                process::exit(2);
+            }
+            let query = &args[1];
+            let mode = flag_value(&args, "--mode").map_or(GraphRagMode::Auto, GraphRagMode::parse);
+            let budget = flag_value(&args, "--budget")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(900);
+            let agent = flag_value(&args, "--agent").map(ToString::to_string);
+            let project = flag_value(&args, "--project").map(ToString::to_string);
+            let mut wiki = load_or_new(&db_path)?;
+            let res = wiki.graph_rag(
+                query,
+                now_ts(),
+                &GraphRagConfig {
+                    mode,
+                    token_budget: budget,
+                    agent_id: agent,
+                    project_scope: project,
+                    ..GraphRagConfig::default()
+                },
+            );
+            if res.abstained {
+                println!(
+                    "Abstained (confidence={:.2}): insufficient grounded Graph+RAG evidence.",
+                    res.confidence
+                );
+            } else {
+                println!("{}", res.rendered);
+            }
+        }
+        "communities" => {
+            let agent = flag_value(&args, "--agent");
+            let limit = flag_value(&args, "--limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(20);
+            let wiki = load_or_new(&db_path)?;
+            let hier = wiki.communities(agent, now_ts(), CommunityConfig::default());
+            println!("{}", hier.render_markdown(limit));
+        }
         "mcp" => {
             let mut wiki = load_or_new(&db_path)?;
             run_mcp_stdio(
@@ -1671,6 +1766,9 @@ fn print_usage() {
            user-model <show|observe <slot> <stmt>> [--env]           Inspect or update Subjective-Logic Dialectic User & Environment Model blocks\n  \
            sleep-cycle [--project <p>] [--require-approval]          Run unified 6-phase Sleep-Time Compute self-improvement & consolidation cycle\n  \
            session-search <query> [top_k] [--success-only]           Sub-millisecond cross-session search across past episodes & observations.jsonl\n  \
+           ingest-doc <file> [--title <t>] [--tags a,b]              Contextual chunker + zero-LLM Passage<->Entity bipartite Tri-Graph ingestion\n  \
+           graph-rag <query> [--mode auto|local|global|dual|drift]   Hybrid Graph+RAG (Attributed Communities + PCST bridges + PathRAG chains + HNSW)\n  \
+           communities [--agent <id>] [--limit N]                    Inspect 2-level Attributed Community Hierarchy & zero-LLM extractive reports\n  \
            search <query> [top_k]                                    Run 5-stage cognitive-spectral search with confidence\n  \
            pack <query> [token_budget] [--cache-aligned]             Pack L0/L1/L2 context (optional Headroom KV-CacheAligner)\n  \
            compress <file> [--max-tokens N] [--query <focus>]        SmartCrusher JSON/log/code compressor + reversible CCR cache\n  \
@@ -1700,7 +1798,7 @@ fn print_usage() {
            compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (drift, how-to guides, llms.txt, static HTML)\n  \
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (35 tools + WAL + side-channel + self-improvement)\n\n\
-         Run `cargo run --release --bin agent-wiki-bench` for the 25-track benchmark suite."
+           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (36 tools + Graph+RAG + WAL + side-channel + self-improvement)\n\n\
+         Run `cargo run --release --bin agent-wiki-bench` for the 26-track benchmark suite."
     );
 }

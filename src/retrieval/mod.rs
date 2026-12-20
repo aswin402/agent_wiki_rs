@@ -5,12 +5,15 @@ pub mod auto_router;
 pub mod cognitive;
 pub mod compressor;
 pub mod deep_research;
+pub mod graph_rag;
 pub mod hypergraph_ppr;
 pub mod lexical;
 pub mod packer;
 pub mod semantic;
 pub mod session_search;
+pub mod subgraph;
 pub mod tokenizer;
+pub mod vector_index;
 pub mod vfs;
 
 pub use auto_router::{
@@ -21,12 +24,20 @@ pub use compressor::{
     CcrCache, CompressConfig, CompressedOutput, CompressionStats, ContentType, detect_content_type,
 };
 pub use deep_research::{DeepResearchConfig, DeepResearchDossier, run_deep_research};
+pub use graph_rag::{
+    GraphRagConfig, GraphRagMode, GraphRagResult, decompose_compound_query, run_graph_rag,
+    select_graph_rag_mode,
+};
 pub use lexical::{Embedder, LexicalIndex, NoopEmbedder};
 pub use packer::{ContextPacket, PackedEntry, PackerConfig, pack_context, pack_context_for_agent};
 pub use semantic::{LocalSemanticIndex, SEMANTIC_DIM};
 pub use session_search::{
     SessionHit, SessionIndex, SessionSearchConfig, render_session_hits_markdown, search_sessions,
 };
+pub use subgraph::{
+    RelationalPath, SubgraphConfig, SubgraphExtraction, TypedEdgeHop, extract_pcst_and_paths,
+};
+pub use vector_index::{HnswConfig, HnswIndex, QuantizedVec, local_dense_embed};
 pub use vfs::{
     RetrievalTrajectory, TrajectoryStep, VfsEntry, VfsEntryKind, VfsGrepHit, VfsIndex,
     VfsSearchConfig, VfsSearchHit, VfsSearchResult, block_vfs_uri, node_vfs_uri, normalize_vfs_uri,

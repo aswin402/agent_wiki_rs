@@ -43,6 +43,12 @@ pub enum EdgeKind {
     Demonstrates,
     /// Automated doc-vs-code drift edge: doc/skill conflicts with live code symbol or boundary.
     DocDriftsFrom,
+    /// Structural document-to-passage hierarchy: parent `WikiPage` contains contextual `RawSource` passage.
+    ContainsPassage,
+    /// Sequential document flow: passage `i` is immediately followed by passage `i + 1`.
+    NextPassage,
+    /// Bipartite `HippoRAG 2` / `LinearRAG` n-ary hyperedge linking a passage to all entities it mentions.
+    MentionsEntity,
 }
 
 impl EdgeKind {
@@ -52,13 +58,14 @@ impl EdgeKind {
         match self {
             Self::FactRelation => 1.25,
             Self::SkillAppliesTo => 1.35,
-            Self::SkillRequires | Self::CodeCalls => 1.20,
+            Self::SkillRequires | Self::CodeCalls | Self::MentionsEntity => 1.20,
             Self::WorkflowStep => 1.30,
             Self::WikiLink | Self::SchemaReferences => 1.10,
             Self::CodeImports | Self::CodeExtends | Self::Demonstrates => 1.15,
             Self::CodeDefines => 1.05,
-            Self::Supports => 1.00,
+            Self::Supports | Self::ContainsPassage => 1.00,
             Self::Evidence => 0.85,
+            Self::NextPassage => 0.80,
             Self::EpisodeTrace => 0.95,
             Self::Supersedes => 1.50,
             Self::Community => 0.55,
@@ -91,6 +98,9 @@ impl EdgeKind {
             Self::SchemaReferences => "schema_references",
             Self::Demonstrates => "demonstrates",
             Self::DocDriftsFrom => "doc_drifts_from",
+            Self::ContainsPassage => "contains_passage",
+            Self::NextPassage => "next_passage",
+            Self::MentionsEntity => "mentions_entity",
         }
     }
 }

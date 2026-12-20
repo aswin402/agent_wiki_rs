@@ -1253,6 +1253,9 @@ pub(crate) fn parse_edge_kind(s: &str) -> EdgeKind {
         "schema_references" => EdgeKind::SchemaReferences,
         "demonstrates" => EdgeKind::Demonstrates,
         "doc_drifts_from" => EdgeKind::DocDriftsFrom,
+        "contains_passage" => EdgeKind::ContainsPassage,
+        "next_passage" => EdgeKind::NextPassage,
+        "mentions_entity" => EdgeKind::MentionsEntity,
         _ => EdgeKind::WikiLink,
     }
 }

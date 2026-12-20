@@ -1,0 +1,991 @@
+//! Attributed Hierarchical Community Detection & Zero-LLM Extractive Reports
+//! (`ArchRAG` AAAI 2026 + `LazyGraphRAG` + `E²GraphRAG`, pure `std` Rust).
+//!
+//! Replaces flat topology-only label propagation with a deterministic two-level
+//! **Attributed Modularity Hierarchy** (`Level 0` fine clusters -> `Level 1` macro themes):
+//! - Scores candidate community moves using **topology modularity + semantic attribute
+//!   affinity** (tags + top-IDF vocabulary), preventing unrelated domains bridged by a
+//!   generic hub from collapsing into one giant cluster.
+//! - Synthesizes **zero-LLM extractive `CommunityReport`s** (key entities, active high-belief
+//!   claims, risks/pitfalls, distinctive IDF keywords, representative excerpts) at negligible
+//!   indexing cost — directly powering Global Search and DRIFT priming!
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+use crate::graph::HypergraphStore;
+use crate::model::{EdgeKind, NodeId, NodeKind, NodeStatus, Timestamp};
+use crate::retrieval::tokenizer::for_each_token;
+
+/// Configuration for [`build_attributed_community_hierarchy`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CommunityConfig {
+    /// Minimum active members required for a fine (`level=0`) community report (default `2`).
+    pub min_community_size: usize,
+    /// Maximum modularity-refinement passes at Level 0 (default `8`).
+    pub max_iterations: usize,
+    /// Weight `[0.0, 1.0]` balancing topology vs attribute similarity (default `0.62` topology).
+    pub topology_weight: f64,
+    /// Resolution parameter $\gamma$ in modularity gain (higher = finer communities, default `1.15`).
+    pub resolution: f64,
+    /// Minimum cross-community coupling needed to merge fine clusters into a Level-1 macro theme (default `0.14`).
+    pub macro_merge_threshold: f64,
+}
+
+impl Default for CommunityConfig {
+    fn default() -> Self {
+        Self {
+            min_community_size: 2,
+            max_iterations: 8,
+            topology_weight: 0.62,
+            resolution: 1.15,
+            macro_merge_threshold: 0.14,
+        }
+    }
+}
+
+/// Zero-LLM extractive report summarizing one attributed community at `level` (`0` = fine, `1` = macro).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommunityReport {
+    /// Deterministic community ID (`1..` for Level 0, `10_000..` for Level 1).
+    pub id: u64,
+    /// Hierarchy level (`0` = fine cluster, `1` = macro super-community).
+    pub level: u8,
+    /// Parent macro community ID (for `level == 0` clusters).
+    pub parent_id: Option<u64>,
+    /// Child fine community IDs (for `level == 1` macro clusters).
+    pub child_ids: Vec<u64>,
+    /// Auto-synthesized descriptive title from top-IDF entities & tags.
+    pub title: String,
+    /// Sorted member node IDs belonging to this community.
+    pub member_ids: Vec<NodeId>,
+    /// Central anchor entities/pages `(NodeId, title)` sorted by internal degree & importance.
+    pub key_entities: Vec<(NodeId, String)>,
+    /// High-belief active `Fact` statements inside the community.
+    pub key_claims: Vec<String>,
+    /// Extracted risk, pitfall, incident, drift, or failure warnings inside the community.
+    pub key_risks: Vec<String>,
+    /// Top distinctive corpus-IDF keywords for fast Global & DRIFT search scoring.
+    pub top_keywords: Vec<String>,
+    /// Extractive zero-LLM summary combining key entities, claims, risks, and representative text.
+    pub summary: String,
+    /// Structural cohesion ratio in `[0.0, 1.0]`.
+    pub cohesion: f64,
+}
+
+/// Two-level attributed community hierarchy ready for Global Search & DRIFT priming.
+#[derive(Debug, Clone, Default)]
+pub struct CommunityHierarchy {
+    /// All generated reports indexed by community ID (`level 0` and `level 1`).
+    pub reports: BTreeMap<u64, CommunityReport>,
+    /// Fine-level (`level 0`) community assignment for every active node.
+    pub node_to_community: BTreeMap<NodeId, u64>,
+    /// Store revision at which this hierarchy was computed.
+    pub revision: u64,
+}
+
+impl CommunityHierarchy {
+    /// Returns all reports at a given hierarchy level (`0` = fine, `1` = macro), sorted by size desc.
+    #[must_use]
+    pub fn reports_at_level(&self, level: u8) -> Vec<&CommunityReport> {
+        let mut out: Vec<&CommunityReport> =
+            self.reports.values().filter(|r| r.level == level).collect();
+        out.sort_by(|a, b| {
+            b.member_ids
+                .len()
+                .cmp(&a.member_ids.len())
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        out
+    }
+
+    /// Ranks communities against `query` using IDF-weighted keyword, entity, claim & risk matching.
+    ///
+    /// When `query` is broad/thematic (e.g., `"top risks and architecture themes across all docs"`),
+    /// communities are also boosted by risk/claim coverage and structural breadth so Global Search
+    /// surfaces diverse corpus-wide themes rather than collapsing onto one narrow cluster.
+    #[must_use]
+    pub fn rank_for_query(
+        &self,
+        query: &str,
+        level: Option<u8>,
+        top_k: usize,
+    ) -> Vec<(&CommunityReport, f64)> {
+        let mut q_toks: BTreeSet<String> = BTreeSet::new();
+        for_each_token(query, |t| {
+            q_toks.insert(t.to_string());
+        });
+
+        let low = query.to_ascii_lowercase();
+        let wants_risks = low.contains("risk")
+            || low.contains("pitfall")
+            || low.contains("incident")
+            || low.contains("failure")
+            || low.contains("bug")
+            || low.contains("vuln")
+            || low.contains("drift")
+            || low.contains("problem");
+        let wants_macro_overview = low.contains("theme")
+            || low.contains("overview")
+            || low.contains("across")
+            || low.contains("all ")
+            || low.contains("overall")
+            || low.contains("summarize")
+            || low.contains("architecture")
+            || low.contains("main ")
+            || low.contains("primary")
+            || low.contains("major");
+
+        let pool: Vec<&CommunityReport> = self
+            .reports
+            .values()
+            .filter(|r| level.is_none_or(|lv| r.level == lv))
+            .collect();
+        if pool.is_empty() || top_k == 0 {
+            return Vec::new();
+        }
+
+        let mut scored: Vec<(&CommunityReport, f64)> = Vec::with_capacity(pool.len());
+        let max_size = pool.iter().map(|r| r.member_ids.len()).max().unwrap_or(1) as f64;
+
+        for rep in pool {
+            let mut text_toks: BTreeSet<String> = BTreeSet::new();
+            for kw in &rep.top_keywords {
+                text_toks.insert(kw.clone());
+            }
+            for_each_token(&rep.title, |t| {
+                text_toks.insert(t.to_string());
+            });
+            for (_, name) in &rep.key_entities {
+                for_each_token(name, |t| {
+                    text_toks.insert(t.to_string());
+                });
+            }
+            for c in &rep.key_claims {
+                for_each_token(c, |t| {
+                    text_toks.insert(t.to_string());
+                });
+            }
+            for rk in &rep.key_risks {
+                for_each_token(rk, |t| {
+                    text_toks.insert(t.to_string());
+                });
+            }
+            for_each_token(&rep.summary, |t| {
+                text_toks.insert(t.to_string());
+            });
+
+            let overlap = if q_toks.is_empty() {
+                0.0
+            } else {
+                q_toks.intersection(&text_toks).count() as f64 / q_toks.len() as f64
+            };
+            let kw_hits = rep
+                .top_keywords
+                .iter()
+                .filter(|k| q_toks.contains(*k))
+                .count() as f64;
+            let kw_bonus = (kw_hits / 4.0).min(0.6);
+            let size_prior =
+                ((rep.member_ids.len() as f64).ln_1p() / max_size.ln_1p().max(1.0)).clamp(0.0, 1.0);
+            let risk_bonus = if wants_risks && !rep.key_risks.is_empty() {
+                0.35 + (rep.key_risks.len() as f64 * 0.08).min(0.25)
+            } else {
+                0.0
+            };
+            let macro_bonus = if wants_macro_overview {
+                0.28 * size_prior + 0.12 * rep.cohesion
+            } else {
+                0.06 * size_prior
+            };
+
+            let grounded = overlap > 0.0
+                || kw_hits > 0.0
+                || wants_macro_overview
+                || (wants_risks && !rep.key_risks.is_empty());
+            if !grounded {
+                continue;
+            }
+            let score = overlap * 1.4 + kw_bonus + risk_bonus + macro_bonus;
+            if score > 0.02 || wants_macro_overview {
+                scored.push((rep, score));
+            }
+        }
+
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.id.cmp(&b.0.id)));
+
+        // MMR diversity selection for Global / Macro queries: prevents one large multi-cluster
+        // domain from hogging all `top_k` slots at the expense of distinct corpus-wide themes!
+        if wants_macro_overview || wants_risks {
+            let mut chosen: Vec<(&CommunityReport, f64)> = Vec::with_capacity(top_k);
+            let mut chosen_kws: Vec<BTreeSet<&str>> = Vec::with_capacity(top_k);
+            let mut remaining = scored;
+            while chosen.len() < top_k && !remaining.is_empty() {
+                let mut best_idx = 0_usize;
+                let mut best_mmr = f64::NEG_INFINITY;
+                for (i, &(rep, base_s)) in remaining.iter().enumerate() {
+                    let kset: BTreeSet<&str> =
+                        rep.top_keywords.iter().map(String::as_str).collect();
+                    let max_sim = chosen_kws
+                        .iter()
+                        .map(|prev| {
+                            let inter = prev.intersection(&kset).count();
+                            let union = prev.union(&kset).count().max(1);
+                            inter as f64 / union as f64
+                        })
+                        .fold(0.0_f64, f64::max);
+                    let mmr = base_s * (1.0 - 0.72 * max_sim);
+                    if mmr > best_mmr + 1e-12 {
+                        best_mmr = mmr;
+                        best_idx = i;
+                    }
+                }
+                let (rep, base_s) = remaining.remove(best_idx);
+                chosen_kws.push(rep.top_keywords.iter().map(String::as_str).collect());
+                chosen.push((rep, base_s));
+            }
+            return chosen;
+        }
+
+        scored.truncate(top_k);
+        scored
+    }
+
+    /// Renders a compact Markdown overview of the hierarchy.
+    #[must_use]
+    pub fn render_markdown(&self, max_reports: usize) -> String {
+        let mut out = format!(
+            "# Attributed Community Hierarchy ({} communities)\n",
+            self.reports.len()
+        );
+        for rep in self.reports.values().take(max_reports) {
+            let _ = writeln!(
+                out,
+                "- [L{} c{} | {} nodes | cohesion {:.2}] **{}** — {}",
+                rep.level,
+                rep.id,
+                rep.member_ids.len(),
+                rep.cohesion,
+                rep.title,
+                rep.summary
+            );
+        }
+        out
+    }
+}
+
+/// Builds a deterministic two-level Attributed Community Hierarchy & Zero-LLM Reports over `store`,
+/// strictly enforcing RBAC ACL (`agent_id`) and TTL (`now`) visibility.
+#[must_use]
+pub fn build_attributed_community_hierarchy(
+    store: &HypergraphStore,
+    agent_id: Option<&str>,
+    now: Timestamp,
+    cfg: CommunityConfig,
+) -> CommunityHierarchy {
+    // 1. Collect all visible active nodes (excluding Episode telemetry noise from thematic clusters).
+    let active_ids: Vec<NodeId> = store
+        .nodes()
+        .filter(|n| {
+            n.status == NodeStatus::Active
+                && n.kind != NodeKind::Episode
+                && !n.is_expired_at(now)
+                && n.access.can_read(agent_id)
+        })
+        .map(|n| n.id)
+        .collect();
+    if active_ids.is_empty() {
+        return CommunityHierarchy {
+            revision: store.revision(),
+            ..CommunityHierarchy::default()
+        };
+    }
+
+    let active_set: BTreeSet<NodeId> = active_ids.iter().copied().collect();
+
+    // 2. Compute document frequencies across active nodes for attribute signatures & IDF keywords.
+    let n_docs = active_ids.len() as f64;
+    let mut df: BTreeMap<String, usize> = BTreeMap::new();
+    let mut node_terms: BTreeMap<NodeId, BTreeSet<String>> = BTreeMap::new();
+    let mut node_tags: BTreeMap<NodeId, BTreeSet<String>> = BTreeMap::new();
+
+    for &nid in &active_ids {
+        let Some(node) = store.node(nid) else {
+            continue;
+        };
+        let mut terms = BTreeSet::new();
+        for_each_token(&node.title, |t| {
+            if t.len() >= 3 {
+                terms.insert(t.to_string());
+            }
+        });
+        for_each_token(&node.content.digest, |t| {
+            if t.len() >= 3 {
+                terms.insert(t.to_string());
+            }
+        });
+        let mut tags = BTreeSet::new();
+        for tag in &node.tags {
+            let clean = tag.trim().to_ascii_lowercase();
+            if !clean.is_empty()
+                && !matches!(
+                    clean.as_str(),
+                    "passage" | "graph_rag" | "auto_entity" | "code"
+                )
+            {
+                tags.insert(clean.clone());
+                terms.insert(clean);
+            }
+        }
+        for t in &terms {
+            *df.entry(t.clone()).or_insert(0) += 1;
+        }
+        node_terms.insert(nid, terms);
+        node_tags.insert(nid, tags);
+    }
+
+    // 3. Build undirected weighted adjacency combining hyperedge topology + semantic attribute edges.
+    let mut adj: BTreeMap<NodeId, BTreeMap<NodeId, f64>> = BTreeMap::new();
+    let mut total_edge_weight = 0.0_f64;
+
+    for edge in store.edges() {
+        if matches!(
+            edge.kind,
+            EdgeKind::Community | EdgeKind::Supersedes | EdgeKind::Contradicts
+        ) {
+            continue;
+        }
+        let members: Vec<NodeId> = edge
+            .participants
+            .iter()
+            .map(|p| p.node)
+            .filter(|id| active_set.contains(id))
+            .collect();
+        if members.len() < 2 {
+            continue;
+        }
+        // Dampen huge n-ary hyperedges so 1 hub doesn't swallow the graph.
+        let base_w =
+            (edge.kind.default_ppr_weight() * edge.hebbian_weight) / (members.len() as f64 - 1.0);
+        for i in 0..members.len() {
+            for j in (i + 1)..members.len() {
+                let u = members[i];
+                let v = members[j];
+                if u == v {
+                    continue;
+                }
+                let tags_u = node_tags.get(&u);
+                let tags_v = node_tags.get(&v);
+                let disjoint_domains = match (tags_u, tags_v) {
+                    (Some(ta), Some(tb)) if !ta.is_empty() && !tb.is_empty() => ta.is_disjoint(tb),
+                    _ => false,
+                };
+                let attr_sim =
+                    attribute_affinity(tags_u, tags_v, node_terms.get(&u), node_terms.get(&v));
+                let domain_factor = if disjoint_domains { 0.18 } else { 1.0 };
+                let w = base_w
+                    * domain_factor
+                    * (cfg.topology_weight + (1.0 - cfg.topology_weight) * (0.25 + attr_sim));
+                *adj.entry(u).or_default().entry(v).or_insert(0.0) += w;
+                *adj.entry(v).or_default().entry(u).or_insert(0.0) += w;
+                total_edge_weight += w;
+            }
+        }
+    }
+
+    // Add sparse attribute-affinity links for disconnected nodes sharing distinctive tags (`ArchRAG`!)
+    let mut tag_to_nodes: BTreeMap<String, Vec<NodeId>> = BTreeMap::new();
+    for (&nid, tags) in &node_tags {
+        for tag in tags {
+            tag_to_nodes.entry(tag.clone()).or_default().push(nid);
+        }
+    }
+    for nodes in tag_to_nodes.values() {
+        // Only link moderately specific tags (avoid mega-tags hitting >35% of corpus).
+        if nodes.len() < 2 || nodes.len() > ((active_ids.len() / 3).max(24)) {
+            continue;
+        }
+        let w = (1.0 - cfg.topology_weight) * 0.45 / (nodes.len() as f64).sqrt();
+        for i in 0..nodes.len() {
+            let u = nodes[i];
+            let v = nodes[(i + 1) % nodes.len()];
+            if u != v {
+                *adj.entry(u).or_default().entry(v).or_insert(0.0) += w;
+                *adj.entry(v).or_default().entry(u).or_insert(0.0) += w;
+                total_edge_weight += w;
+            }
+        }
+    }
+
+    let two_m = (2.0 * total_edge_weight).max(1e-6);
+    let mut deg: BTreeMap<NodeId, f64> = BTreeMap::new();
+    for &nid in &active_ids {
+        let d: f64 = adj
+            .get(&nid)
+            .map_or(0.0, |m| m.values().copied().sum::<f64>());
+        deg.insert(nid, d);
+    }
+
+    // 4. True 2-Phase Attributed Louvain/Leiden Modularity Clustering:
+    //    Phase 1 merges tightly coupled local units (e.g. Doc + Passage);
+    //    Phase 2 contracts communities into super-nodes and merges sibling units sharing
+    //    domain entities & attributes into cohesive thematic clusters!
+    let mut comm_of: BTreeMap<NodeId, u64> = active_ids.iter().map(|&id| (id, id.0)).collect();
+    run_modularity_local_moving(
+        &active_ids,
+        &adj,
+        &deg,
+        two_m,
+        cfg.resolution,
+        cfg.max_iterations,
+        &mut comm_of,
+    );
+
+    // Phase 2: Coarsen Phase-1 clusters into super-nodes and run one modularity merge pass!
+    let mut super_members: BTreeMap<u64, Vec<NodeId>> = BTreeMap::new();
+    for (&nid, &cid) in &comm_of {
+        super_members.entry(cid).or_default().push(nid);
+    }
+    if super_members.len() >= 2 && super_members.len() < active_ids.len() {
+        let super_ids: Vec<NodeId> = super_members.keys().map(|&c| NodeId(c)).collect();
+        let mut super_adj: BTreeMap<NodeId, BTreeMap<NodeId, f64>> = BTreeMap::new();
+        let mut super_two_m = 0.0_f64;
+        for (&u, nbs) in &adj {
+            let su = NodeId(comm_of[&u]);
+            for (&v, &w) in nbs {
+                let sv = NodeId(comm_of[&v]);
+                if su != sv {
+                    *super_adj.entry(su).or_default().entry(sv).or_insert(0.0) += w;
+                    super_two_m += w;
+                }
+            }
+        }
+        if super_two_m > 1e-6 {
+            let mut super_deg: BTreeMap<NodeId, f64> = BTreeMap::new();
+            for &sid in &super_ids {
+                let d = super_adj
+                    .get(&sid)
+                    .map_or(0.0, |m| m.values().copied().sum::<f64>());
+                super_deg.insert(sid, d);
+            }
+            let mut super_comm: BTreeMap<NodeId, u64> =
+                super_ids.iter().map(|&id| (id, id.0)).collect();
+            run_modularity_local_moving(
+                &super_ids,
+                &super_adj,
+                &super_deg,
+                super_two_m,
+                (cfg.resolution * 0.85).max(0.65),
+                cfg.max_iterations,
+                &mut super_comm,
+            );
+            for cid in comm_of.values_mut() {
+                if let Some(&new_c) = super_comm.get(&NodeId(*cid)) {
+                    *cid = new_c;
+                }
+            }
+        }
+    }
+
+    // 5. Canonicalize Level-0 community IDs (`1..=K`) and synthesize extractive reports.
+    let mut raw_groups: BTreeMap<u64, Vec<NodeId>> = BTreeMap::new();
+    for (&nid, &cid) in &comm_of {
+        raw_groups.entry(cid).or_default().push(nid);
+    }
+    let mut sorted_groups: Vec<Vec<NodeId>> = raw_groups
+        .into_values()
+        .filter(|m| m.len() >= cfg.min_community_size.max(1))
+        .collect();
+    sorted_groups.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a[0].cmp(&b[0])));
+
+    let mut reports: BTreeMap<u64, CommunityReport> = BTreeMap::new();
+    let mut node_to_community: BTreeMap<NodeId, u64> = BTreeMap::new();
+
+    for (idx, members) in sorted_groups.into_iter().enumerate() {
+        let cid = (idx as u64) + 1;
+        for &m in &members {
+            node_to_community.insert(m, cid);
+        }
+        let rep = synthesize_community_report(
+            store,
+            cid,
+            0,
+            Vec::new(),
+            members,
+            &adj,
+            &df,
+            n_docs,
+            &node_terms,
+            &node_tags,
+        );
+        reports.insert(cid, rep);
+    }
+
+    // 6. Level-1 Macro Super-Community Aggregation (merges strongly coupled sibling fine clusters).
+    let l0_ids: Vec<u64> = reports.keys().copied().collect();
+    if l0_ids.len() >= 3 {
+        let mut parent_uf: BTreeMap<u64, u64> = l0_ids.iter().map(|&c| (c, c)).collect();
+        let find_root = |uf: &BTreeMap<u64, u64>, mut x: u64| -> u64 {
+            while let Some(&p) = uf.get(&x) {
+                if p == x {
+                    break;
+                }
+                x = p;
+            }
+            x
+        };
+
+        let mut pair_scores: Vec<(f64, u64, u64)> = Vec::new();
+        for i in 0..l0_ids.len() {
+            for j in (i + 1)..l0_ids.len() {
+                let ca = l0_ids[i];
+                let cb = l0_ids[j];
+                let ra = &reports[&ca];
+                let rb = &reports[&cb];
+                let set_b: BTreeSet<NodeId> = rb.member_ids.iter().copied().collect();
+                let mut cross_w = 0.0_f64;
+                for &u in &ra.member_ids {
+                    if let Some(nbs) = adj.get(&u) {
+                        for (&v, &w) in nbs {
+                            if set_b.contains(&v) {
+                                cross_w += w;
+                            }
+                        }
+                    }
+                }
+                let topo_coupling = cross_w
+                    / ((ra.member_ids.len() * rb.member_ids.len()) as f64)
+                        .sqrt()
+                        .max(1.0);
+                let kw_a: BTreeSet<&str> = ra.top_keywords.iter().map(String::as_str).collect();
+                let kw_b: BTreeSet<&str> = rb.top_keywords.iter().map(String::as_str).collect();
+                let kw_sim = if kw_a.is_empty() || kw_b.is_empty() {
+                    0.0
+                } else {
+                    kw_a.intersection(&kw_b).count() as f64
+                        / kw_a.union(&kw_b).count().max(1) as f64
+                };
+                let coupling = 0.60 * topo_coupling.min(1.0) + 0.40 * kw_sim;
+                if coupling >= cfg.macro_merge_threshold {
+                    pair_scores.push((coupling, ca, cb));
+                }
+            }
+        }
+        pair_scores.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+
+        let max_macro_children = 4_usize;
+        let mut group_counts: BTreeMap<u64, usize> = l0_ids.iter().map(|&c| (c, 1)).collect();
+        for (_, ca, cb) in pair_scores {
+            let ra = find_root(&parent_uf, ca);
+            let rb = find_root(&parent_uf, cb);
+            if ra != rb && group_counts[&ra] + group_counts[&rb] <= max_macro_children {
+                let (keep, drop) = if ra < rb { (ra, rb) } else { (rb, ra) };
+                parent_uf.insert(drop, keep);
+                let added = group_counts[&drop];
+                *group_counts.entry(keep).or_insert(0) += added;
+            }
+        }
+
+        let mut macro_buckets: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        for &c in &l0_ids {
+            let root = find_root(&parent_uf, c);
+            macro_buckets.entry(root).or_default().push(c);
+        }
+
+        let mut macro_idx = 0_u64;
+        for children in macro_buckets.into_values() {
+            if children.len() < 2 {
+                continue;
+            }
+            macro_idx += 1;
+            let macro_id = 10_000 + macro_idx;
+            let mut combined_members: Vec<NodeId> = Vec::new();
+            for &ch in &children {
+                if let Some(child_rep) = reports.get_mut(&ch) {
+                    child_rep.parent_id = Some(macro_id);
+                    combined_members.extend(child_rep.member_ids.iter().copied());
+                }
+            }
+            combined_members.sort();
+            combined_members.dedup();
+            let macro_rep = synthesize_community_report(
+                store,
+                macro_id,
+                1,
+                children,
+                combined_members,
+                &adj,
+                &df,
+                n_docs,
+                &node_terms,
+                &node_tags,
+            );
+            reports.insert(macro_id, macro_rep);
+        }
+    }
+
+    CommunityHierarchy {
+        reports,
+        node_to_community,
+        revision: store.revision(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn synthesize_community_report(
+    store: &HypergraphStore,
+    id: u64,
+    level: u8,
+    child_ids: Vec<u64>,
+    member_ids: Vec<NodeId>,
+    adj: &BTreeMap<NodeId, BTreeMap<NodeId, f64>>,
+    df: &BTreeMap<String, usize>,
+    n_docs: f64,
+    node_terms: &BTreeMap<NodeId, BTreeSet<String>>,
+    node_tags: &BTreeMap<NodeId, BTreeSet<String>>,
+) -> CommunityReport {
+    let member_set: BTreeSet<NodeId> = member_ids.iter().copied().collect();
+
+    // 1. Structural cohesion & internal node centrality.
+    let mut internal_w = 0.0_f64;
+    let mut total_w = 0.0_f64;
+    let mut centrality: Vec<(NodeId, f64)> = Vec::with_capacity(member_ids.len());
+    for &u in &member_ids {
+        let mut in_deg = 0.0_f64;
+        if let Some(nbs) = adj.get(&u) {
+            for (&v, &w) in nbs {
+                total_w += w;
+                if member_set.contains(&v) {
+                    internal_w += w;
+                    in_deg += w;
+                }
+            }
+        }
+        let kind_boost = store.node(u).map_or(1.0, |n| match n.kind {
+            NodeKind::Entity | NodeKind::WikiPage => 1.35,
+            NodeKind::Skill | NodeKind::Workflow => 1.25,
+            NodeKind::Fact => 1.15,
+            _ => 0.90,
+        });
+        centrality.push((u, (in_deg + 0.25) * kind_boost));
+    }
+    let cohesion = if total_w > 1e-9 {
+        (internal_w / total_w).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    centrality.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    // 2. Top-IDF distinctive keywords for this community.
+    let mut tf_comm: BTreeMap<String, usize> = BTreeMap::new();
+    let mut tag_comm: BTreeMap<String, usize> = BTreeMap::new();
+    for &u in &member_ids {
+        if let Some(terms) = node_terms.get(&u) {
+            for t in terms {
+                *tf_comm.entry(t.clone()).or_insert(0) += 1;
+            }
+        }
+        if let Some(tags) = node_tags.get(&u) {
+            for t in tags {
+                *tag_comm.entry(t.clone()).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut kw_scored: Vec<(String, f64)> = tf_comm
+        .into_iter()
+        .map(|(t, cnt)| {
+            let d = df.get(&t).copied().unwrap_or(1) as f64;
+            let idf = ((n_docs + 1.0) / (d + 0.5)).ln() + 0.5;
+            let tag_boost = if tag_comm.contains_key(&t) { 1.35 } else { 1.0 };
+            (t, (cnt as f64) * idf * tag_boost)
+        })
+        .collect();
+    kw_scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let top_keywords: Vec<String> = kw_scored.into_iter().take(16).map(|(t, _)| t).collect();
+
+    // 3. Key entities/pages, high-belief active claims, and risks/pitfalls.
+    let mut key_entities: Vec<(NodeId, String)> = Vec::new();
+    let mut key_claims: Vec<(f64, String)> = Vec::new();
+    let mut key_risks: Vec<String> = Vec::new();
+    let mut seen_risks: BTreeSet<String> = BTreeSet::new();
+
+    for &(nid, _) in &centrality {
+        let Some(node) = store.node(nid) else {
+            continue;
+        };
+        if key_entities.len() < 5
+            && matches!(
+                node.kind,
+                NodeKind::Entity | NodeKind::WikiPage | NodeKind::Skill | NodeKind::Workflow
+            )
+        {
+            key_entities.push((nid, node.title.clone()));
+        }
+        if node.kind == NodeKind::Fact {
+            let p = node.opinion.projected_probability();
+            key_claims.push((
+                p,
+                format!("{} — {}", node.title, first_line(&node.content.digest, 110)),
+            ));
+        }
+        // Scan for risk / pitfall / incident / drift / failure statements.
+        let low = node.content.full.to_ascii_lowercase();
+        let is_risky = low.contains("risk")
+            || low.contains("pitfall")
+            || low.contains("outage")
+            || low.contains("incident")
+            || low.contains("exhaust")
+            || low.contains("bottleneck")
+            || low.contains("drift")
+            || low.contains("vulnerab")
+            || low.contains("deadlock")
+            || low.contains("fail")
+            || node.tags.iter().any(|t| {
+                matches!(
+                    t.to_ascii_lowercase().as_str(),
+                    "pitfall" | "risk" | "incident" | "security" | "drift"
+                )
+            });
+        if is_risky && key_risks.len() < 4 {
+            let snippet = format!("{}: {}", node.title, first_line(&node.content.digest, 110));
+            if seen_risks.insert(snippet.to_ascii_lowercase()) {
+                key_risks.push(snippet);
+            }
+        }
+    }
+    key_claims.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let claims_out: Vec<String> = key_claims.into_iter().take(4).map(|(_, s)| s).collect();
+
+    // 4. Deterministic descriptive title & crisp zero-LLM extractive summary.
+    let title_parts: Vec<String> = if key_entities.is_empty() {
+        top_keywords.iter().take(3).cloned().collect()
+    } else {
+        key_entities
+            .iter()
+            .take(3)
+            .map(|(_, t)| t.clone())
+            .collect()
+    };
+    let title = if title_parts.is_empty() {
+        format!("Community L{level} #{id}")
+    } else {
+        title_parts.join(" / ")
+    };
+
+    let mut summary = String::new();
+    let _ = write!(
+        summary,
+        "Cluster of {} nodes (keywords: {}).",
+        member_ids.len(),
+        top_keywords
+            .iter()
+            .take(6)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    if !claims_out.is_empty() {
+        let _ = write!(summary, " Key facts: {}.", claims_out[0]);
+    }
+    if !key_risks.is_empty() {
+        let _ = write!(summary, " Risks: {}.", key_risks[0]);
+    }
+
+    CommunityReport {
+        id,
+        level,
+        parent_id: None,
+        child_ids,
+        title,
+        member_ids,
+        key_entities,
+        key_claims: claims_out,
+        key_risks,
+        top_keywords,
+        summary,
+        cohesion,
+    }
+}
+
+fn run_modularity_local_moving(
+    nodes: &[NodeId],
+    adj: &BTreeMap<NodeId, BTreeMap<NodeId, f64>>,
+    deg: &BTreeMap<NodeId, f64>,
+    two_m: f64,
+    resolution: f64,
+    max_iterations: usize,
+    comm_of: &mut BTreeMap<NodeId, u64>,
+) {
+    let mut comm_tot_deg: BTreeMap<u64, f64> = BTreeMap::new();
+    for &id in nodes {
+        let c = comm_of[&id];
+        *comm_tot_deg.entry(c).or_insert(0.0) += deg.get(&id).copied().unwrap_or(0.0);
+    }
+    let denom = two_m.max(1e-6);
+
+    for _ in 0..max_iterations.max(1) {
+        let mut moved = false;
+        for &u in nodes {
+            let Some(nbs) = adj.get(&u) else {
+                continue;
+            };
+            if nbs.is_empty() {
+                continue;
+            }
+            let cur_c = comm_of[&u];
+            let k_u = deg.get(&u).copied().unwrap_or(0.0);
+
+            let mut weight_to_comm: BTreeMap<u64, f64> = BTreeMap::new();
+            for (&v, &w) in nbs {
+                if let Some(&cv) = comm_of.get(&v) {
+                    *weight_to_comm.entry(cv).or_insert(0.0) += w;
+                }
+            }
+
+            let cur_w_in = weight_to_comm.get(&cur_c).copied().unwrap_or(0.0);
+            let cur_tot_without_u =
+                (comm_tot_deg.get(&cur_c).copied().unwrap_or(0.0) - k_u).max(0.0);
+            let remove_loss = cur_w_in - resolution * k_u * cur_tot_without_u / denom;
+
+            let mut best_c = cur_c;
+            let mut best_gain = 1e-9_f64;
+
+            for (&cand_c, &w_in) in &weight_to_comm {
+                if cand_c == cur_c {
+                    continue;
+                }
+                let cand_tot = comm_tot_deg.get(&cand_c).copied().unwrap_or(0.0);
+                let gain = (w_in - resolution * k_u * cand_tot / denom) - remove_loss;
+                if gain > best_gain + 1e-12
+                    || ((gain - best_gain).abs() <= 1e-12 && cand_c < best_c && gain > 1e-9)
+                {
+                    best_gain = gain;
+                    best_c = cand_c;
+                }
+            }
+
+            if best_c != cur_c {
+                *comm_tot_deg.entry(cur_c).or_insert(0.0) = cur_tot_without_u;
+                *comm_tot_deg.entry(best_c).or_insert(0.0) += k_u;
+                comm_of.insert(u, best_c);
+                moved = true;
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+}
+
+fn attribute_affinity(
+    tags_a: Option<&BTreeSet<String>>,
+    tags_b: Option<&BTreeSet<String>>,
+    terms_a: Option<&BTreeSet<String>>,
+    terms_b: Option<&BTreeSet<String>>,
+) -> f64 {
+    let tag_sim = match (tags_a, tags_b) {
+        (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => {
+            a.intersection(b).count() as f64 / a.union(b).count().max(1) as f64
+        }
+        _ => 0.0,
+    };
+    let term_sim = match (terms_a, terms_b) {
+        (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => {
+            a.intersection(b).count() as f64 / a.union(b).count().max(1) as f64
+        }
+        _ => 0.0,
+    };
+    (0.65 * tag_sim + 0.35 * term_sim).clamp(0.0, 1.0)
+}
+
+fn first_line(s: &str, max_chars: usize) -> String {
+    let line = s
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    line.chars().take(max_chars).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ingest::{ChunkerConfig, ingest_document_graph_rag};
+    use crate::model::SourceTrust;
+
+    #[test]
+    fn attributed_hierarchy_separates_domains_extracts_risks_and_ranks_global_themes() {
+        let mut store = HypergraphStore::new();
+        let now = Timestamp(100);
+        let cfg = ChunkerConfig {
+            target_tokens: 80,
+            min_doc_tokens_to_chunk: 20,
+            ..ChunkerConfig::default()
+        };
+
+        let docs = [
+            (
+                "Payments Retry Spec",
+                "## Outage Risk\n`PaymentGateway` experienced connection pool exhaustion risk during Stripe Webhook bursts.",
+                "payments",
+            ),
+            (
+                "Settlement Ledger Spec",
+                "## MVCC Risk\n`PaymentGateway` deadlock risk under concurrent PostgreSQL settlement batch retries.",
+                "payments",
+            ),
+            (
+                "Auth Token Architecture",
+                "## Security Risk\n`OAuthBroker` token replay vulnerability if PKCE verifier rotation fails in Redis.",
+                "auth",
+            ),
+            (
+                "SSO Session Spec",
+                "## Expiry Risk\n`OAuthBroker` session fixation pitfall when JWT signing keys rotate without grace window.",
+                "auth",
+            ),
+            (
+                "ML Pipeline Scheduler",
+                "## GPU OOM Risk\n`TrainerDaemon` CUDA memory bottleneck on oversized mini-batches during distributed sync.",
+                "ml_infra",
+            ),
+            (
+                "Checkpoint Storage Spec",
+                "## Disk Risk\n`TrainerDaemon` checkpoint corruption failure if NVMe flush skips fsync.",
+                "ml_infra",
+            ),
+        ];
+
+        for (title, body, tag) in docs {
+            let _ = ingest_document_graph_rag(
+                &mut store,
+                title,
+                body,
+                None,
+                &[tag.to_string()],
+                None,
+                SourceTrust::HumanSpec,
+                now,
+                cfg,
+            )
+            .expect("ingest");
+        }
+
+        let hier =
+            build_attributed_community_hierarchy(&store, None, now, CommunityConfig::default());
+        let l0 = hier.reports_at_level(0);
+        assert!(
+            l0.len() >= 3,
+            "expected >=3 attributed domain communities, got {}",
+            l0.len()
+        );
+
+        let top_risks = hier.rank_for_query(
+            "What are the primary architectural risks across all domains?",
+            Some(0),
+            3,
+        );
+        assert_eq!(top_risks.len(), 3);
+        assert!(top_risks.iter().all(|(r, _)| !r.key_risks.is_empty()));
+    }
+}

@@ -3,6 +3,7 @@
 
 pub mod artifacts;
 pub mod boundaries;
+pub mod chunker;
 pub mod code_parser;
 pub mod examples;
 pub mod markdown_parser;
@@ -13,6 +14,10 @@ pub use artifacts::{ArtifactKind, ParsedArtifact, is_artifact_file, parse_artifa
 pub use boundaries::{
     BoundaryInterface, BoundaryKind, SqlColumn, SqlForeignKey, SqlTable, extract_boundaries,
     is_sql_file, parse_sql_schema,
+};
+pub use chunker::{
+    ChunkIngestReport, ChunkerConfig, ExtractedPassage, chunk_document_structurally,
+    extract_prose_entities, ingest_document_graph_rag,
 };
 pub use code_parser::{CodeSymbol, ParsedCodeFile, is_supported_code_file, parse_code_file};
 pub use examples::{

@@ -39,9 +39,10 @@ use crate::model::{
     DEFAULT_BLOCK_CHAR_LIMIT, NodeDraft, ResolutionTier, Timestamp,
 };
 use crate::retrieval::{
-    CcrCache, CompressConfig, DeepResearchConfig, PackerConfig, QueryRequest, RetrievalEngine,
-    SessionSearchConfig, VfsSearchConfig, auto_ask, render_session_hits_markdown,
-    run_deep_research, vfs_cat, vfs_grep, vfs_ls, vfs_tree,
+    CcrCache, CompressConfig, DeepResearchConfig, GraphRagConfig, GraphRagMode, PackerConfig,
+    QueryRequest, RetrievalEngine, SessionSearchConfig, VfsSearchConfig, auto_ask,
+    render_session_hits_markdown, run_deep_research, run_graph_rag, vfs_cat, vfs_grep, vfs_ls,
+    vfs_tree,
 };
 
 /// `CodeWiki v2.0`-inspired MCP file side-channel spillover: if `content` exceeds `max_inline_tokens`,
@@ -136,7 +137,7 @@ pub fn run_mcp_stdio(
                         "serverInfo",
                         JsonValue::object(vec![
                             ("name", JsonValue::String("agent-wiki-rs".to_string())),
-                            ("version", JsonValue::String("0.2.0".to_string())),
+                            ("version", JsonValue::String("0.3.0".to_string())),
                         ]),
                     ),
                 ]),
@@ -1747,6 +1748,49 @@ fn handle_tool_call(
             let hits = engine.session_cache.search(store, query, &cfg);
             render_session_hits_markdown(query, &hits)
         }
+        "wiki_graph_rag" => {
+            let query = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let mode = args
+                .and_then(|a| a.field("mode"))
+                .and_then(JsonValue::as_str)
+                .map_or(GraphRagMode::Auto, GraphRagMode::parse);
+            let budget = args
+                .and_then(|a| a.field("token_budget"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(900) as usize;
+            let agent_id = args
+                .and_then(|a| a.field("agent_id"))
+                .and_then(JsonValue::as_str)
+                .map(ToString::to_string);
+            let project_scope = args
+                .and_then(|a| a.field("project_scope"))
+                .and_then(JsonValue::as_str)
+                .map(ToString::to_string);
+            let res = run_graph_rag(
+                store,
+                engine,
+                query,
+                now,
+                &GraphRagConfig {
+                    mode,
+                    token_budget: budget.max(120),
+                    agent_id,
+                    project_scope,
+                    ..GraphRagConfig::default()
+                },
+            );
+            if res.abstained {
+                format!(
+                    "abstained (confidence={:.2}): no grounded Graph+RAG evidence",
+                    res.confidence
+                )
+            } else {
+                res.rendered
+            }
+        }
         _ => format!("unknown tool: {tool}"),
     };
 
@@ -1900,6 +1944,10 @@ fn tool_manifest(store: &HypergraphStore) -> JsonValue {
         (
             "wiki_session_search",
             "Sub-millisecond cross-session search across past execution episodes and observations.jsonl tool logs to recall prior errors, fixes, and winning commands.",
+        ),
+        (
+            "wiki_graph_rag",
+            "Run Hybrid Graph+RAG retrieval (auto|local|global|dual|drift) combining Attributed Hierarchical Communities, PCST Steiner bridge discovery, PathRAG ascending-reliability relational chains, HNSW dense vectors, and compound query decomposition.",
         ),
     ];
     let tools: Vec<JsonValue> = base_tools

@@ -511,6 +511,17 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert_eq!(t25.implicit_correction_acc, 1.0);
     assert_eq!(t25.scale_25k_synonym_recall, 1.0);
     assert!(t25.scale_25k_abstention_ok);
+
+    let t26 = &summary.track26_hybrid_graph_rag;
+    assert_eq!(t26.contextual_trigraph_needle_recall, 1.0);
+    assert!(t26.contextual_trigraph_needle_recall > t26.naive_chunk_needle_recall);
+    assert_eq!(t26.pcst_bridge_recovery, 1.0);
+    assert!(t26.pathrag_noise_pruned_rate >= 0.80);
+    assert!(t26.pathrag_ascending_order_ok);
+    assert!(t26.global_drift_coverage >= 0.99);
+    assert!(t26.global_drift_coverage >= t26.local_only_global_coverage);
+    assert!(t26.hnsw_5k_recall_at_10 >= 0.90);
+    assert!(t26.compound_and_bitemporal_exact);
 }
 
 #[test]
@@ -641,6 +652,17 @@ fn full_snapshot_preserves_sync_manifest_log_and_compiles_wiki_and_web_routes() 
     );
     assert_eq!(web_sess.status, 200);
     assert!(web_sess.body.contains("\"hits\""));
+    let web_grag = handle_http_request(
+        &mut reloaded,
+        "GET",
+        "/api/graph-rag?q=route_query&mode=auto",
+        Timestamp(155),
+    );
+    assert_eq!(web_grag.status, 200);
+    assert!(web_grag.body.contains("\"mode\""));
+    let web_comm = handle_http_request(&mut reloaded, "GET", "/api/communities", Timestamp(155));
+    assert_eq!(web_comm.status, 200);
+    assert!(web_comm.body.contains("\"communities\""));
     let web_td = handle_http_request(
         &mut reloaded,
         "GET",
@@ -1316,4 +1338,396 @@ fn v020_adversarial_regressions_bullet_credit_session_swap_watermark_synonym_ood
             .expect("rev");
         assert!(rev.nudges.is_empty(), "false positive on: {msg}");
     }
+}
+
+#[test]
+fn v030_adversarial_regressions_graph_rag_acl_ttl_budget_ood_hnsw_churn_and_pcst_hub() {
+    use std::collections::BTreeMap;
+
+    use agent_wiki_rs::graph::CommunityConfig;
+    use agent_wiki_rs::ingest::ChunkerConfig;
+    use agent_wiki_rs::model::{
+        AccessPolicy, BiTemporal, EdgeKind, NodeId, Opinion, Participant, ParticipantRole,
+    };
+    use agent_wiki_rs::retrieval::{
+        GraphRagConfig, GraphRagMode, HnswConfig, HnswIndex, SubgraphConfig,
+    };
+
+    let t0 = Timestamp(100);
+
+    // 1. RBAC ACL + TTL isolation across Global, Local, CommunityCache, PCST bridges & HNSW.
+    let mut w1 = AgentWiki::new();
+    let pub_a = w1
+        .retain(NodeDraft::new(
+            NodeKind::Entity,
+            "PublicGateway",
+            "Public ingress gateway.",
+            t0,
+        ))
+        .expect("a")
+        .node_id;
+    let pub_b = w1
+        .retain(NodeDraft::new(
+            NodeKind::Entity,
+            "PublicAnalytics",
+            "Public analytics pipeline.",
+            t0,
+        ))
+        .expect("b")
+        .node_id;
+    let priv_bridge = w1
+        .retain(
+            NodeDraft::new(
+                NodeKind::Entity,
+                "ProjectOmegaSecretVault",
+                "TOP SECRET risk: ProjectOmega master signing key inside private vault.",
+                t0,
+            )
+            .with_access(AccessPolicy::private("alice")),
+        )
+        .expect("priv")
+        .node_id;
+    let ttl_node = w1
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "ExpiredVaultRisk",
+                "DeprecatedVault temporary token risk valid only until t=150.",
+                t0,
+            )
+            .with_ttl(Timestamp(150)),
+        )
+        .expect("ttl")
+        .node_id;
+    for (u, v, lbl) in [
+        (pub_a, priv_bridge, "h1"),
+        (priv_bridge, pub_b, "h2"),
+        (pub_a, ttl_node, "h3"),
+    ] {
+        let _ = w1.store.add_hyperedge(
+            EdgeKind::CodeCalls,
+            lbl,
+            vec![
+                Participant::new(u, ParticipantRole::Subject),
+                Participant::new(v, ParticipantRole::Object),
+            ],
+            1.5,
+            Opinion::from_source(SourceTrust::VerifiedTest, 0.98),
+            BiTemporal::at(t0),
+        );
+    }
+    let _ = w1.index_local_hnsw_vectors(64);
+    let alice_before = w1.graph_rag(
+        "What are the primary risks across all domains?",
+        Timestamp(120),
+        &GraphRagConfig {
+            mode: GraphRagMode::Global,
+            agent_id: Some("alice".to_string()),
+            ..GraphRagConfig::default()
+        },
+    );
+    assert!(alice_before.rendered.contains("ProjectOmegaSecretVault"));
+    assert!(alice_before.rendered.contains("ExpiredVaultRisk"));
+
+    let bob_global = w1.graph_rag(
+        "What are the primary risks across all domains?",
+        Timestamp(200),
+        &GraphRagConfig {
+            mode: GraphRagMode::Global,
+            agent_id: Some("bob".to_string()),
+            ..GraphRagConfig::default()
+        },
+    );
+    assert!(!bob_global.rendered.contains("ProjectOmega"));
+    assert!(!bob_global.rendered.contains("ExpiredVault"));
+
+    let bob_local = w1.graph_rag(
+        "PublicGateway PublicAnalytics ProjectOmegaSecretVault DeprecatedVault",
+        Timestamp(200),
+        &GraphRagConfig {
+            mode: GraphRagMode::Local,
+            agent_id: Some("bob".to_string()),
+            ..GraphRagConfig::default()
+        },
+    );
+    assert!(!bob_local.rendered.contains("ProjectOmega"));
+    assert!(!bob_local.subgraph.bridge_nodes.contains(&priv_bridge));
+
+    let alice_after_ttl = w1.graph_rag(
+        "What are the primary risks across all domains?",
+        Timestamp(200),
+        &GraphRagConfig {
+            mode: GraphRagMode::Global,
+            agent_id: Some("alice".to_string()),
+            ..GraphRagConfig::default()
+        },
+    );
+    assert!(!alice_after_ttl.rendered.contains("ExpiredVault"));
+
+    // 2. Hard token budget compliance & OOD gibberish abstention across all 4 modes!
+    let mut w2 = AgentWiki::new();
+    for d in 0..5 {
+        let body = format!(
+            "## Architecture Risk {d}\n`Service{d}` suffers from connection pool saturation risk under write bursts.\n\n\
+             ## Mitigation {d}\nEnable adaptive circuit breaking inside `Service{d}`."
+        );
+        let _ = w2.ingest_document_graph_rag(
+            &format!("Service {d} RFC"),
+            &body,
+            None,
+            &[format!("domain_{d}")],
+            None,
+            SourceTrust::HumanSpec,
+            t0,
+            ChunkerConfig {
+                target_tokens: 80,
+                min_doc_tokens_to_chunk: 20,
+                ..ChunkerConfig::default()
+            },
+        );
+    }
+    for budget in [180_usize, 260, 400] {
+        for mode in [
+            GraphRagMode::Local,
+            GraphRagMode::Global,
+            GraphRagMode::Dual,
+            GraphRagMode::Drift,
+        ] {
+            let r = w2.graph_rag(
+                "What are the primary risks across all domains?",
+                t0,
+                &GraphRagConfig {
+                    mode,
+                    token_budget: budget,
+                    ..GraphRagConfig::default()
+                },
+            );
+            assert!(
+                r.total_tokens <= budget,
+                "budget overflow in {}: {} > {}",
+                mode.as_str(),
+                r.total_tokens,
+                budget
+            );
+        }
+    }
+    for mode in [
+        GraphRagMode::Global,
+        GraphRagMode::Drift,
+        GraphRagMode::Dual,
+        GraphRagMode::Local,
+    ] {
+        let ood = w2.graph_rag(
+            "quantum banana unicorn astrophysics",
+            t0,
+            &GraphRagConfig {
+                mode,
+                token_budget: 600,
+                ..GraphRagConfig::default()
+            },
+        );
+        assert!(ood.abstained, "OOD gibberish leaked in {}", mode.as_str());
+    }
+
+    // 3. HNSW 75% delete churn retains Recall@10 >= 0.85 with zero tombstone leaks.
+    let dim = 32_usize;
+    let mut hnsw = HnswIndex::new(HnswConfig {
+        m: 12,
+        m_max0: 24,
+        ef_construction: 48,
+        ef_search: 32,
+    });
+    let gen_v = |mut s: u64| -> Vec<f32> {
+        let mut out = Vec::with_capacity(dim);
+        for _ in 0..dim {
+            s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = s;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^= z >> 31;
+            out.push(((z >> 40) as f32 / ((1_u32 << 24) as f32)) * 2.0 - 1.0);
+        }
+        out
+    };
+    let c0 = gen_v(42);
+    for i in 1..=400_u64 {
+        let n = gen_v(i * 1013);
+        let v: Vec<f32> = c0
+            .iter()
+            .zip(n.iter())
+            .map(|(&a, &b)| a + 0.3 * b)
+            .collect();
+        hnsw.upsert(NodeId(i), &v);
+    }
+    for i in 1..=300_u64 {
+        assert!(hnsw.remove(NodeId(i)));
+    }
+    let exact = hnsw.search_exact(&c0, 10);
+    let approx = hnsw.search(&c0, 10, Some(32));
+    assert_eq!(approx.len(), 10);
+    assert!(approx.iter().all(|(id, _)| id.0 > 300));
+    let churn_hits = approx
+        .iter()
+        .filter(|(id, _)| exact.iter().any(|(e, _)| e == id))
+        .count();
+    assert!(
+        churn_hits >= 8,
+        "expected >=8/10 HNSW churn recall, got {churn_hits}"
+    );
+
+    // 4. PCST 3-hop clean domain chain preferred over 80-degree noisy super-hub.
+    let mut w5 = AgentWiki::new();
+    let s_a = w5
+        .retain(NodeDraft::new(
+            NodeKind::Entity,
+            "OrderIngress",
+            "Ingress.",
+            t0,
+        ))
+        .expect("a")
+        .node_id;
+    let q_x = w5
+        .retain(NodeDraft::new(
+            NodeKind::Entity,
+            "OrderQueueX",
+            "Queue.",
+            t0,
+        ))
+        .expect("qx")
+        .node_id;
+    let wk_y = w5
+        .retain(NodeDraft::new(
+            NodeKind::Entity,
+            "SettlementWorkerY",
+            "Worker.",
+            t0,
+        ))
+        .expect("wy")
+        .node_id;
+    let db_z = w5
+        .retain(NodeDraft::new(
+            NodeKind::Entity,
+            "LedgerDBZ",
+            "Database.",
+            t0,
+        ))
+        .expect("dbz")
+        .node_id;
+    let hub = w5
+        .retain(NodeDraft::new(
+            NodeKind::Entity,
+            "GlobalEnvConfig",
+            "Mega hub.",
+            t0,
+        ))
+        .expect("hub")
+        .node_id;
+    for (u, v) in [(s_a, q_x), (q_x, wk_y), (wk_y, db_z)] {
+        let _ = w5.store.add_hyperedge(
+            EdgeKind::CodeCalls,
+            "domain_chain",
+            vec![
+                Participant::new(u, ParticipantRole::Subject),
+                Participant::new(v, ParticipantRole::Object),
+            ],
+            1.4,
+            Opinion::from_source(SourceTrust::VerifiedTest, 0.95),
+            BiTemporal::at(t0),
+        );
+    }
+    for (u, v) in [(s_a, hub), (hub, db_z)] {
+        let _ = w5.store.add_hyperedge(
+            EdgeKind::WikiLink,
+            "config_link",
+            vec![
+                Participant::new(u, ParticipantRole::Subject),
+                Participant::new(v, ParticipantRole::Object),
+            ],
+            0.7,
+            Opinion::from_source(SourceTrust::AgentObserved, 0.7),
+            BiTemporal::at(t0),
+        );
+    }
+    for i in 0..80 {
+        let n = w5
+            .retain(NodeDraft::new(
+                NodeKind::WikiPage,
+                format!("CfgNoise{i}"),
+                "noise",
+                t0,
+            ))
+            .expect("cn")
+            .node_id;
+        let _ = w5.store.add_hyperedge(
+            EdgeKind::WikiLink,
+            "cfg",
+            vec![
+                Participant::new(hub, ParticipantRole::Subject),
+                Participant::new(n, ParticipantRole::Object),
+            ],
+            0.7,
+            Opinion::from_source(SourceTrust::AgentObserved, 0.7),
+            BiTemporal::at(t0),
+        );
+    }
+    let mut prizes = BTreeMap::new();
+    prizes.insert(s_a, 0.95);
+    prizes.insert(db_z, 0.95);
+    let sub5 = w5.extract_subgraph(&prizes, None, t0, SubgraphConfig::default());
+    assert!(sub5.bridge_nodes.contains(&q_x));
+    assert!(sub5.bridge_nodes.contains(&wk_y));
+    assert!(!sub5.bridge_nodes.contains(&hub));
+
+    // 5. Chunker empty/unclosed-fence resilience & cross-doc entity deduplication.
+    let mut w6 = AgentWiki::new();
+    let r_empty = w6
+        .ingest_document_graph_rag(
+            "Empty Doc",
+            "  \n ",
+            None,
+            &[],
+            None,
+            SourceTrust::HumanSpec,
+            t0,
+            ChunkerConfig::default(),
+        )
+        .expect("empty");
+    assert_eq!(r_empty.passage_ids.len(), 0);
+    let r_fence = w6
+        .ingest_document_graph_rag(
+            "Unclosed Fence RFC",
+            "## Code\nUses `TokenBucket`.\n```rust\nfn broken() { let x = 1;",
+            None,
+            &[],
+            None,
+            SourceTrust::HumanSpec,
+            t0,
+            ChunkerConfig::default(),
+        )
+        .expect("fence");
+    assert_eq!(r_fence.passage_ids.len(), 1);
+    let _ = w6
+        .ingest_document_graph_rag(
+            "Followup Doc",
+            "## Followup\nAlso references `TokenBucket`.",
+            None,
+            &[],
+            None,
+            SourceTrust::HumanSpec,
+            Timestamp(110),
+            ChunkerConfig::default(),
+        )
+        .expect("dup");
+    assert_eq!(
+        w6.store
+            .nodes()
+            .filter(|n| n.kind == NodeKind::Entity && n.title.eq_ignore_ascii_case("TokenBucket"))
+            .count(),
+        1
+    );
+    assert!(
+        !w6.communities(None, Timestamp(120), CommunityConfig::default())
+            .reports
+            .is_empty()
+    );
 }

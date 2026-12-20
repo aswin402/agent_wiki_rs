@@ -50,12 +50,14 @@ use crate::evolve::{
     validate_and_promote_candidates,
 };
 use crate::graph::{
-    ArchitectureTopology, DEFAULT_COMPLEXITY_THRESHOLD, HypergraphStore, ImpactReport,
-    RetainOutcome, analyze_impact, analyze_topology, git_changed_files, retain_node,
+    ArchitectureTopology, CommunityConfig, CommunityHierarchy, DEFAULT_COMPLEXITY_THRESHOLD,
+    HypergraphStore, ImpactReport, RetainOutcome, analyze_impact, analyze_topology,
+    build_attributed_community_hierarchy, git_changed_files, retain_node,
 };
 use crate::ingest::{
-    SyncManifest, SyncReport, TranscriptIngestReport, TranscriptTurn, ingest_transcript_text,
-    ingest_transcript_turns, sync_directory,
+    ChunkIngestReport, ChunkerConfig, SyncManifest, SyncReport, TranscriptIngestReport,
+    TranscriptTurn, ingest_document_graph_rag, ingest_transcript_text, ingest_transcript_turns,
+    sync_directory,
 };
 use crate::io::{
     AdoptReport, CompileWikiReport, DoxCompileReport, DoxComplianceReport, DoxResolution,
@@ -70,10 +72,11 @@ use crate::model::{
 };
 use crate::retrieval::{
     AutoAskReport, CcrCache, CompressConfig, CompressedOutput, ContextPacket, DeepResearchConfig,
-    DeepResearchDossier, Embedder, PackerConfig, QueryRequest, RetrievalEngine, RetrievalResult,
-    RetrievalWeights, SessionHit, SessionSearchConfig, VfsEntry, VfsGrepHit, VfsSearchConfig,
-    VfsSearchResult, auto_ask, run_deep_research, vfs_cat, vfs_grep, vfs_ls, vfs_recursive_search,
-    vfs_tree,
+    DeepResearchDossier, Embedder, GraphRagConfig, GraphRagResult, PackerConfig, QueryRequest,
+    RetrievalEngine, RetrievalResult, RetrievalWeights, SessionHit, SessionSearchConfig,
+    SubgraphConfig, SubgraphExtraction, VfsEntry, VfsGrepHit, VfsSearchConfig, VfsSearchResult,
+    auto_ask, extract_pcst_and_paths, local_dense_embed, run_deep_research, run_graph_rag, vfs_cat,
+    vfs_grep, vfs_ls, vfs_recursive_search, vfs_tree,
 };
 
 /// High-level facade combining the bi-temporal hypergraph store, sync manifest, CCR cache, and cognitive engine.
@@ -858,6 +861,92 @@ impl AgentWiki {
         now: Timestamp,
     ) -> Result<Option<GepaEvolutionReport>> {
         evolve_skill_from_traces(&mut self.store, skill_id, cfg, now)
+    }
+
+    /// Ingests a long document as a **Hybrid Graph+RAG Tri-Graph** (contextual heading-aware passages
+    /// + zero-LLM entity resolution + $n$-ary `MentionsEntity`/`ContainsPassage`/`NextPassage` edges).
+    #[allow(clippy::too_many_arguments)]
+    pub fn ingest_document_graph_rag(
+        &mut self,
+        title: &str,
+        body: &str,
+        source_path: Option<&str>,
+        tags: &[String],
+        project_scope: Option<&str>,
+        trust: SourceTrust,
+        now: Timestamp,
+        cfg: ChunkerConfig,
+    ) -> Result<ChunkIngestReport> {
+        ingest_document_graph_rag(
+            &mut self.store,
+            title,
+            body,
+            source_path,
+            tags,
+            project_scope,
+            trust,
+            now,
+            cfg,
+        )
+    }
+
+    /// Builds a deterministic two-level Attributed Community Hierarchy & zero-LLM extractive reports.
+    #[must_use]
+    pub fn communities(
+        &self,
+        agent_id: Option<&str>,
+        now: Timestamp,
+        cfg: CommunityConfig,
+    ) -> CommunityHierarchy {
+        build_attributed_community_hierarchy(&self.store, agent_id, now, cfg)
+    }
+
+    /// Extracts a connected `G-Retriever` `PCST` Steiner subgraph & `PathRAG` ascending-reliability chains.
+    #[must_use]
+    pub fn extract_subgraph(
+        &self,
+        seed_prizes: &std::collections::BTreeMap<NodeId, f64>,
+        agent_id: Option<&str>,
+        now: Timestamp,
+        cfg: SubgraphConfig,
+    ) -> SubgraphExtraction {
+        extract_pcst_and_paths(&self.store, seed_prizes, agent_id, now, cfg)
+    }
+
+    /// Runs unified Hybrid **Graph+RAG** retrieval (`Local` / `Global` / `Dual` / `Drift` / `Auto`)
+    /// with compound sub-question decomposition, HNSW vector fusion, PCST bridges, and `PathRAG` chains.
+    #[must_use]
+    pub fn graph_rag(
+        &mut self,
+        query: &str,
+        now: Timestamp,
+        cfg: &GraphRagConfig,
+    ) -> GraphRagResult {
+        run_graph_rag(&self.store, &mut self.engine, query, now, cfg)
+    }
+
+    /// Populates the pure-`std` scalar-quantized `Int8` HNSW vector index over all active nodes
+    /// using zero-dep local dense projections (or existing `Node::embedding` vectors when present).
+    pub fn index_local_hnsw_vectors(&mut self, dim: usize) -> usize {
+        self.engine.vector_index.clear();
+        let mut count = 0_usize;
+        let d = dim.max(32);
+        for node in self.store.nodes() {
+            if node.status != crate::model::NodeStatus::Active {
+                continue;
+            }
+            if let Some(ref emb) = node.embedding
+                && emb.len() == d
+            {
+                self.engine.vector_index.upsert(node.id, emb);
+            } else {
+                let text = format!("{}\n{}", node.title, node.content.digest);
+                let v = local_dense_embed(&text, d);
+                self.engine.vector_index.upsert(node.id, &v);
+            }
+            count += 1;
+        }
+        count
     }
 
     /// Exports a Karpathy-style Markdown wiki + `SKILL.md` tree to `dir`.

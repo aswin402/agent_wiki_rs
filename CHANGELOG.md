@@ -6,6 +6,41 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.3.0] - 2026-12-20
+
+Major **Hybrid Graph+RAG Fusion** milestone unifying modern GraphRAG architectures — **`HippoRAG 2`** *(ICML 2025)*, **`Anthropic Contextual Retrieval`**, **`LazyGraphRAG`** + **`DRIFT`**, **`LightRAG`**, **`PathRAG`** *(AAAI 2025)*, **`G-Retriever` `PCST`** *(NeurIPS 2024/2025)*, **`ArchRAG`** *(AAAI 2026)*, **`LinearRAG`** *(ICLR 2026)*, and **`KAG`** — directly onto `agent_wiki_rs`'s Bi-Temporal Attributed Hypergraph in **100% pure-`std` safe Rust** (`unsafe_code = "forbid"`, **0 external crates**, 85 `.rs` files / 61,225 lines).
+
+### ✨ New Hybrid Graph+RAG Capabilities
+
+- **Structural Contextual Document Chunker & Zero-LLM Bipartite Tri-Graph (`src/ingest/chunker.rs`, CLI `ingest-doc`, `EdgeKind::{ContainsPassage, NextPassage, MentionsEntity}`)**
+  - Splits long Markdown/RFC/design docs along heading & paragraph boundaries without breaking fenced code blocks, automatically prepending zero-LLM structural breadcrumbs (`[Doc Title > H2 > H3]`) so buried pronoun-ambiguous sections preserve full context (`75.0% → 100.0%` Top-1 needle recall vs naive chunks).
+  - Deterministically extracts backticked symbols, `[[wikilinks]]`, `PascalCase`/`snake_case` identifiers, acronyms, and proper noun phrases, wiring $n$-ary `MentionsEntity` hyperedges (`Passages <-> Entities <-> Docs`, 22 total typed edge kinds) with automatic cross-document entity resolution and domain-tag inheritance.
+- **Pure-`std` Scalar-Quantized `Int8` HNSW Vector Index (`src/retrieval/vector_index.rs`, `AgentWiki::index_local_hnsw_vectors`)**
+  - Zero-dependency multi-layer HNSW Approximate Nearest Neighbor index with symmetric `Int8` quantization (`4×` memory compression, auto-vectorizable `i32` inner products), generation-stamped `visited` arrays (zero per-query `HashSet` allocations), guaranteed outlier reachability, dynamic tombstone-churn `ef` widening (`100%` Recall@10 even under 75% delete churn), and built-in $O(|text|)$ signed random-projection + synonym-subspace local embedder (`local_dense_embed`).
+  - Delivers **`100.0%` Recall@10 @ `25.0 µs` (`9.9×` faster than exact brute-force scan)** across 5,000 × 64-dim vectors in pure-`std` Rust.
+- **2-Phase Attributed Hierarchical Community Clustering & Zero-LLM Extractive Reports (`src/graph/communities.rs`, CLI `communities`, Web `/api/communities`)**
+  - `ArchRAG`-inspired 2-phase Louvain/Leiden attributed modularity (`Phase 1` local moving + `Phase 2` super-node coarsening + disjoint-domain-tag edge damping + Level-1 macro aggregation) with revision-, ACL-, and TTL-boundary-synced caching and MMR-diversified Global ranking.
+  - Synthesizes zero-LLM extractive `CommunityReport`s (key entities, active high-belief claims, risks/pitfalls, IDF keywords) with **0.0% upfront LLM indexing cost**.
+- **`G-Retriever` `PCST` Connected Subgraph & `PathRAG` Flow-Based Relational Path Pruner (`src/retrieval/subgraph.rs`)**
+  - Extracts minimum-cost maximum-prize connected Steiner subgraphs with strong leaf pruning and super-hub damping — recovering zero-prize intermediate 2-hop & 3-hop bridge nodes (`100.0%` recovery) while rejecting 80-degree noisy super-hubs and pruning **`100.0%`** of noisy 1-hop distractors.
+  - Propagates degree-damped resource flow to emit non-redundant explicit typed chains (`A --[relation]--> B --[relation]--> C`) ordered **ascending by reliability** to counter LLM "lost-in-the-middle" degradation.
+- **Unified `Global`, `Dual`, `DRIFT` & Compound-Decomposed Graph+RAG Engine (`src/retrieval/graph_rag.rs`, CLI `graph-rag`, 7th Auto-Router intent `GlobalGraphRag`, 36th MCP Tool `wiki_graph_rag`, Web `/api/graph-rag`)**
+  - Supports `Local`, `Global`, `Dual` (`LightRAG`), `Drift` (community primer → follow-up entity/risk drill-down), and `Auto` modes plus `KAG`-inspired compound sub-question decomposition (`Compare X vs Y...`), HNSW dense vector RRF fusion, strict hard token-budget guarantees (`total_tokens <= token_budget`), bi-temporal superseded-fact suppression, and OOD gibberish abstention across all 4 modes.
+
+### 📊 Benchmark Highlights (`v0.3.0` — Expanded 25 → 26 Tracks + 6-Probe Red-Team & 3-Iteration Global Optimization Loop)
+
+- **Zero regressions across Tracks 1–25** (`613 µs` search p50 @ 500n, `825 µs` @ 2k, `1.43 ms` @ 5k, `2.10 ms` @ 10k, `2.92 ms` @ 25k; `280.8×` WAL speedup at `50 µs`; `2.0 µs` `session_search`).
+- **Track 26 (Hybrid Graph+RAG Fusion)**:
+  - **Contextual Chunk Needle Recall:** Naive **`75.0%`** → Tri-Graph **`100.0%`**.
+  - **`PCST` Bridge Recovery:** **`100.0%`** | **`PathRAG` Noise Pruned:** **`100.0%`** | **Ascending Order:** **`true`**.
+  - **5-Domain Imbalanced Global Coverage (`@650t`):** Local-Only **`40.0%`** → Global/DRIFT **`100.0%`** (`+60.0%` lift; evolved across 3 measured iterations: `20.0% → 80.0% → 100.0%` via 2-phase Louvain coarsening, MMR diversity, and disjoint-domain-tag damping!).
+  - **Pure-`std` `Int8` HNSW (`5K × 64d`):** **Recall@10 `100.0%` @ `25.0 µs` (`9.9×` speedup vs exact)** | **Compound + Bi-Temporal Exact:** **`true`**.
+- **Adversarial Red-Team Hardening Loop (`5/6 → 6/6` fixed before release)**: Caught and fixed HNSW outlier sink-node unreachability, `Global`/`DRIFT` OOD gibberish hallucination (`conf 0.945 → 0.000`, `abstained = true`), duplicate risk text in Global summaries, and heavy-churn HNSW `ef` widening — while verifying zero RBAC ACL/TTL leakage across cached communities, HNSW, and PCST bridges.
+- **Live Self-Dogfooding on `agent_wiki_rs`**: Synced `98` files (`613` symbols, `487` calls, `155` boundaries, `1,789` edges, `0` unresolved), `AgentShield` **`PASS (clean)` across all `949` nodes (`0` findings)**, live `ingest-doc README.md` (`32` passages, `131` entities, `64` bipartite edges), `communities` (`19` cohesive subsystem clusters), and live `graph-rag` (`global` & `drift`) verified end-to-end.
+- **67 unit & integration tests** passing with zero `clippy::pedantic` or `rustdoc` warnings.
+
+---
+
 ## [0.2.0] - 2026-12-20
 
 Major autonomous-loop & scale release turning `agent_wiki_rs`'s 7-Pillar Self-Improvement OS into a **zero-configuration, bullet-granular, cross-session, 25,000-node** memory engine — still **100% pure-`std` safe Rust** (`unsafe_code = "forbid"`, **0 external crates**, 80 `.rs` files / 55,591 lines).

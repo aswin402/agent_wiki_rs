@@ -10,7 +10,9 @@ use std::fmt::Write as _;
 use crate::AgentWiki;
 use crate::error::Result;
 use crate::model::{NodeId, NodeKind, TemporalQuery, Timestamp};
-use crate::retrieval::{DeepResearchConfig, QueryRequest, VfsSearchConfig};
+use crate::retrieval::{
+    DeepResearchConfig, GraphRagConfig, GraphRagMode, QueryRequest, VfsSearchConfig,
+};
 
 /// Retrieval strategy automatically selected by [`classify_query_intent`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -27,6 +29,8 @@ pub enum SearchIntent {
     BlastRadiusImpact,
     /// `wiki://` virtual-filesystem priority-queue directory recursive retrieval.
     VfsRecursive,
+    /// Corpus-wide macro thematic/risk synthesis via Attributed Community Global Graph+RAG.
+    GlobalGraphRag,
 }
 
 impl SearchIntent {
@@ -40,6 +44,7 @@ impl SearchIntent {
             Self::DeepResearch => "deep_research",
             Self::BlastRadiusImpact => "blast_radius_impact",
             Self::VfsRecursive => "vfs_recursive",
+            Self::GlobalGraphRag => "global_graph_rag",
         }
     }
 }
@@ -157,6 +162,29 @@ pub fn classify_query_intent(query: &str) -> IntentClassification {
             scope_uri: None,
             impact_targets: Vec::new(),
             point_in_time: explicit_ts,
+        };
+    }
+
+    // 3B. Macro corpus-wide thematic/risk synthesis -> Global Graph+RAG over Attributed Communities.
+    if low.contains("across all")
+        || low.contains("overall themes")
+        || low.contains("primary themes")
+        || low.contains("main themes")
+        || low.contains("major risks")
+        || low.contains("primary risks")
+        || low.contains("top risks")
+        || low.contains("corpus-wide")
+        || low.contains("summarize the entire")
+        || low.contains("all domains")
+        || low.contains("big picture")
+    {
+        return IntentClassification {
+            intent: SearchIntent::GlobalGraphRag,
+            confidence: 0.93,
+            reason: "corpus-wide macro thematic/risk cue routed to Global Graph+RAG".to_string(),
+            scope_uri: None,
+            impact_targets: Vec::new(),
+            point_in_time: None,
         };
     }
 
@@ -307,6 +335,21 @@ pub fn auto_ask(
             let pkt = wiki.pack(&req, token_budget.max(300));
             rendered.push_str(&pkt.rendered);
             pkt.entries.iter().map(|e| e.node_id).collect()
+        }
+        SearchIntent::GlobalGraphRag => {
+            let res = wiki.graph_rag(
+                query,
+                now,
+                &GraphRagConfig {
+                    mode: GraphRagMode::Global,
+                    token_budget: token_budget.max(400),
+                    agent_id: agent_id.map(ToString::to_string),
+                    project_scope: project_scope.map(ToString::to_string),
+                    ..GraphRagConfig::default()
+                },
+            );
+            rendered.push_str(&res.rendered);
+            res.packed.entries.iter().map(|e| e.node_id).collect()
         }
         SearchIntent::DeepResearch => {
             let dossier = wiki.deep_research(

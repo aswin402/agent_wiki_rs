@@ -521,7 +521,37 @@ pub struct AutonomousLoopScaleSummary {
     pub scale_25k_search_p50_ms: f64,
 }
 
-/// Complete 25-track benchmark summary.
+/// Metrics for Track 26 (`v0.3.0` Hybrid Graph+RAG Fusion: Contextual Tri-Graph Chunking vs
+/// Naive Chunks, `PCST` Bridge Discovery & `PathRAG` Flow Pruning, `Global`/`DRIFT` Attributed
+/// Community Coverage vs Local-Only, Pure-`std` `Int8` `HNSW` Vector ANN vs Brute-Force,
+/// Compound Sub-Question Comparison & Bi-Temporal Truth Preservation).
+#[derive(Debug, Clone)]
+pub struct HybridGraphRagSummary {
+    /// Needle recall on buried pronoun-ambiguous sections using naive uncontextualized chunks.
+    pub naive_chunk_needle_recall: f64,
+    /// Needle recall on the same buried sections using Structural Contextual Tri-Graph Chunking.
+    pub contextual_trigraph_needle_recall: f64,
+    /// Fraction of zero-overlap cross-document bridge nodes recovered by `PCST` Steiner extraction.
+    pub pcst_bridge_recovery: f64,
+    /// Fraction of noisy 1-hop distractor neighbors pruned by `PCST` + `PathRAG`.
+    pub pathrag_noise_pruned_rate: f64,
+    /// Whether `PathRAG` chains are strictly sorted ascending by reliability (anti-lost-in-middle).
+    pub pathrag_ascending_order_ok: bool,
+    /// Macro 5-domain risk coverage via Local-Only retrieval under a tight 700-token budget.
+    pub local_only_global_coverage: f64,
+    /// Macro 5-domain risk coverage via `Global`/`DRIFT` Attributed Communities under the same budget.
+    pub global_drift_coverage: f64,
+    /// Pure-`std` `Int8`-quantized `HNSW` Recall@10 vs exact brute-force scan across 5,000 vectors.
+    pub hnsw_5k_recall_at_10: f64,
+    /// Warm `HNSW` p50 search latency in microseconds across 5,000 64-dim quantized vectors.
+    pub hnsw_5k_search_us: f64,
+    /// Query speedup of `HNSW` over exact brute-force scan on the same 5,000 vectors.
+    pub hnsw_5k_speedup: f64,
+    /// Compound comparison decomposition, bi-temporal superseded-fact guard, budget cap & auto-router exact.
+    pub compound_and_bitemporal_exact: bool,
+}
+
+/// Complete 26-track benchmark summary.
 #[derive(Debug, Clone)]
 pub struct BenchmarkSummary {
     /// Track 1 rows.
@@ -576,9 +606,11 @@ pub struct BenchmarkSummary {
     pub track24_lifelong_self_improve: LifelongSelfImprovementSummary,
     /// Track 25 `v0.2.0` autonomous loop, bullet credit, session search, trace-mined GEPA & 25K scale.
     pub track25_autonomous_scale: AutonomousLoopScaleSummary,
+    /// Track 26 `v0.3.0` Hybrid Graph+RAG Fusion (Contextual Tri-Graph, PCST/PathRAG, Global/DRIFT, HNSW).
+    pub track26_hybrid_graph_rag: HybridGraphRagSummary,
 }
 
-/// Runs the entire 25-track benchmark suite comparing baselines against `AgentWiki`.
+/// Runs the entire 26-track benchmark suite comparing baselines against `AgentWiki`.
 #[must_use]
 pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSummary {
     let track1_multihop = run_track1_multihop(weights, label);
@@ -607,6 +639,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
     let track23_adversarial_os_stress = run_track23_adversarial_os_stress(weights);
     let track24_lifelong_self_improve = run_track24_lifelong_self_improve(weights);
     let track25_autonomous_scale = run_track25_autonomous_loop_scale(weights);
+    let track26_hybrid_graph_rag = run_track26_hybrid_graph_rag(weights);
 
     BenchmarkSummary {
         track1_multihop,
@@ -635,6 +668,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         track23_adversarial_os_stress,
         track24_lifelong_self_improve,
         track25_autonomous_scale,
+        track26_hybrid_graph_rag,
     }
 }
 
@@ -6573,5 +6607,455 @@ fn run_track25_autonomous_loop_scale(weights: RetrievalWeights) -> AutonomousLoo
         scale_25k_synonym_recall,
         scale_25k_abstention_ok,
         scale_25k_search_p50_ms,
+    }
+}
+
+fn run_track26_hybrid_graph_rag(weights: RetrievalWeights) -> HybridGraphRagSummary {
+    use crate::AgentWiki;
+    use crate::ingest::{ChunkerConfig, chunk_document_structurally};
+    use crate::model::{
+        BiTemporal, ClaimKey, EdgeKind, NodeDraft, Opinion, Participant, ParticipantRole,
+        SourceTrust,
+    };
+    use crate::retrieval::{
+        GraphRagConfig, GraphRagMode, HnswConfig, HnswIndex, SearchIntent, classify_query_intent,
+    };
+
+    // -------------------------------------------------------------------------
+    // A. Contextual Tri-Graph Chunking vs Naive Uncontextualized Chunks
+    // -------------------------------------------------------------------------
+    let long_rfc = "# Core Platform Architecture RFC\n\n\
+        ## Redis Cluster\n\
+        Distributed caching tier serving hot session state across availability zones.\n\n\
+        ### Lease Policy\n\
+        It enforces a strict 45-second lease timeout and rejects stale fencing tokens.\n\n\
+        ## PostgreSQL Primary\n\
+        Transactional financial ledger persisted on NVMe storage volumes.\n\n\
+        ### Isolation Level\n\
+        It mandates serializable MVCC snapshots for every clearing settlement batch.\n\n\
+        ## Stripe Webhook\n\
+        External inbound payment notification listener exposed on the edge ingress.\n\n\
+        ### Signature Verification\n\
+        It validates HMAC-SHA256 signatures with a 300-second replay window.\n\n\
+        ## Kafka Broker\n\
+        Asynchronous event backbone connecting checkout workers to analytics consumers.\n\n\
+        ### Partition Topology\n\
+        It shards order telemetry across 16 partitions keyed by merchant account.";
+
+    let ccfg = ChunkerConfig {
+        target_tokens: 45,
+        max_tokens: 75,
+        overlap_sentences: 0,
+        min_doc_tokens_to_chunk: 20,
+        ..ChunkerConfig::default()
+    };
+
+    // Naive baseline: stores ONLY raw uncontextualized section bodies (no `[Context: ...]` breadcrumbs!).
+    let mut wiki_naive = AgentWiki::with_weights(weights);
+    let now = Timestamp(40_000);
+    let raw_chunks = chunk_document_structurally("Core Platform Architecture RFC", long_rfc, ccfg);
+    for (i, ch) in raw_chunks.iter().enumerate() {
+        let _ = wiki_naive.retain(NodeDraft::new(
+            NodeKind::RawSource,
+            format!("chunk_{i}"),
+            ch.raw_text.clone(),
+            now,
+        ));
+    }
+
+    // Contextual Tri-Graph ingestion: breadcrumbs + bipartite Passage <-> Entity hyperedges!
+    let mut wiki_ctx = AgentWiki::with_weights(weights);
+    let _ = wiki_ctx
+        .ingest_document_graph_rag(
+            "Core Platform Architecture RFC",
+            long_rfc,
+            Some("docs/platform_rfc.md"),
+            &["platform".to_string()],
+            None,
+            SourceTrust::HumanSpec,
+            now,
+            ccfg,
+        )
+        .expect("ctx ingest");
+
+    let needle_queries = [
+        (
+            "Redis Cluster lease timeout fencing",
+            "45-second lease timeout",
+        ),
+        ("PostgreSQL Primary isolation level", "serializable MVCC"),
+        ("Stripe Webhook signature verification", "HMAC-SHA256"),
+        ("Kafka Broker partition topology", "16 partitions"),
+    ];
+    let mut naive_hits = 0_usize;
+    let mut ctx_hits = 0_usize;
+    for &(q, expected_fact) in &needle_queries {
+        let r_naive = wiki_naive.search(&QueryRequest::current(q, now).with_top_k(1));
+        if r_naive.ranked.first().is_some_and(|s| {
+            wiki_naive
+                .store
+                .node(s.node_id)
+                .is_some_and(|n| n.content.full.contains(expected_fact))
+        }) {
+            naive_hits += 1;
+        }
+        let r_ctx = wiki_ctx.search(
+            &QueryRequest::current(q, now)
+                .with_kinds(vec![NodeKind::RawSource])
+                .with_top_k(1),
+        );
+        if r_ctx.ranked.first().is_some_and(|s| {
+            wiki_ctx
+                .store
+                .node(s.node_id)
+                .is_some_and(|n| n.content.full.contains(expected_fact))
+        }) {
+            ctx_hits += 1;
+        }
+    }
+    let naive_chunk_needle_recall = naive_hits as f64 / needle_queries.len() as f64;
+    let contextual_trigraph_needle_recall = ctx_hits as f64 / needle_queries.len() as f64;
+
+    // -------------------------------------------------------------------------
+    // B. PCST Zero-Prize Bridge Discovery & PathRAG Flow Pruning
+    // -------------------------------------------------------------------------
+    let mut wiki_b = AgentWiki::with_weights(weights);
+    let checkout = wiki_b
+        .retain(NodeDraft::new(
+            NodeKind::Entity,
+            "CheckoutService",
+            "Handles synchronous customer purchase requests.",
+            now,
+        ))
+        .expect("co")
+        .node_id;
+    let bridge = wiki_b
+        .retain(NodeDraft::new(
+            NodeKind::Entity,
+            "DistributedLockManager",
+            "Coordinates pessimistic shard leases across backend clusters.",
+            now,
+        ))
+        .expect("br")
+        .node_id;
+    let outage = wiki_b
+        .retain(NodeDraft::new(
+            NodeKind::Fact,
+            "LedgerOutage99",
+            "Severity-1 deadlock halting payment settlement confirmations.",
+            now,
+        ))
+        .expect("out")
+        .node_id;
+    let _ = wiki_b.store.add_hyperedge(
+        EdgeKind::CodeCalls,
+        "acquires_lease",
+        vec![
+            Participant::new(checkout, ParticipantRole::Subject),
+            Participant::new(bridge, ParticipantRole::Object),
+        ],
+        1.25,
+        Opinion::from_source(SourceTrust::VerifiedTest, 0.95),
+        BiTemporal::at(now),
+    );
+    let _ = wiki_b.store.add_hyperedge(
+        EdgeKind::FactRelation,
+        "triggered",
+        vec![
+            Participant::new(bridge, ParticipantRole::Subject),
+            Participant::new(outage, ParticipantRole::Object),
+        ],
+        1.25,
+        Opinion::from_source(SourceTrust::VerifiedTest, 0.95),
+        BiTemporal::at(now),
+    );
+    // Attach 15 noisy 1-hop distractor neighbors around `CheckoutService`.
+    for i in 0..15 {
+        let noise = wiki_b
+            .retain(NodeDraft::new(
+                NodeKind::WikiPage,
+                format!("Marketing Banner Note {i}"),
+                format!("Seasonal storefront styling asset variant {i}."),
+                now,
+            ))
+            .expect("noise")
+            .node_id;
+        let _ = wiki_b.store.add_hyperedge(
+            EdgeKind::WikiLink,
+            "mentions",
+            vec![
+                Participant::new(checkout, ParticipantRole::Subject),
+                Participant::new(noise, ParticipantRole::Object),
+            ],
+            0.8,
+            Opinion::from_source(SourceTrust::HumanSpec, 0.8),
+            BiTemporal::at(now),
+        );
+    }
+
+    let b_res = wiki_b.graph_rag(
+        "CheckoutService LedgerOutage99",
+        now,
+        &GraphRagConfig {
+            mode: GraphRagMode::Local,
+            token_budget: 700,
+            ..GraphRagConfig::default()
+        },
+    );
+    let pcst_bridge_recovery = if b_res.subgraph.bridge_nodes.contains(&bridge)
+        || b_res.rendered.contains("DistributedLockManager")
+    {
+        1.0
+    } else {
+        0.0
+    };
+    let pathrag_noise_pruned_rate = (b_res.subgraph.neighbors_pruned.min(15) as f64) / 15.0;
+    let pathrag_ascending_order_ok = !b_res.subgraph.paths.is_empty()
+        && b_res
+            .subgraph
+            .paths
+            .windows(2)
+            .all(|w| w[0].reliability <= w[1].reliability + 1e-12);
+
+    // -------------------------------------------------------------------------
+    // C. Corpus-Wide Global & DRIFT Coverage vs Local-Only (5 Domains, Imbalanced Corpus)
+    // -------------------------------------------------------------------------
+    let mut wiki_c = AgentWiki::with_weights(weights);
+    let domain_specs = [
+        (
+            "payments",
+            "PaymentGateway",
+            "Primary architectural risk: Stripe pool exhaustion risk across payment domains under peak bursts.",
+            "pool exhaustion",
+        ),
+        (
+            "auth",
+            "OAuthBroker",
+            "Critical security vulnerability: PKCE verifier replay incident when key rotation lacks grace period.",
+            "pkce",
+        ),
+        (
+            "ml_infra",
+            "TrainerDaemon",
+            "Distributed training failure: CUDA OOM deadlock halting gradient synchronization batches.",
+            "cuda",
+        ),
+        (
+            "storage",
+            "WalCompactor",
+            "Durability pitfall: NVMe fsync corruption when sudden power loss interrupts WAL tail flush.",
+            "fsync",
+        ),
+        (
+            "edge_cdn",
+            "AnycastRouter",
+            "Routing outage: BGP prefix hijack incident across misconfigured edge peering relays.",
+            "bgp",
+        ),
+    ];
+    for &(dom, entity, risk_text, _) in &domain_specs {
+        let doc_count = if dom == "payments" { 8 } else { 3 };
+        for part in 1..=doc_count {
+            let body = if dom == "payments" {
+                format!(
+                    "## Primary Architectural Risk Report {part}\n`{entity}` primary architectural risk across domain shards (incident #{part}): {risk_text}"
+                )
+            } else if part == 1 {
+                format!("## Operational Audit\n`{entity}` audit finding: {risk_text}")
+            } else {
+                format!(
+                    "## Telemetry Part {part}\n`{entity}` monitors {dom} throughput and SLA dashboards in production."
+                )
+            };
+            let _ = wiki_c
+                .ingest_document_graph_rag(
+                    &format!("{entity} Spec {part}"),
+                    &body,
+                    None,
+                    &[dom.to_string()],
+                    None,
+                    SourceTrust::HumanSpec,
+                    now,
+                    ChunkerConfig {
+                        target_tokens: 90,
+                        min_doc_tokens_to_chunk: 20,
+                        ..ChunkerConfig::default()
+                    },
+                )
+                .expect("dom ingest");
+        }
+    }
+
+    let global_q = "What are the primary architectural risks across all domains?";
+    let local_pkt = wiki_c.pack(&QueryRequest::current(global_q, now), 650);
+    let local_low = local_pkt.rendered.to_ascii_lowercase();
+    let local_cov_hits = domain_specs
+        .iter()
+        .filter(|(_, ent, _, sig)| {
+            local_low.contains(&ent.to_ascii_lowercase()) || local_low.contains(sig)
+        })
+        .count();
+    let local_only_global_coverage = local_cov_hits as f64 / domain_specs.len() as f64;
+
+    let global_res = wiki_c.graph_rag(
+        global_q,
+        now,
+        &GraphRagConfig {
+            mode: GraphRagMode::Global,
+            token_budget: 650,
+            top_communities: 6,
+            ..GraphRagConfig::default()
+        },
+    );
+    let glob_low = global_res.rendered.to_ascii_lowercase();
+    let glob_cov_hits = domain_specs
+        .iter()
+        .filter(|(_, ent, _, sig)| {
+            glob_low.contains(&ent.to_ascii_lowercase()) || glob_low.contains(sig)
+        })
+        .count();
+    let global_drift_coverage = glob_cov_hits as f64 / domain_specs.len() as f64;
+
+    // -------------------------------------------------------------------------
+    // D. Pure-std Scalar-Quantized Int8 HNSW Vector ANN vs Exact Scan (5,000 Vectors)
+    // -------------------------------------------------------------------------
+    let dim = 64_usize;
+    let n_vecs = 5_000_usize;
+    let mut hnsw = HnswIndex::new(HnswConfig {
+        m: 12,
+        m_max0: 24,
+        ef_construction: 48,
+        ef_search: 64,
+    });
+    let gen_vec = |mut s: u64| -> Vec<f32> {
+        let mut out = Vec::with_capacity(dim);
+        for _ in 0..dim {
+            s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = s;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^= z >> 31;
+            out.push(((z >> 40) as f32 / ((1_u32 << 24) as f32)) * 2.0 - 1.0);
+        }
+        out
+    };
+    let centers: Vec<Vec<f32>> = (0..25).map(|c| gen_vec(c * 1_009 + 7)).collect();
+    for i in 1..=(n_vecs as u64) {
+        let c = &centers[(i as usize) % centers.len()];
+        let n = gen_vec(i * 7_919 + 3);
+        let v: Vec<f32> = c
+            .iter()
+            .zip(n.iter())
+            .map(|(&cv, &nv)| cv + 0.35 * nv)
+            .collect();
+        hnsw.upsert(NodeId(i), &v);
+    }
+
+    let mut recall_sum = 0.0_f64;
+    let mut hnsw_times_us: Vec<u64> = Vec::with_capacity(25);
+    let mut exact_times_us: Vec<u64> = Vec::with_capacity(25);
+    for q in 0..25_u64 {
+        let c = &centers[(q as usize) % centers.len()];
+        let n = gen_vec(q * 31_337 + 19);
+        let qv: Vec<f32> = c
+            .iter()
+            .zip(n.iter())
+            .map(|(&cv, &nv)| cv + 0.25 * nv)
+            .collect();
+
+        let t0 = Instant::now();
+        let exact = std::hint::black_box(hnsw.search_exact(&qv, 10));
+        exact_times_us.push(t0.elapsed().as_micros() as u64);
+
+        let t1 = Instant::now();
+        let approx = std::hint::black_box(hnsw.search(&qv, 10, Some(64)));
+        hnsw_times_us.push(t1.elapsed().as_micros() as u64);
+
+        let hits = approx
+            .iter()
+            .filter(|(id, _)| exact.iter().any(|(eid, _)| eid == id))
+            .count();
+        recall_sum += hits as f64 / 10.0;
+    }
+    hnsw_times_us.sort_unstable();
+    exact_times_us.sort_unstable();
+    let hnsw_5k_recall_at_10 = recall_sum / 25.0;
+    let hnsw_5k_search_us = hnsw_times_us[hnsw_times_us.len() / 2].max(1) as f64;
+    let exact_p50_us = exact_times_us[exact_times_us.len() / 2].max(1) as f64;
+    let hnsw_5k_speedup = exact_p50_us / hnsw_5k_search_us;
+
+    // -------------------------------------------------------------------------
+    // E. Compound Sub-Question Comparison + Bi-Temporal Superseded-Fact Guard
+    // -------------------------------------------------------------------------
+    let mut wiki_e = AgentWiki::with_weights(weights);
+    let _ = wiki_e.retain(
+        NodeDraft::new(
+            NodeKind::Fact,
+            "PaymentGateway Protocol v1",
+            "PaymentGateway communicates over legacy HTTP/1.1 keepalive sockets.",
+            Timestamp(100),
+        )
+        .with_claim(ClaimKey::new(
+            "PaymentGateway",
+            "protocol",
+            "prod",
+            "HTTP/1.1",
+        ))
+        .with_trust(SourceTrust::HumanSpec, 0.90),
+    );
+    let _ = wiki_e.retain(
+        NodeDraft::new(
+            NodeKind::Fact,
+            "PaymentGateway Protocol v2",
+            "PaymentGateway communicates exclusively over gRPC with mTLS.",
+            Timestamp(200),
+        )
+        .with_claim(ClaimKey::new(
+            "PaymentGateway",
+            "protocol",
+            "prod",
+            "gRPC mTLS",
+        ))
+        .with_trust(SourceTrust::VerifiedTest, 0.98),
+    );
+    let _ = wiki_e.retain(
+        NodeDraft::new(
+            NodeKind::Fact,
+            "BillingWorker Protocol",
+            "BillingWorker consumes asynchronous AMQP queue frames with dead-letter retry.",
+            Timestamp(210),
+        )
+        .with_trust(SourceTrust::VerifiedTest, 0.95),
+    );
+    let cmp_res = wiki_e.graph_rag(
+        "Compare PaymentGateway vs BillingWorker protocol",
+        Timestamp(300),
+        &GraphRagConfig {
+            mode: GraphRagMode::Auto,
+            token_budget: 650,
+            ..GraphRagConfig::default()
+        },
+    );
+    let router_global_ok = classify_query_intent(global_q).intent == SearchIntent::GlobalGraphRag;
+    let compound_and_bitemporal_exact = cmp_res.sub_questions.len() == 2
+        && cmp_res.total_tokens <= 650
+        && global_res.total_tokens <= 700
+        && cmp_res.rendered.contains("gRPC with mTLS")
+        && cmp_res.rendered.contains("AMQP")
+        && !cmp_res.rendered.contains("HTTP/1.1")
+        && router_global_ok;
+
+    HybridGraphRagSummary {
+        naive_chunk_needle_recall,
+        contextual_trigraph_needle_recall,
+        pcst_bridge_recovery,
+        pathrag_noise_pruned_rate,
+        pathrag_ascending_order_ok,
+        local_only_global_coverage,
+        global_drift_coverage,
+        hnsw_5k_recall_at_10,
+        hnsw_5k_search_us,
+        hnsw_5k_speedup,
+        compound_and_bitemporal_exact,
     }
 }

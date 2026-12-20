@@ -1,10 +1,10 @@
-# Iterative Benchmark Log (`v1` → `v16`)
+# Iterative Benchmark Log (`v1` → `v17`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 25-track Rust benchmark suite (`cargo run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 26-track Rust benchmark suite (`cargo run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
-| Metric | FlatBM25 | HybridRRF | BinaryGraphPPR | **v1** | **v6 (`v0.0.1`)** | **v12 (`v0.0.7`)** | **v13 (`v0.0.8`)** | **v14 (`v0.0.9`)** | **v15 (`v0.1.0`)** | **v16 (`v0.2.0`)** |
+| Metric | FlatBM25 | HybridRRF | BinaryGraphPPR | **v1** | **v6 (`v0.0.1`)** | **v13 (`v0.0.8`)** | **v14 (`v0.0.9`)** | **v15 (`v0.1.0`)** | **v16 (`v0.2.0`)** | **v17 (`v0.3.0`)** |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | **T1: Recall@5 / MRR / NDCG@10** | 44% / .17 / .28 | 47% / .18 / .27 | 81% / .32 / .52 | 94% / .46 / .62 | 100% / .944 / .961 | 100% / .944 / .961 | 100% / .944 / .961 | 100% / .944 / .961 | 100% / .944 / .961 | **100% / .944 / .961** |
 | **T1: 3-Hop Hit@5 / Clean%** | 50% / 77.8% | 60% / 77.8% | 40% / 44.4% | 80% / 100% | 100% / 100% | 100% / 100% | 100% / 100% | 100% / 100% | 100% / 100% | **100% / 100%** |
@@ -13,17 +13,46 @@ Every architectural decision in `agent_wiki_rs` was verified through a repeatabl
 | **T4: Skill All / PostDrift / Regret / Lag** | 27/13% / 84 / 20 | 27/13% / 84 / 20 | 27/13% / 84 / 20 | 55/18% / 52 / 19 | 88/85% / 5.6 / 0.7 | 88.3/85.0% / 5.62 / 0.7ep | 88.3/85.0% / 5.62 / 0.7ep | 88.3/85.0% / 5.62 / 0.7ep | 88.3/85.0% / 5.62 / 0.7ep | **88.3/85.0% / 5.62 / 0.7ep** |
 | **T4B: PG / SQLite / Pitfall** | — | — | — | — | 100 / 100 / true | 100 / 100 / true | 100 / 100 / true | 100 / 100 / true | 100 / 100 / true | **100 / 100 / true** |
 | **T5: Held-Out Lift & Harmful Rej** | — | — | — | 0.546 → 0.860 | 0.930 → 1.000 (1/1) | 0.930 → 1.000 (1/1) | 0.930 → 1.000 (1/1) | 0.930 → 1.000 (1/1) | 0.930 → 1.000 (1/1) | **0.930 → 1.000 (1/1)** |
-| **T6: Search p50 (500 / 2k / 5k / 10k)** | — | — | — | 761µs/3.6/11.3ms | 588µs/.87/1.45/2.03ms | 593µs/.88/1.47/2.05ms | 593µs/.86/1.49/1.91ms | 560µs/.80/1.41/1.95ms | 591µs/.86/1.46/2.35ms | **613µs / 973µs / 1.56ms / 2.03ms** |
-| **T6: Dream ms (5k / 10k nodes)** | — | — | — | 12,470 ms / — | 28.5 / 55.5 ms | 28.8 / 55.8 ms | 28.1 / 57.6 ms | 30.9 / 56.3 ms | 27.0 / 57.8 ms | **29.7 / 63.1 ms** |
+| **T6: Search p50 (500 / 2k / 5k / 10k)** | — | — | — | 761µs/3.6/11.3ms | 588µs/.87/1.45/2.03ms | 593µs/.86/1.49/1.91ms | 560µs/.80/1.41/1.95ms | 591µs/.86/1.46/2.35ms | 613µs/.97/1.56/2.03ms | **613µs / 825µs / 1.43ms / 2.10ms** |
+| **T6: Dream ms (5k / 10k nodes)** | — | — | — | 12,470 ms / — | 28.5 / 55.5 ms | 28.1 / 57.6 ms | 30.9 / 56.3 ms | 27.0 / 57.8 ms | 29.7 / 63.1 ms | **27.6 / 55.5 ms** |
 | **T7: SessTemp / Syn@3 / Hop / Abstain** | 33/0/50/69% | 33/13/50/77% | — | — | 100/100/100/100% | 100/100/100/100% | 100/100/100/100% | 100/100/100/100% | 100/100/100/100% | **100/100/100/100%** |
 | **T8–T18: Sync / Code / Research / C4 / ECC / SkillOpt / Drift / Headroom / DOX / OKF** | — | — | — | — | — | 100% all tracks | 100% all tracks | 100% all tracks | 100% all tracks | **100% all tracks** |
-| **T19: WAL Speedup / Crash Rec / Watch Acc** | — | — | — | — | — | 228.9× (`65µs`) / Exact / 100% | 240.4× (`73µs`) / Exact / 100% | 212.5× (`59µs`) / Exact / 100% | 231.3× (`62µs`) / Exact / 100% | **256.1× (`69µs`) / Exact / 100% (`0.08ms`)** |
+| **T19: WAL Speedup / Crash Rec / Watch Acc** | — | — | — | — | — | 240.4× (`73µs`) / Exact / 100% | 212.5× (`59µs`) / Exact / 100% | 231.3× (`62µs`) / Exact / 100% | 256.1× (`69µs`) / Exact / 100% | **280.8× (`50µs`) / Exact / 100% (`0.07ms`)** |
 | **T20: Live A/B (`McNemar` p) / LoCoMo / LME / SWE** | — | — | — | — | — | 12.5→100% (`.0156`) / 100/100/100 | 12.5→100% (`.0156`) / 100/100/100 | 12.5→100% (`.0156`) / 100/100/100 | 12.5→100% (`.0156`) / 100/100/100 | **12.5→100% (`.0156`) / 100 / 100 / 100%** |
-| **T21: Core Blocks / KV-Hit / `wiki://` VFS / Bridge** | — | — | — | — | — | — | 100% / 100% / 100% / Bridge | 100% / 100% / 100% / Bridge | 100% / 100% / 100% / Bridge | **100% / 100% / 100% (3 pruned) / Bridge** |
-| **T22: Ontology / Router / ACL Leak / TTL / Prefetch** | — | — | — | — | — | — | 0→100% / 100% / 0.0% / Exact / 100% | 0→100% / 100% / 0.0% / Exact / 100% | 0→100% / 100% / 0.0% / Exact / 100% | **0→100% / 100% / 0.0% / Exact / 100%** |
-| **T23: Adversarial 2K-Node OS-Context Stress** | — | — | — | — | — | — | *0% deep VFS / 3 FP / 58% router* | 100% (`225µs` warm) / 0 FP / 100% | 100% (`222.8µs` warm) / 0 FP / 100% | **100% (`225.3µs` warm) / 0 FP / 100% / Exact** |
-| **T24: `Evo-Memory` 50-Task Lifelong Self-Improvement** | 0.0% (Stateless) | 0.0% (Collapse) | — | — | — | — | — | — | 40→100% / 2.8→1.0 / 100% ACE / +0.575 GEPA | **40→100% / 2.8→1.0 steps / 100% ACE / +0.575 GEPA / 3/3 Goodhart** |
-| **T25: Autonomous Loop & 25K Pure-Synonym Scale** | — | — | — | — | — | — | — | — | — | **Pre-Sleep Filter / Exact Hooks / 100% @ `2.0µs` / `+1.000` Trace GEPA / 100% 6-Slot / 25K 100% @ `3.31ms`** |
+| **T21: Core Blocks / KV-Hit / `wiki://` VFS / Bridge** | — | — | — | — | — | 100% / 100% / 100% / Bridge | 100% / 100% / 100% / Bridge | 100% / 100% / 100% / Bridge | 100% / 100% / 100% / Bridge | **100% / 100% / 100% (3 pruned) / Bridge** |
+| **T22: Ontology / Router / ACL Leak / TTL / Prefetch** | — | — | — | — | — | 0→100% / 100% / 0.0% / Exact / 100% | 0→100% / 100% / 0.0% / Exact / 100% | 0→100% / 100% / 0.0% / Exact / 100% | 0→100% / 100% / 0.0% / Exact / 100% | **0→100% / 100% / 0.0% / Exact / 100%** |
+| **T23: Adversarial 2K-Node OS-Context Stress** | — | — | — | — | — | *0% deep VFS / 3 FP / 58% router* | 100% (`225µs` warm) / 0 FP / 100% | 100% (`222.8µs` warm) / 0 FP / 100% | 100% (`225.3µs` warm) / 0 FP / 100% | **100% (`241.2µs` warm) / 0 FP / 100% / Exact** |
+| **T24: `Evo-Memory` 50-Task Lifelong Self-Improvement** | 0.0% (Stateless) | 0.0% (Collapse) | — | — | — | — | — | 40→100% / 2.8→1.0 / 100% ACE / +0.575 GEPA | 40→100% / 2.8→1.0 / 100% ACE / +0.575 GEPA | **40→100% / 2.8→1.0 steps / 100% ACE / +0.575 GEPA / 3/3 Goodhart** |
+| **T25: Autonomous Loop & 25K Pure-Synonym Scale** | — | — | — | — | — | — | — | — | Pre-Sleep / Exact / 100%@`2µs` / 25K `3.31ms` | **Pre-Sleep / Exact / 100%@`2.0µs` / `+1.000` / 100% / 25K `2.92ms`** |
+| **T26: Hybrid Graph+RAG Fusion (`Tri-Graph`, `PCST`/`PathRAG`, `Global`/`DRIFT`, `Int8` HNSW)** | 75% (Naive Chunk) | 40% (Local-Only) | — | — | — | — | — | — | — | **100% Chunk / 100% Bridge & Prune / 100% Global / 100% HNSW @ `25µs` (`9.9×`) / Exact** |
+
+## v16 → v17 (`v0.3.0`): Hybrid Graph+RAG Fusion & Track 26 (`Tri-Graph`, `Int8` HNSW, `ArchRAG` Communities, `PCST`/`PathRAG`, `Global`/`DRIFT`)
+
+Fused modern GraphRAG paradigms (`HippoRAG 2`, `Anthropic Contextual Retrieval`, `LazyGraphRAG`/`DRIFT`, `LightRAG`, `PathRAG`, `G-Retriever PCST`, `ArchRAG`, `LinearRAG`, `KAG`) natively into pure-`std` Rust (`chunker`, `vector_index`, `communities`, `subgraph`, `graph_rag`) with zero external crates and zero upfront LLM indexing cost, verified through **3 measured optimization iterations + a 6-probe adversarial red-team audit**:
+
+- **Iteration 0 → 1 (Unit & Red-Team Discovery):**
+  1. `HnswIndex` outlier upsert reachability: removing the `+0.04` diversity slack in `select_neighbors_heuristic` and guaranteeing reverse edges on top-2 nearest hosts fixed outlier sink-node unreachability and lifted 5K-vector Recall@10 to **`100.0%` @ `25.0 µs` (`9.9×` vs exact scan)**.
+  2. `Global`/`DRIFT` OOD hallucination (`Probe 3`): `rank_for_query` previously awarded size priors even at `0.0` lexical overlap, causing `DRIFT` primer follow-ups to hallucinate **`conf=0.945`** on `"quantum banana unicorn astrophysics"`. Gating community emission on grounding (`overlap > 0 || kw_hits > 0 || wants_macro_overview || wants_risks`) brought all 4 modes to **`0.000` / `abstained=true`**!
+  3. Dynamic `ef` churn widening in `HnswIndex`: automatically scaling `ef` by `nodes / active` kept **`100%` Recall@10** even after deleting 75% of all vectors including entry-point tiers!
+
+- **Iteration 1 → 2 → 3 (Imbalanced 5-Domain Global Coverage: `20.0% → 80.0% → 100.0%` vs `40.0%` Local-Only!):**
+
+| Imbalanced 5-Domain Global Coverage (`@650t`) | Local-Only Baseline | Iter 1 (1-Phase Modularity) | Iter 2 (2-Phase Louvain + MMR + Compact Line) | **Iter 3 (+ `ArchRAG` Disjoint-Domain Damping)** |
+|---|---:|---:|---:|---:|
+| **Domains Covered (out of 5)** | `40.0%` (2/5) | `20.0%` (1/5 — 8 micro-clusters hogged slots!) ❌ | `80.0%` (4/5 — shared `SLA` glued 2 domains) | **`100.0%` (5/5 domains under 650t!)** ✅ |
+
+- **6-Probe Adversarial Red-Team Audit (`5/6 → 6/6`):**
+
+| Adversarial Probe on `v0.3.0` | Iter 0 (Before Fix) | **Iter 1 (`v0.3.0` Final)** |
+|---|---|---|
+| **1. RBAC ACL + TTL Isolation (`Global`, `Local`, `CommunityCache`, `PCST`, `HNSW`)** | `alice=true, bob_clean=true, ttl=true` ✅ | **`0.0%` leakage + auto TTL cache invalidation** ✅ |
+| **2. Tight Hard Token Budgets (`180t`, `260t`, `400t` across all 4 modes)** | `0` violations ✅ | **`0` violations** ✅ |
+| **3. OOD Gibberish Abstention across `Global`/`Drift`/`Dual`/`Local`** | `global=0.78`, `drift=0.945` ❌ | **`4/4` modes cleanly abstain (`conf=0.000`)** ✅ |
+| **4. `HnswIndex` 75% Delete Churn (600/800 deleted)** | `len=10, recall@10=1.00` ✅ | **`len=10, recall@10=1.00`, 0 tombstones** ✅ |
+| **5. `PCST` 3-Hop Domain Chain vs 80-Degree Noisy Super-Hub** | Recruited both domain bridges, skipped hub ✅ | **`100%` clean 3-hop chain, 0 super-hub hijack** ✅ |
+| **6. Chunker Edge Cases (Empty, Unclosed Fence, Cross-Doc Entity Dedup)** | `empty=0, fence=1, entities=1` ✅ | **Zero panics, exact entity dedup** ✅ |
+
+- **Live Self-Dogfooding on `agent_wiki_rs`**: Synced `98` files (`613` symbols, `487` calls, `155` boundaries, `1,789` edges, `0` unresolved), `AgentShield` **`PASS (clean)` across `949` nodes**, `ingest-doc README.md` (`32` passages, `131` entities, `64` bipartite edges), `communities` (`19` cohesive subsystem clusters), and live `graph-rag` (`global` & `drift`) verified end-to-end.
 
 ## v15 → v16 (`v0.2.0`): Autonomous Loop, Bullet Credit, Sub-ms `session_search`, Trace-Mined GEPA & 25K Scale (Track 25)
 

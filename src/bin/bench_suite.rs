@@ -1,4 +1,4 @@
-//! CLI runner for the 25-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 26-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v16 (Autonomous Loop + 25K)",
+        "AgentWiki v17 (Hybrid Graph+RAG Fusion)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 25-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 26-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -493,5 +493,34 @@ fn main() {
         t25.scale_25k_synonym_recall * 100.0,
         t25.scale_25k_abstention_ok,
         t25.scale_25k_search_p50_ms
+    );
+
+    let t26 = &summary.track26_hybrid_graph_rag;
+    println!(
+        "\nTRACK 26: Hybrid Graph+RAG Fusion (Tri-Graph Chunking, PCST/PathRAG, Global/DRIFT & Int8 HNSW)"
+    );
+    println!("{}", "-".repeat(84));
+    println!(
+        "  Contextual Chunk Needle Recall: Naive {:.1}% -> Tri-Graph {:.1}%",
+        t26.naive_chunk_needle_recall * 100.0,
+        t26.contextual_trigraph_needle_recall * 100.0
+    );
+    println!(
+        "  PCST Bridge Recovery: {:.1}% | PathRAG Noise Pruned: {:.1}% | Ascending Order: {}",
+        t26.pcst_bridge_recovery * 100.0,
+        t26.pathrag_noise_pruned_rate * 100.0,
+        t26.pathrag_ascending_order_ok
+    );
+    println!(
+        "  5-Domain Global Coverage (@700t): Local-Only {:.1}% -> Global/DRIFT {:.1}%",
+        t26.local_only_global_coverage * 100.0,
+        t26.global_drift_coverage * 100.0
+    );
+    println!(
+        "  Pure-std Int8 HNSW (5K x 64d): Recall@10 {:.1}% @ {:.1} µs ({:.1}x vs Exact) | Compound+BiTemp: {}",
+        t26.hnsw_5k_recall_at_10 * 100.0,
+        t26.hnsw_5k_search_us,
+        t26.hnsw_5k_speedup,
+        t26.compound_and_bitemporal_exact
     );
 }

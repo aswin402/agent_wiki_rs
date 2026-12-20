@@ -7,8 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::graph::{ConflictAlert, HypergraphStore};
-use crate::model::{NodeId, NodeKind, NodeStatus, RoutingMode, TemporalQuery};
+use crate::graph::{CommunityHierarchy, ConflictAlert, HypergraphStore};
+use crate::model::{NodeId, NodeKind, NodeStatus, RoutingMode, TemporalQuery, Timestamp};
 use crate::retrieval::hypergraph_ppr::{
     HypergraphCache, HypergraphPprConfig, run_hypergraph_diffusion_cached,
 };
@@ -16,6 +16,7 @@ use crate::retrieval::lexical::{Embedder, LexicalIndex, NoopEmbedder};
 use crate::retrieval::packer::{ContextPacket, PackerConfig, pack_context_for_agent};
 use crate::retrieval::semantic::{LocalSemanticIndex, expand_dev_synonym_terms_with_coverage};
 use crate::retrieval::session_search::SessionIndex;
+use crate::retrieval::vector_index::HnswIndex;
 use crate::retrieval::vfs::VfsIndex;
 
 /// Tunable fusion weights (also evolved by the `MemEvolve` bilevel meta-optimizer).
@@ -194,7 +195,20 @@ pub struct RetrievalResult {
     pub abstained: bool,
 }
 
-/// Stateful retrieval engine wrapping cached lexical, semantic & hypergraph indices and tunable weights.
+/// Revision-, ACL-, and TTL-boundary-synced cache for [`CommunityHierarchy`].
+#[derive(Debug, Clone)]
+pub struct CachedCommunityHierarchy {
+    /// Store revision when the hierarchy was built.
+    pub revision: u64,
+    /// Agent ACL context used to build this view.
+    pub agent_id: Option<String>,
+    /// Earliest upcoming TTL expiry timestamp strictly after build time (triggers auto-invalidation).
+    pub next_expiry: Option<Timestamp>,
+    /// Cached two-level attributed community hierarchy.
+    pub hierarchy: CommunityHierarchy,
+}
+
+/// Stateful retrieval engine wrapping cached lexical, semantic, vector, community & hypergraph indices.
 #[derive(Debug, Clone)]
 pub struct RetrievalEngine {
     /// Tunable retrieval fusion weights.
@@ -209,6 +223,10 @@ pub struct RetrievalEngine {
     pub vfs_cache: VfsIndex,
     /// Incremental inverted episode & tool-trace index for sub-millisecond `session_search`.
     pub session_cache: SessionIndex,
+    /// Pure-`std` scalar-quantized `Int8` HNSW Approximate Nearest Neighbor index.
+    pub vector_index: HnswIndex,
+    /// Revision-, ACL-, and TTL-synced Attributed Community Hierarchy cache for Global/DRIFT `GraphRAG`.
+    pub community_cache: Option<CachedCommunityHierarchy>,
 }
 
 impl Default for RetrievalEngine {
@@ -228,6 +246,8 @@ impl RetrievalEngine {
             graph_cache: HypergraphCache::new(),
             vfs_cache: VfsIndex::new(),
             session_cache: SessionIndex::new(),
+            vector_index: HnswIndex::default(),
+            community_cache: None,
         }
     }
 

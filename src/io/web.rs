@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::AgentWiki;
 use crate::error::Result;
 use crate::evolve::{DriftConfig, LintConfig};
+use crate::graph::CommunityConfig;
 use crate::io::dox::lint_store_dox_contracts;
 use crate::io::json::JsonValue;
 use crate::io::mermaid::{
@@ -22,7 +23,9 @@ use crate::io::mermaid::{
 };
 use crate::io::wal::inspect_wal;
 use crate::model::{NodeId, NodeKind, NodeStatus, ResolutionTier, Timestamp};
-use crate::retrieval::{DeepResearchConfig, QueryRequest, SessionSearchConfig, vfs_ls};
+use crate::retrieval::{
+    DeepResearchConfig, GraphRagConfig, GraphRagMode, QueryRequest, SessionSearchConfig, vfs_ls,
+};
 
 /// Pure HTTP response produced by [`handle_http_request`], enabling deterministic testing without sockets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,7 +75,7 @@ pub fn serve_web_ui(wiki: &mut AgentWiki, bind_addr: &str) -> Result<()> {
     println!("AgentWiki Web Viewer listening on http://{bind_addr}");
     println!("  Views: /  /graph  /lint  /log  /node/<id>");
     println!(
-        "  API:   /api/stats  /api/search?q=...  /api/pack?q=...  /api/sessions?q=...  /api/research?q=...  /api/lint  /api/graph"
+        "  API:   /api/stats  /api/search?q=...  /api/pack?q=...  /api/graph-rag?q=...  /api/communities  /api/sessions?q=...  /api/research?q=...  /api/lint  /api/graph"
     );
 
     for stream_res in listener.incoming() {
@@ -458,6 +461,97 @@ pub fn handle_http_request(
                 ("query", JsonValue::String(q)),
                 ("count", JsonValue::Number(rows.len() as f64)),
                 ("hits", JsonValue::Array(rows)),
+            ]))
+        }
+        "/api/graph-rag" => {
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let mode = query_param(query_str, "mode")
+                .map_or(GraphRagMode::Auto, |m| GraphRagMode::parse(&m));
+            let budget = query_param(query_str, "budget")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(900)
+                .clamp(120, 8_000);
+            let agent_id = query_param(query_str, "agent");
+            let res = wiki.graph_rag(
+                &q,
+                now,
+                &GraphRagConfig {
+                    mode,
+                    token_budget: budget,
+                    agent_id,
+                    ..GraphRagConfig::default()
+                },
+            );
+            let paths_json: Vec<JsonValue> = res
+                .subgraph
+                .paths
+                .iter()
+                .map(|p| {
+                    JsonValue::object(vec![
+                        ("reliability", JsonValue::Number(p.reliability)),
+                        (
+                            "titles",
+                            JsonValue::Array(
+                                p.titles
+                                    .iter()
+                                    .map(|t| JsonValue::String(t.clone()))
+                                    .collect(),
+                            ),
+                        ),
+                    ])
+                })
+                .collect();
+            HttpResponse::json(&JsonValue::object(vec![
+                ("query", JsonValue::String(q)),
+                (
+                    "mode",
+                    JsonValue::String(res.mode_used.as_str().to_string()),
+                ),
+                ("abstained", JsonValue::Bool(res.abstained)),
+                ("confidence", JsonValue::Number(res.confidence)),
+                ("total_tokens", JsonValue::Number(res.total_tokens as f64)),
+                (
+                    "sub_questions",
+                    JsonValue::Array(
+                        res.sub_questions
+                            .into_iter()
+                            .map(JsonValue::String)
+                            .collect(),
+                    ),
+                ),
+                (
+                    "communities_matched",
+                    JsonValue::Number(res.community_hits.len() as f64),
+                ),
+                (
+                    "pcst_bridges",
+                    JsonValue::Number(res.subgraph.bridge_nodes.len() as f64),
+                ),
+                ("paths", JsonValue::Array(paths_json)),
+                ("rendered", JsonValue::String(res.rendered)),
+            ]))
+        }
+        "/api/communities" => {
+            let agent_id = query_param(query_str, "agent");
+            let hier = wiki.communities(agent_id.as_deref(), now, CommunityConfig::default());
+            let rows: Vec<JsonValue> = hier
+                .reports
+                .values()
+                .map(|r| {
+                    JsonValue::object(vec![
+                        ("id", JsonValue::Number(r.id as f64)),
+                        ("level", JsonValue::Number(f64::from(r.level))),
+                        ("title", JsonValue::String(r.title.clone())),
+                        ("members", JsonValue::Number(r.member_ids.len() as f64)),
+                        ("cohesion", JsonValue::Number(r.cohesion)),
+                        ("risks", JsonValue::Number(r.key_risks.len() as f64)),
+                        ("summary", JsonValue::String(r.summary.clone())),
+                    ])
+                })
+                .collect();
+            HttpResponse::json(&JsonValue::object(vec![
+                ("count", JsonValue::Number(rows.len() as f64)),
+                ("communities", JsonValue::Array(rows)),
             ]))
         }
         "/api/tool-descriptions" => {
