@@ -20,6 +20,7 @@ pub mod semantic;
 pub mod session_search;
 pub mod subgraph;
 pub mod tokenizer;
+pub mod turboquant;
 pub mod vector_index;
 pub mod vfs;
 
@@ -62,6 +63,9 @@ pub use session_search::{
 };
 pub use subgraph::{
     RelationalPath, SubgraphConfig, SubgraphExtraction, TypedEdgeHop, extract_pcst_and_paths,
+};
+pub use turboquant::{
+    TurboBitWidth, TurboQuantConfig, TurboQuantIndex, TurboQuantStats, TurboSyncReport,
 };
 pub use vector_index::{
     HnswConfig, HnswIndex, MuveraConfig, MuveraEncoder, Quantized4BitVec, QuantizedVec,

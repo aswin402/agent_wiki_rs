@@ -1,4 +1,4 @@
-//! CLI runner for the 32-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 33-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v0.9.0 (LEANN + MarkItDown)",
+        "AgentWiki v0.10.0 (TurboQuant+AST+SG)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 32-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 33-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -644,5 +644,23 @@ fn main() {
         t32.merkle_tree_clean_and_subtree_prune_ok,
         t32.deflate_zip_rfc1951_and_guards_ok,
         t32.markitdown_all_formats_and_sync_ok
+    );
+
+    let t33 = &summary.track33_v0100_turbo_petgraph_ast_stack;
+    println!(
+        "\nTRACK 33: v0.10.0 TurboQuant + petgraph + ast-grep + Stack Graphs / Stanzas Frontier"
+    );
+    println!("{}", "-".repeat(84));
+    println!(
+        "  TurboQuant (2/4b+QJL+LUT+Sync): {} | petgraph (Dom/SPOF/BiDijk/Cycle): {} | VF2 Motif + ROGRAG: {}",
+        t33.turboquant_compression_qjl_and_sync_ok,
+        t33.petgraph_dominators_spof_dijkstra_and_cycle_ok,
+        t33.vf2_motif_positive_forbidden_and_rograg_ok
+    );
+    println!(
+        "  ast-grep (CST+MetaVar+Rel+Fix): {} | Stack Graphs (Push/Pop+Inc): {} | Graph Stanzas + Sync: {}",
+        t33.ast_grep_metavars_relational_and_yaml_fix_ok,
+        t33.stack_graph_disambiguation_and_incremental_ok,
+        t33.graph_stanzas_inherited_scope_and_sync_ok
     );
 }

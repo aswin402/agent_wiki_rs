@@ -1,6 +1,6 @@
-# Iterative Benchmark Log (`v1` → `v23`)
+# Iterative Benchmark Log (`v1` → `v24`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 32-track Rust benchmark suite (`cargo run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 33-track Rust benchmark suite (`cargo run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
@@ -31,6 +31,18 @@ Every architectural decision in `agent_wiki_rs` was verified through a repeatabl
 | **T30: `v0.7.0` Algorithmic Purification & Non-Dev Generalization (Closed-Loop `CorpusProfile`, Graph Entropy + Structural Risks, Non-Dev Corpus-Affinity, Ontology+IDF Slots, Z-Score + German Drain Anomaly, Token DOX + Onto Semantic)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
 | **T31: `v0.8.0` `Ragas` + `graphrag-rs` Frontier (Incremental Delta Communities, LRU `SemanticQueryCache`, `ROGRAG` Symbolic+Fallback, Pure-`std` `Ragas` Triad+Agentic, `FileBack` Faithfulness Critic Gate, Synthetic KG Eval Gen)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / 100% Pass** |
 | **T32: `v0.9.0` `LEANN` + `MarkItDown` Frontier (`LEANN` CSR >90% Savings + `.leann`, Two-Level `AQ→EQ` Recompute, Composable `MetadataFilter` + Cache, `MerkleTree` Subtree Pruning, Pure-`std` RFC 1951 `DEFLATE`+Guards, 11-Format `MarkItDown` + Live Sync)** | — | — | — | — | — | — | — | — | — | **Exact (`90.6%` live) / Exact (`4.4%` recomp) / Exact / Exact / Exact / Exact** |
+| **T33: `v0.10.0` `TurboQuant` + `petgraph` + `ast-grep` + `Stack Graphs / Stanzas` Frontier (`TurboQuant` 2/4b+QJL+LUT+Sync, Dom+SPOF+BiDijk+Cycles, `VF2`+`ROGRAG`, `ast-grep` CST+Rel+Fix, Stack Graphs, Stanzas+Sync)** | — | — | — | — | — | — | — | — | — | **Exact (`6.1–9.9×` live) / Exact / Exact / Exact / Exact / Exact** |
+
+## v23 → v24 (`v0.9.0` → `v0.10.0`): `TurboQuant` + `petgraph` + `ast-grep` + `Stack Graphs` Frontier (Track 33)
+
+Synthesized 6 zero-dependency, pure-`std` capabilities from `RyanCodrai/turbovec` (*Google Research TurboQuant, ICLR 2026*), `petgraph/petgraph`, `ast-grep/ast-grep`, and `tree-sitter/tree-sitter-graph` (+ GitHub *Stack Graphs*), verified across **33/33 tracks** (`25K`-node search p50 **`0.97 ms`**, `106/106` unit & integration tests, 0 warnings) and live self-dogfooding on the full `agent_wiki_rs` repository:
+
+- **`TurboQuant` 2/4-Bit Lloyd-Max + 1-Bit `QJL` Byte-LUT Index (`src/retrieval/turboquant.rs`):** Orthogonal FWHT rotation + exact analytic $\mathcal{N}(0, 1)$ Lloyd-Max codebooks + Stein's-Lemma 1-bit `QJL` residual correction (cutting 2-bit inner-product shrinkage bias by `>50%`), contiguous 256-entry query Byte-LUT flat scan (`>=92%` Recall@5 even at `95%` filter selectivity), and crash-safe incremental append-only `.tq` delta sync (`6.10×` 4-bit+QJL and `9.85×` 2-bit+QJL live compression across `1,587` repo nodes).
+- **`petgraph`-Grade Structural & Provenance Graph Algorithms (`src/graph/algo.rs`):** Cooper–Harvey–Kennedy multi-root Dominators, iterative Tarjan Articulation Points & Bridge Edges (`106` cut vertices & `982` bridges on live repo), Bidirectional Belief-Weighted Dijkstra (`why_connected`), and SCC Condensation + Eades–Lin–Smyth minimal cycle-breaker cuts.
+- **`VF2` Typed Subgraph Motif Isomorphism (`src/graph/motif.rs`, `src/retrieval/logic_form.rs`):** Matches positive chains and negative forbidden-edge invariants (`-![CodeCalls]->`) with neighbor-set narrowing (`50` VF2 states on live repo), wired directly into `ROGRAG` `LogicExpr::MatchMotif`.
+- **Pure-`std` `ast-grep` CST & Relational Rule Engine (`src/ingest/ast_grep.rs`):** UTF-8-safe polyglot lexer & balanced CST with `$VAR` consistent re-binding (`$A == $A`), `$$$` variadic backtracking, `inside`/`has`/`follows`/`precedes` relational rules, YAML rule packs, and safe `fix:` rewrite suggestions.
+- **File-Incremental Stack Graphs (`src/graph/stack_graph.rs`):** Isolated per-file `Scope`/`PushSymbol`/`PopSymbol` subgraphs with FNV-1a $O(1)$ skip + cached `PartialPath`s disambiguating colliding methods across import aliases; resolved `TurboQuantIndex::build_from_store` -> `retrieval/turboquant.rs:345` and both real call sites (`io/mcp.rs:2597`, `lib.rs:1374`) live with zero LSP!
+- **Declarative `tree-sitter-graph`-Style Stanzas (`src/ingest/graph_stanza.rs`, `src/ingest/sync.rs`):** Resolves inherited `@scope.module`/`@scope.enclosing_fn` vars from CST ancestors and auto-loads `.agent_wiki/stanzas.yaml` during `sync_directory`.
 
 ## v22 → v23 (`v0.8.0` → `v0.9.0`): `LEANN` + `MarkItDown` Frontier (Track 32)
 

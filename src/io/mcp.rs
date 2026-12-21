@@ -23,11 +23,15 @@ use crate::evolve::{
 };
 use crate::graph::{
     DEFAULT_COMPLEXITY_THRESHOLD, EntityResolutionConfig, EpisodeOutcome, HypergraphStore,
-    analyze_impact, analyze_topology, resolve_duplicate_entities, retain_node,
+    MotifPattern, StackGraphIndex, analyze_impact, analyze_topology, compute_dominators,
+    condensation_and_cycle_breakers, find_motif_matches, find_spof, resolve_duplicate_entities,
+    retain_node, why_connected,
 };
 use crate::ingest::{
-    ChunkerConfig, MarkItDown, MerkleFileLeaf, MerkleTree, StreamInfo, SyncManifest,
-    ingest_document_graph_rag, ingest_transcript_text, sync_directory,
+    ChunkerConfig, CstKind, MarkItDown, MerkleFileLeaf, MerkleTree, StreamInfo, SyncManifest,
+    ingest_document_graph_rag, ingest_transcript_text, parse_ast_rules_yaml,
+    render_ast_matches_markdown, scan_directory_ast_rules, search_directory_ast_pattern,
+    sync_directory,
 };
 use crate::io::compile_wiki::{WikiVerbosity, compile_wiki_tree};
 use crate::io::dox::resolve_dox_chain;
@@ -48,9 +52,9 @@ use crate::retrieval::{
     CcrCache, CompressConfig, DeepResearchConfig, Embedder, GraphRagConfig, GraphRagMode,
     LeannConfig, LeannCsrIndex, LeannSearchConfig, MemR3Config, MetadataFilter, PackerConfig,
     PageIndexTree, QueryRequest, RetrievalEngine, SessionContextWindow, SessionSearchConfig,
-    VfsSearchConfig, auto_ask, pack_context_dedup, render_session_hits_markdown, run_deep_research,
-    run_graph_rag_cached, run_memr3, run_planned_ask, run_rograg, vfs_cat, vfs_grep, vfs_ls,
-    vfs_tree,
+    TurboBitWidth, TurboQuantConfig, TurboQuantIndex, VfsSearchConfig, auto_ask,
+    pack_context_dedup, render_session_hits_markdown, run_deep_research, run_graph_rag_cached,
+    run_memr3, run_planned_ask, run_rograg, vfs_cat, vfs_grep, vfs_ls, vfs_tree,
 };
 
 /// `CodeWiki v2.0`-inspired MCP file side-channel spillover: if `content` exceeds `max_inline_tokens`,
@@ -2566,6 +2570,183 @@ fn handle_tool_call(
                 Err(err) => format!("wiki_merkle_diff error: {err}"),
             }
         }
+        "wiki_turboquant_search" => {
+            let query = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let top_k = args
+                .and_then(|a| a.field("top_k"))
+                .and_then(JsonValue::as_f64)
+                .map_or(8, |v| (v as usize).clamp(1, 50));
+            let bits = args
+                .and_then(|a| a.field("bits"))
+                .and_then(JsonValue::as_f64)
+                .map_or(4, |v| v as u8);
+            let bw = TurboBitWidth::from_u8(bits).unwrap_or(TurboBitWidth::Bits4);
+            let flt_opt = args.and_then(|a| a.field("filter")).and_then(|v| {
+                v.as_str().map_or_else(
+                    || MetadataFilter::from_json(v).ok(),
+                    |s| MetadataFilter::parse_expr(s).ok(),
+                )
+            });
+            let embedder: Option<&dyn Embedder> =
+                engine.local_embedder.as_deref().map(|m| m as &dyn Embedder);
+            if engine.turboquant_index.is_empty()
+                || engine.turboquant_index.stats().bits != bw.bits()
+            {
+                engine.turboquant_index = TurboQuantIndex::build_from_store(
+                    store,
+                    embedder,
+                    128,
+                    TurboQuantConfig {
+                        bit_width: bw,
+                        ..TurboQuantConfig::default()
+                    },
+                );
+            }
+            let st = engine.turboquant_index.stats();
+            let hits =
+                engine
+                    .turboquant_index
+                    .search_text_filtered(query, embedder, top_k, |nid| {
+                        flt_opt
+                            .as_ref()
+                            .is_none_or(|flt| store.node(nid).is_some_and(|n| flt.matches(n)))
+                    });
+            let rows: Vec<JsonValue> = hits
+                .into_iter()
+                .filter_map(|(nid, score)| {
+                    let n = store.node(nid)?;
+                    Some(JsonValue::object(vec![
+                        ("id", JsonValue::String(nid.to_string())),
+                        ("title", JsonValue::String(n.title.clone())),
+                        ("kind", JsonValue::String(n.kind.as_str().to_string())),
+                        ("score", JsonValue::Number(f64::from(score))),
+                    ]))
+                })
+                .collect();
+            JsonValue::object(vec![
+                ("bits", JsonValue::Number(f64::from(st.bits))),
+                ("qjl_enabled", JsonValue::Bool(st.qjl_enabled)),
+                ("compression_ratio", JsonValue::Number(st.compression_ratio)),
+                ("results", JsonValue::Array(rows)),
+            ])
+            .to_json_string()
+        }
+        "wiki_spof" => {
+            let mode = args
+                .and_then(|a| a.field("mode"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("all");
+            let spof = find_spof(store, &[]);
+            let topo = analyze_topology(store, DEFAULT_COMPLEXITY_THRESHOLD);
+            let dom = compute_dominators(store, &topo.entry_points, &[]);
+            let cond = condensation_and_cycle_breakers(store, &[]);
+            match mode {
+                "dominators" => dom.rendered,
+                "condensation" => cond.rendered,
+                "spof" => spof.rendered,
+                _ => format!("{}\n{}\n{}", spof.rendered, dom.rendered, cond.rendered),
+            }
+        }
+        "wiki_why_connected" => {
+            let src = args.and_then(|a| a.field("source")).and_then(parse_node_id);
+            let dst = args.and_then(|a| a.field("target")).and_then(parse_node_id);
+            let directed = args
+                .and_then(|a| a.field("directed"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            match (src, dst) {
+                (Some(s), Some(t)) => why_connected(store, s, t, directed, &[]).rendered,
+                _ => {
+                    "wiki_why_connected requires valid `source` and `target` node IDs (e.g. \"n1\")"
+                        .to_string()
+                }
+            }
+        }
+        "wiki_motif_search" => {
+            let pat_str = args
+                .and_then(|a| a.field("pattern"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let limit = args
+                .and_then(|a| a.field("max_matches"))
+                .and_then(JsonValue::as_f64)
+                .map_or(20, |v| (v as usize).clamp(1, 200));
+            match MotifPattern::parse_dsl(pat_str) {
+                Ok(pat) => find_motif_matches(store, &pat, limit).rendered,
+                Err(err) => format!("wiki_motif_search parse error: {err}"),
+            }
+        }
+        "wiki_ast_grep" => {
+            let dir = args
+                .and_then(|a| a.field("dir"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or(".");
+            let limit = args
+                .and_then(|a| a.field("max_matches"))
+                .and_then(JsonValue::as_f64)
+                .map_or(40, |v| (v as usize).clamp(1, 200));
+            if let Some(yaml) = args
+                .and_then(|a| a.field("yaml_rules"))
+                .and_then(JsonValue::as_str)
+            {
+                match parse_ast_rules_yaml(yaml)
+                    .and_then(|rules| scan_directory_ast_rules(dir, &rules, limit))
+                {
+                    Ok(hits) => render_ast_matches_markdown(&hits),
+                    Err(err) => format!("wiki_ast_grep error: {err}"),
+                }
+            } else {
+                let pat = args
+                    .and_then(|a| a.field("pattern"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("");
+                let inside = args
+                    .and_then(|a| a.field("inside_kind"))
+                    .and_then(JsonValue::as_str)
+                    .and_then(CstKind::parse_str);
+                let ext = args
+                    .and_then(|a| a.field("ext"))
+                    .and_then(JsonValue::as_str);
+                match search_directory_ast_pattern(dir, pat, inside, ext, limit) {
+                    Ok(hits) => render_ast_matches_markdown(&hits),
+                    Err(err) => format!("wiki_ast_grep error: {err}"),
+                }
+            }
+        }
+        "wiki_stack_graph" => {
+            let dir = args
+                .and_then(|a| a.field("dir"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or(".");
+            let action = args
+                .and_then(|a| a.field("action"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("goto");
+            let symbol = args
+                .and_then(|a| a.field("symbol"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let file = args
+                .and_then(|a| a.field("file"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let mut sg = StackGraphIndex::new();
+            match sg.index_directory(dir) {
+                Ok(_) => {
+                    if action == "refs" {
+                        let refs = sg.find_references(symbol);
+                        StackGraphIndex::render_refs_markdown(symbol, &refs)
+                    } else {
+                        let defs = sg.goto_definition(file, symbol);
+                        StackGraphIndex::render_goto_markdown(file, symbol, &defs)
+                    }
+                }
+                Err(err) => format!("wiki_stack_graph error: {err}"),
+            }
+        }
         _ => format!("unknown tool: {tool}"),
     };
 
@@ -2779,6 +2960,30 @@ fn tool_manifest(store: &HypergraphStore) -> JsonValue {
         (
             "wiki_merkle_diff",
             "Compute deterministic bottom-up Merkle directory hash tree and O(changed) subtree-pruned file diff for a workspace directory against the synced manifest.",
+        ),
+        (
+            "wiki_turboquant_search",
+            "Run pre-filtered TurboQuant 2/4-bit Lloyd-Max + 1-bit QJL unbiased Byte-LUT vector search with zero training and 100% quantization-bound recall under selective filters.",
+        ),
+        (
+            "wiki_spof",
+            "Identify architectural Single Points of Failure: Tarjan Articulation Points, Bridge Edges, Cooper-Harvey-Kennedy Dominator choke-points, and minimal SCC cycle-breaker cuts.",
+        ),
+        (
+            "wiki_why_connected",
+            "Find the shortest highest-Subjective-Logic-trust provenance path between any two hypergraph nodes using Bidirectional Dijkstra.",
+        ),
+        (
+            "wiki_motif_search",
+            "Run VF2 typed subgraph isomorphism search over the hypergraph with named variables, node filters, and positive/forbidden edge constraints.",
+        ),
+        (
+            "wiki_ast_grep",
+            "Run pure-std ast-grep structural code pattern or YAML relational rule search ($VAR, $$$, inside/has/follows/precedes, rewrite fix suggestions) across source files.",
+        ),
+        (
+            "wiki_stack_graph",
+            "Run file-incremental Stack-Graph push/pop scope-stack symbol resolution for disambiguated goto-definition and find-references without an LSP server.",
         ),
     ];
     let tools: Vec<JsonValue> = base_tools

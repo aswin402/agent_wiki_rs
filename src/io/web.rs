@@ -14,7 +14,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::AgentWiki;
 use crate::error::Result;
 use crate::evolve::{AutoTuneConfig, DriftConfig, LintConfig, TestsetGenConfig};
-use crate::graph::CommunityConfig;
+use crate::graph::{CommunityConfig, StackGraphIndex};
+use crate::ingest::CstKind;
 use crate::io::dox::lint_store_dox_contracts;
 use crate::io::json::JsonValue;
 use crate::io::mermaid::{
@@ -25,7 +26,8 @@ use crate::io::wal::inspect_wal;
 use crate::model::{NodeId, NodeKind, NodeStatus, ResolutionTier, Timestamp};
 use crate::retrieval::{
     DeepResearchConfig, GraphRagConfig, GraphRagMode, LeannSearchConfig, MemR3Config,
-    MetadataFilter, PageIndexTree, QueryRequest, SessionSearchConfig, vfs_ls,
+    MetadataFilter, PageIndexTree, QueryRequest, SessionSearchConfig, TurboBitWidth,
+    TurboQuantConfig, vfs_ls,
 };
 
 /// Pure HTTP response produced by [`handle_http_request`], enabling deterministic testing without sockets.
@@ -609,6 +611,192 @@ pub fn handle_http_request(
                     ("format", JsonValue::String(doc.format)),
                     ("markdown", JsonValue::String(doc.markdown)),
                 ])),
+                Err(err) => HttpResponse::json(&JsonValue::object(vec![(
+                    "error",
+                    JsonValue::String(err.to_string()),
+                )])),
+            }
+        }
+        "/api/turboquant" => {
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let k = query_param(query_str, "k")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(8)
+                .clamp(1, 32);
+            let bits = query_param(query_str, "bits")
+                .and_then(|s| s.parse::<u8>().ok())
+                .and_then(TurboBitWidth::from_u8)
+                .unwrap_or(TurboBitWidth::Bits4);
+            let flt = query_param(query_str, "filter")
+                .and_then(|raw| MetadataFilter::parse_expr(&raw).ok());
+            if wiki.engine.turboquant_index.is_empty()
+                || wiki.engine.turboquant_index.stats().bits != bits.bits()
+            {
+                let _ = wiki.build_turboquant_index(TurboQuantConfig {
+                    bit_width: bits,
+                    ..TurboQuantConfig::default()
+                });
+            }
+            let st = wiki.engine.turboquant_index.stats();
+            let hits = wiki.search_turboquant(&q, k, flt.as_ref());
+            let rows: Vec<JsonValue> = hits
+                .into_iter()
+                .filter_map(|(nid, score)| {
+                    let n = wiki.store.node(nid)?;
+                    Some(JsonValue::object(vec![
+                        ("id", JsonValue::String(nid.to_string())),
+                        ("title", JsonValue::String(n.title.clone())),
+                        ("kind", JsonValue::String(n.kind.as_str().to_string())),
+                        ("score", JsonValue::Number(f64::from(score))),
+                    ]))
+                })
+                .collect();
+            HttpResponse::json(&JsonValue::object(vec![
+                ("query", JsonValue::String(q)),
+                ("bits", JsonValue::Number(f64::from(st.bits))),
+                ("qjl_enabled", JsonValue::Bool(st.qjl_enabled)),
+                ("compression_ratio", JsonValue::Number(st.compression_ratio)),
+                ("results", JsonValue::Array(rows)),
+            ]))
+        }
+        "/api/spof" => {
+            let spof = wiki.spof(&[]);
+            let dom = wiki.dominators(&[], &[]);
+            let cond = wiki.condensation(&[]);
+            HttpResponse::json(&JsonValue::object(vec![
+                (
+                    "articulation_points",
+                    JsonValue::Number(spof.articulation_points.len() as f64),
+                ),
+                ("bridges", JsonValue::Number(spof.bridges.len() as f64)),
+                (
+                    "choke_points",
+                    JsonValue::Number(dom.choke_points.len() as f64),
+                ),
+                (
+                    "cycle_breakers",
+                    JsonValue::Number(cond.cycle_breakers.len() as f64),
+                ),
+                (
+                    "rendered",
+                    JsonValue::String(format!(
+                        "{}\n{}\n{}",
+                        spof.rendered, dom.rendered, cond.rendered
+                    )),
+                ),
+            ]))
+        }
+        "/api/why-connected" => {
+            let from = query_param(query_str, "from")
+                .and_then(|s| s.strip_prefix('n').unwrap_or(&s).parse::<u64>().ok())
+                .map(NodeId);
+            let to = query_param(query_str, "to")
+                .and_then(|s| s.strip_prefix('n').unwrap_or(&s).parse::<u64>().ok())
+                .map(NodeId);
+            let directed =
+                query_param(query_str, "directed").is_some_and(|v| v == "1" || v == "true");
+            match (from, to) {
+                (Some(s), Some(t)) => {
+                    let exp = wiki.why_connected(s, t, directed, &[]);
+                    HttpResponse::json(&JsonValue::object(vec![
+                        ("found", JsonValue::Bool(exp.found)),
+                        ("hops", JsonValue::Number(exp.hops.len() as f64)),
+                        ("total_cost", JsonValue::Number(exp.total_cost)),
+                        ("min_trust", JsonValue::Number(exp.min_trust)),
+                        ("rendered", JsonValue::String(exp.rendered)),
+                    ]))
+                }
+                _ => HttpResponse::json(&JsonValue::object(vec![(
+                    "error",
+                    JsonValue::String("provide `from` and `to` node IDs (e.g. n1, n2)".to_string()),
+                )])),
+            }
+        }
+        "/api/motif" => {
+            let pat = query_param(query_str, "pattern").unwrap_or_default();
+            let limit = query_param(query_str, "limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(20)
+                .clamp(1, 100);
+            match wiki.find_motif(&pat, limit) {
+                Ok(rep) => HttpResponse::json(&JsonValue::object(vec![
+                    ("matches", JsonValue::Number(rep.matches.len() as f64)),
+                    (
+                        "states_visited",
+                        JsonValue::Number(rep.states_visited as f64),
+                    ),
+                    ("rendered", JsonValue::String(rep.rendered)),
+                ])),
+                Err(err) => HttpResponse::json(&JsonValue::object(vec![(
+                    "error",
+                    JsonValue::String(err.to_string()),
+                )])),
+            }
+        }
+        "/api/ast-grep" => {
+            let pat = query_param(query_str, "pattern").unwrap_or_default();
+            let dir = query_param(query_str, "dir").unwrap_or_else(|| ".".to_string());
+            if dir.contains("..") || dir.starts_with('/') {
+                return HttpResponse::json(&JsonValue::object(vec![(
+                    "error",
+                    JsonValue::String("provide a safe relative `dir`".to_string()),
+                )]));
+            }
+            let inside = query_param(query_str, "inside").and_then(|s| CstKind::parse_str(&s));
+            let ext = query_param(query_str, "ext");
+            match AgentWiki::ast_grep_dir(&dir, &pat, inside, ext.as_deref(), 40) {
+                Ok(hits) => HttpResponse::json(&JsonValue::object(vec![
+                    ("count", JsonValue::Number(hits.len() as f64)),
+                    (
+                        "matches",
+                        JsonValue::Array(
+                            hits.into_iter()
+                                .map(|h| {
+                                    JsonValue::object(vec![
+                                        ("file", JsonValue::String(h.file)),
+                                        ("line", JsonValue::Number(h.line as f64)),
+                                        ("text", JsonValue::String(h.matched_text)),
+                                    ])
+                                })
+                                .collect(),
+                        ),
+                    ),
+                ])),
+                Err(err) => HttpResponse::json(&JsonValue::object(vec![(
+                    "error",
+                    JsonValue::String(err.to_string()),
+                )])),
+            }
+        }
+        "/api/stack-graph" => {
+            let dir = query_param(query_str, "dir").unwrap_or_else(|| ".".to_string());
+            if dir.contains("..") || dir.starts_with('/') {
+                return HttpResponse::json(&JsonValue::object(vec![(
+                    "error",
+                    JsonValue::String("provide a safe relative `dir`".to_string()),
+                )]));
+            }
+            let action = query_param(query_str, "action").unwrap_or_else(|| "goto".to_string());
+            let sym = query_param(query_str, "symbol").unwrap_or_default();
+            let file = query_param(query_str, "file").unwrap_or_default();
+            match AgentWiki::build_stack_graph(&dir) {
+                Ok(sg) => {
+                    if action == "refs" {
+                        let refs = sg.find_references(&sym);
+                        let rendered = StackGraphIndex::render_refs_markdown(&sym, &refs);
+                        HttpResponse::json(&JsonValue::object(vec![
+                            ("count", JsonValue::Number(refs.len() as f64)),
+                            ("rendered", JsonValue::String(rendered)),
+                        ]))
+                    } else {
+                        let defs = sg.goto_definition(&file, &sym);
+                        let rendered = StackGraphIndex::render_goto_markdown(&file, &sym, &defs);
+                        HttpResponse::json(&JsonValue::object(vec![
+                            ("count", JsonValue::Number(defs.len() as f64)),
+                            ("rendered", JsonValue::String(rendered)),
+                        ]))
+                    }
+                }
                 Err(err) => HttpResponse::json(&JsonValue::object(vec![(
                     "error",
                     JsonValue::String(err.to_string()),

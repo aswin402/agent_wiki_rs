@@ -6,6 +6,39 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.10.0] - 2026-12-21
+
+Major **`TurboQuant` + `petgraph` + `ast-grep` + `Stack Graphs / tree-sitter-graph` Frontier Release** — bringing **6 zero-dependency, pure-`std` vector, graph-theory, structural AST, and scope-resolution capabilities** inspired by [`RyanCodrai/turbovec`](https://github.com/RyanCodrai/turbovec) (*Google Research TurboQuant, ICLR 2026*), [`petgraph/petgraph`](https://github.com/petgraph/petgraph), [`ast-grep/ast-grep`](https://github.com/ast-grep/ast-grep), and [`tree-sitter/tree-sitter-graph`](https://github.com/tree-sitter/tree-sitter-graph) (+ GitHub *Stack Graphs*) into `agent_wiki_rs`, expanding the MCP server to **56 tools**, adding **8 new CLI commands** (`tq-build`, `tq-search`, `spof`, `why-connected`, `motif`, `ast-grep`, `goto-def`, `find-refs`) and **6 new Web API endpoints** (`/api/turboquant`, `/api/spof`, `/api/why-connected`, `/api/motif`, `/api/ast-grep`, `/api/stack-graph`), and shipping **Track 33** across **106 unit & integration tests** (`33/33` tracks green, 0 external crates, `#![forbid(unsafe_code)]`, **0.97 ms** p50 search at 25,000 nodes).
+
+### ✨ New `v0.10.0` Capabilities
+
+- **`TurboQuant` 2-Bit / 4-Bit Lloyd-Max + 1-Bit `QJL` Unbiased Byte-LUT Vector Index (`src/retrieval/turboquant.rs`, CLI `tq-build` / `tq-search`, MCP `wiki_turboquant_search`, Web `/api/turboquant`)**
+  - Data-oblivious orthogonal FWHT rotation + exact analytic $\mathcal{N}(0, 1)$ Lloyd-Max scalar codebooks (`4` levels for 2-bit `15.5×` pure / `9.85×` with QJL; `16` levels for 4-bit `6.10×` with QJL — zero k-means training, zero codebook rebuilds).
+  - 1-bit **QJL (Quantized Johnson-Lindenstrauss)** residual sign correction via Stein's Lemma ($\widehat{\langle q, x \rangle} = \langle q_1, \hat{y} \rangle + \|r\|_2 \sqrt{\frac{\pi}{2p}} \langle q_2, s_r \rangle$) cutting 2-bit inner-product shrinkage bias by `>50%`.
+  - Cache-friendly contiguous 256-entry query Byte-LUT flat scan with native allowlist/`MetadataFilter` skipping (`>=92%` Recall@5 even at `95%` filter selectivity) and incremental append-only `.tq` binary delta sync (`sync_file`) with crash-tail recovery.
+- **`petgraph`-Grade Structural & Provenance Graph Algorithms (`src/graph/algo.rs`, CLI `spof` / `why-connected`, MCP `wiki_spof` / `wiki_why_connected`, Web `/api/spof` / `/api/why-connected`)**
+  - **Cooper–Harvey–Kennedy Dominators (`compute_dominators`):** Exact multi-root immediate dominators and architectural choke-point subtrees.
+  - **Tarjan Articulation Points & Bridge Edges (`find_spof`):** Stack-safe iterative Single Point of Failure analysis across codebases and knowledge graphs (`106` cut vertices & `982` bridges audited on live `1,587`-node repo).
+  - **Bidirectional Belief-Weighted Dijkstra (`why_connected`):** Shortest, highest-Subjective-Logic-trust provenance path between any two nodes in $O(b^{d/2})$ with witness hyperedges.
+  - **SCC Condensation DAG & Minimal Cycle-Breakers (`condensation_and_cycle_breakers`):** Eades–Lin–Smyth greedy Feedback Arc Set pinpointing exact minimal edges to cut circular dependencies.
+- **`VF2` Typed Subgraph Motif Isomorphism Matcher (`src/graph/motif.rs`, `src/retrieval/logic_form.rs`, CLI `motif`, MCP `wiki_motif_search`, Web `/api/motif`)**
+  - Pure-`std` `VF2` state-space backtracking matcher with neighbor-set pruning, named variables, node kind/tag/title/trust/`MetadataFilter` guards, positive typed chains (`-[CodeCalls]->`), and **forbidden negative edges** (`-![CodeCalls]->`) for security/architecture invariant auditing — wired directly into `ROGRAG` via `LogicExpr::MatchMotif`.
+- **Pure-`std` Polyglot `ast-grep` Token-Tree CST & Relational Rule Engine (`src/ingest/ast_grep.rs`, CLI `ast-grep`, MCP `wiki_ast_grep`, Web `/api/ast-grep`)**
+  - Resilient UTF-8-safe polyglot lexer & balanced CST (`FunctionDecl`, `TypeDecl`, `LoopStmt`, `CondStmt`, `Block`, `Statement`, groups) with zero C/Tree-sitter FFI.
+  - Structural patterns with `$VAR` (**strict consistent `MetaVarEnv` re-binding**, e.g., `$A == $A`), `$$$ARGS` variadic backtracking, and `$_` wildcard; full relational algebra (`inside`, `has`, `follows`, `precedes`, `all`/`any`/`not`), declarative YAML rule packs (`parse_ast_rules_yaml`), and safe metavariable rewrite `fix:` suggestions.
+- **File-Incremental GitHub Stack-Graphs Push/Pop Symbol Resolver (`src/graph/stack_graph.rs`, CLI `goto-def` / `find-refs`, MCP `wiki_stack_graph`, Web `/api/stack-graph`)**
+  - Compiles each source file independently into isolated `Scope` / `PushSymbol` / `PopSymbol` subgraphs with FNV-1a $O(1)$ unchanged-file skipping and cached per-file export `PartialPath`s.
+  - Disambiguates colliding method names (`WalStore::new` vs `LruCache::new`) across `use ... as Alias` / `import` aliases via push/pop symbol-stack path-finding — delivering zero-LSP `goto-def` and `find-refs` verified on the live 80K+ line codebase (`TurboQuantIndex::build_from_store` -> `retrieval/turboquant.rs:345` and both real call sites in `io/mcp.rs:2597` and `lib.rs:1374`).
+- **Declarative `tree-sitter-graph`-Style Graph Stanzas (`src/ingest/graph_stanza.rs`, `src/ingest/sync.rs`)**
+  - Combines structural `ast-grep` patterns with CST-ancestor **node-scoped inherited variables** (`@scope.file`, `@scope.module`, `@scope.enclosing_fn`, `@scope.enclosing_type`) and built-in/YAML stanzas (`.agent_wiki/stanzas.yaml` auto-loaded during `sync_directory`) to wire routes, RPC endpoints, and pub/sub events straight into `HypergraphStore`.
+
+### 📊 Verification & 33-Track Benchmark Results (`v0.10.0`)
+
+- **Track 33 (`v0.10.0` `TurboQuant` + `petgraph` + `ast-grep` + `Stack Graphs` / `Stanzas` Frontier):** `TurboQuant` (2/4b+QJL+LUT+Sync) `true` | `petgraph` (Dom/SPOF/BiDijk/Cycle) `true` | `VF2` Motif + `ROGRAG` `true` | `ast-grep` (CST+MetaVar+Rel+Fix) `true` | Stack Graphs (Push/Pop+Inc) `true` | Graph Stanzas + Sync `true`.
+- **106 unit & integration tests** (`87` unit + `19` integration) and **all 33 benchmark tracks** passing (`25K`-node search p50 **`0.97 ms`**, 0 regressions), zero `clippy::pedantic` or `rustdoc` warnings, and full live self-audit (`sync .` → `1,573` nodes, `AgentShield` `PASS (clean)`, `tq-build` `6.10×` 4-bit / `9.85×` 2-bit+QJL, `goto-def` & `find-refs` exact).
+
+---
+
 ## [0.9.0] - 2026-12-21
 
 Major **`LEANN` + `MarkItDown` Frontier Release** — bringing **6 zero-dependency, pure-`std` algorithmic & document-ingestion capabilities** inspired by [`StarTrail-org/LEANN`](https://github.com/StarTrail-org/LEANN) (*UC Berkeley Sky Lab, arXiv:2506.08276*) and [`microsoft/markitdown`](https://github.com/microsoft/markitdown) into `agent_wiki_rs`, expanding the MCP server to **50 tools**, adding **4 new CLI commands** (`convert`, `leann-build`, `leann-search`, `merkle-diff` + `search --filter`) and **2 new Web API endpoints** (`/api/leann`, `/api/convert` + filtered `/api/search?filter=...`), and shipping **Track 32** across **99 unit & integration tests** (`32/32` tracks green, 0 external crates, `#![forbid(unsafe_code)]`, **`90.6%` real storage savings** on live repo self-audit).

@@ -21,6 +21,7 @@ use crate::retrieval::packer::{ContextPacket, PackerConfig, pack_context_for_age
 use crate::retrieval::query_cache::{QueryCacheScope, SemanticCacheStats, SemanticQueryCache};
 use crate::retrieval::semantic::{LocalSemanticIndex, expand_dev_synonym_terms_with_coverage};
 use crate::retrieval::session_search::SessionIndex;
+use crate::retrieval::turboquant::TurboQuantIndex;
 use crate::retrieval::vector_index::{HnswIndex, Rabitq4BitHnswIndex};
 use crate::retrieval::vfs::VfsIndex;
 
@@ -245,6 +246,9 @@ pub struct RetrievalEngine {
     /// Pure-`std` `LEANN` zero-vector CSR proximity index (High-Degree Preserving Pruning +
     /// Two-Level batched on-the-fly recomputation, >90% storage reduction vs FP32 HNSW).
     pub leann_index: LeannCsrIndex,
+    /// Pure-`std` `TurboQuant` 2/4-bit Lloyd-Max + 1-bit `QJL` Byte-LUT flat vector index
+    /// (zero training, native bitmask pre-filtering, incremental `.tq` delta sync).
+    pub turboquant_index: TurboQuantIndex,
     /// Optional attached 4-bit `Model2Vec` static neural embedder shared across CLI/MCP/Web/GraphRAG.
     pub local_embedder: Option<Arc<Model2VecModel>>,
     /// Revision-, ACL-, and TTL-synced Attributed Community Hierarchy cache for Global/DRIFT `GraphRAG`.
@@ -275,6 +279,7 @@ impl RetrievalEngine {
             vector_index: HnswIndex::default(),
             rabitq_index: Rabitq4BitHnswIndex::default(),
             leann_index: LeannCsrIndex::default(),
+            turboquant_index: TurboQuantIndex::default(),
             local_embedder: None,
             community_cache: None,
             search_cache: SemanticQueryCache::default(),

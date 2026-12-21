@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 
 use crate::AgentWiki;
-use crate::graph::{HypergraphStore, jaro_winkler};
+use crate::graph::{HypergraphStore, MotifPattern, find_motif_matches, jaro_winkler};
 use crate::model::{
     EdgeId, EdgeKind, NodeId, NodeKind, NodeStatus, ParticipantRole, TemporalQuery, Timestamp,
 };
@@ -46,6 +46,13 @@ pub enum LogicExpr {
     ByTag(String),
     /// Selects all visible active nodes matching a structured [`MetadataFilter`] predicate.
     ByFilter(MetadataFilter),
+    /// Matches a `VF2` typed subgraph motif DSL and extracts all grounded bindings of `target_var`.
+    MatchMotif {
+        /// Compact motif DSL string (e.g. `"(?svc:entity) -[CodeCalls]-> (?db:entity)"`).
+        pattern_dsl: String,
+        /// Pattern variable name (without `?`) whose bound node IDs are returned.
+        target_var: String,
+    },
     /// Selects all visible nodes with a specific lifecycle [`NodeStatus`].
     FilterStatus(NodeStatus),
     /// Traverses `1..=max_hops` over hyperedges matching `edge_kinds` (empty = any active edge).
@@ -455,6 +462,31 @@ fn eval_expr(
             trace.push(format!(
                 "ByFilter({:016x}) -> {} nodes",
                 flt.fingerprint(),
+                out.len()
+            ));
+            out
+        }
+        LogicExpr::MatchMotif {
+            pattern_dsl,
+            target_var,
+        } => {
+            let mut out = BTreeSet::new();
+            if let Ok(pat) = MotifPattern::parse_dsl(pattern_dsl) {
+                let rep = find_motif_matches(ctx.store, &pat, 64);
+                let var = target_var.trim_start_matches('?');
+                for m in rep.matches {
+                    if let Some(&nid) = m.bindings.get(var)
+                        && ctx.is_visible(nid, false)
+                    {
+                        out.insert(nid);
+                        for eid in m.witness_edges {
+                            witnesses.insert(eid);
+                        }
+                    }
+                }
+            }
+            trace.push(format!(
+                "MatchMotif(?{target_var} in `{pattern_dsl}`) -> {} nodes",
                 out.len()
             ));
             out

@@ -52,15 +52,19 @@ use crate::evolve::{
     sync_dialectic_blocks, validate_and_promote_candidates,
 };
 use crate::graph::{
-    ArchitectureTopology, CommunityConfig, CommunityHierarchy, DEFAULT_COMPLEXITY_THRESHOLD,
-    EntityResolutionConfig, EntityResolutionReport, HypergraphStore, ImpactReport, RetainOutcome,
-    analyze_impact, analyze_topology, build_attributed_community_hierarchy, git_changed_files,
-    resolve_duplicate_entities, retain_node,
+    ArchitectureTopology, CommunityConfig, CommunityHierarchy, CondensationReport,
+    DEFAULT_COMPLEXITY_THRESHOLD, DominatorTree, EntityResolutionConfig, EntityResolutionReport,
+    HypergraphStore, ImpactReport, MotifPattern, MotifSearchReport, PathExplanation, RetainOutcome,
+    SpofReport, StackGraphIndex, analyze_impact, analyze_topology,
+    build_attributed_community_hierarchy, compute_dominators, condensation_and_cycle_breakers,
+    find_motif_matches, find_spof, git_changed_files, resolve_duplicate_entities, retain_node,
+    why_connected,
 };
 use crate::ingest::{
-    ChunkIngestReport, ChunkerConfig, DocumentConverterResult, MarkItDown, MerkleTree, StreamInfo,
-    SyncManifest, SyncReport, TranscriptIngestReport, TranscriptTurn, ingest_document_graph_rag,
-    ingest_transcript_text, ingest_transcript_turns, sync_directory,
+    AstMatch, ChunkIngestReport, ChunkerConfig, CstKind, DocumentConverterResult, GraphStanza,
+    MarkItDown, MerkleTree, StanzaApplyReport, StreamInfo, SyncManifest, SyncReport,
+    TranscriptIngestReport, TranscriptTurn, apply_stanzas_to_store, ingest_document_graph_rag,
+    ingest_transcript_text, ingest_transcript_turns, search_directory_ast_pattern, sync_directory,
 };
 use crate::io::{
     AdoptReport, CompileWikiReport, DoxCompileReport, DoxComplianceReport, DoxResolution,
@@ -81,10 +85,11 @@ use crate::retrieval::{
     MemR3Config, MemR3Result, MetadataFilter, PackerConfig, PageIndexTree, PlannedQueryResult,
     QueryRequest, RetrievalEngine, RetrievalResult, RetrievalWeights, SemanticCacheStats,
     SessionContextWindow, SessionHit, SessionSearchConfig, SubgraphConfig, SubgraphExtraction,
-    VfsEntry, VfsGrepHit, VfsSearchConfig, VfsSearchResult, auto_ask, execute_logic_form,
-    extract_pcst_and_paths, local_dense_embed, pack_context_dedup, run_deep_research,
-    run_graph_rag, run_graph_rag_cached, run_memr3, run_memr3_with_embedder, run_planned_ask,
-    run_rograg, vfs_cat, vfs_grep, vfs_ls, vfs_recursive_search, vfs_tree,
+    TurboQuantConfig, TurboQuantIndex, TurboQuantStats, TurboSyncReport, VfsEntry, VfsGrepHit,
+    VfsSearchConfig, VfsSearchResult, auto_ask, execute_logic_form, extract_pcst_and_paths,
+    local_dense_embed, pack_context_dedup, run_deep_research, run_graph_rag, run_graph_rag_cached,
+    run_memr3, run_memr3_with_embedder, run_planned_ask, run_rograg, vfs_cat, vfs_grep, vfs_ls,
+    vfs_recursive_search, vfs_tree,
 };
 
 /// High-level facade combining the bi-temporal hypergraph store, sync manifest, CCR cache, and cognitive engine.
@@ -1356,6 +1361,126 @@ impl AgentWiki {
     /// Computes a deterministic bottom-up [`MerkleTree`] directory hash snapshot for `dir`.
     pub fn merkle_snapshot(dir: impl AsRef<Path>, prev: Option<&MerkleTree>) -> Result<MerkleTree> {
         MerkleTree::build_from_dir(dir, prev)
+    }
+
+    /// Builds or rebuilds the pure-`std` `TurboQuant` 2/4-bit Lloyd-Max + 1-bit `QJL` Byte-LUT
+    /// vector index over all active nodes in `self.store`.
+    pub fn build_turboquant_index(&mut self, cfg: TurboQuantConfig) -> TurboQuantStats {
+        let embedder: Option<&dyn Embedder> = self
+            .engine
+            .local_embedder
+            .as_deref()
+            .map(|m| m as &dyn Embedder);
+        let idx = TurboQuantIndex::build_from_store(&self.store, embedder, 128, cfg);
+        let stats = idx.stats();
+        self.engine.turboquant_index = idx;
+        stats
+    }
+
+    /// Runs pre-filtered `TurboQuant` Byte-LUT + 1-bit `QJL` unbiased search (lazily building the
+    /// index if empty).
+    pub fn search_turboquant(
+        &mut self,
+        query: &str,
+        top_k: usize,
+        filter: Option<&MetadataFilter>,
+    ) -> Vec<(NodeId, f32)> {
+        if self.engine.turboquant_index.is_empty() && self.store.node_count() > 0 {
+            let _ = self.build_turboquant_index(TurboQuantConfig::default());
+        }
+        let embedder: Option<&dyn Embedder> = self
+            .engine
+            .local_embedder
+            .as_deref()
+            .map(|m| m as &dyn Embedder);
+        let store = &self.store;
+        self.engine
+            .turboquant_index
+            .search_text_filtered(query, embedder, top_k, |nid| {
+                filter.is_none_or(|flt| store.node(nid).is_some_and(|n| flt.matches(n)))
+            })
+    }
+
+    /// Incrementally syncs dirty `TurboQuant` `.tq` vector deltas to `path`.
+    pub fn sync_turboquant_index(&mut self, path: impl AsRef<Path>) -> Result<TurboSyncReport> {
+        self.engine.turboquant_index.sync_file(path)
+    }
+
+    /// Loads a `.tq` `TurboQuant` index file (tolerating truncated crash tails).
+    pub fn load_turboquant_index(&mut self, path: impl AsRef<Path>) -> Result<()> {
+        self.engine.turboquant_index = TurboQuantIndex::load_file(path)?;
+        Ok(())
+    }
+
+    /// Computes Cooper-Harvey-Kennedy Dominators from `roots` (or auto-detected entry points if empty).
+    #[must_use]
+    pub fn dominators(&self, roots: &[NodeId], edge_kinds: &[EdgeKind]) -> DominatorTree {
+        if roots.is_empty() {
+            let topo = analyze_topology(&self.store, DEFAULT_COMPLEXITY_THRESHOLD);
+            compute_dominators(&self.store, &topo.entry_points, edge_kinds)
+        } else {
+            compute_dominators(&self.store, roots, edge_kinds)
+        }
+    }
+
+    /// Computes Tarjan Articulation Points (cut vertices) and Bridge Edges (Single Points of Failure).
+    #[must_use]
+    pub fn spof(&self, edge_kinds: &[EdgeKind]) -> SpofReport {
+        find_spof(&self.store, edge_kinds)
+    }
+
+    /// Finds the shortest, highest-Subjective-Logic-trust path connecting `source` and `target`
+    /// via Bidirectional Dijkstra.
+    #[must_use]
+    pub fn why_connected(
+        &self,
+        source: NodeId,
+        target: NodeId,
+        directed: bool,
+        edge_kinds: &[EdgeKind],
+    ) -> PathExplanation {
+        why_connected(&self.store, source, target, directed, edge_kinds)
+    }
+
+    /// Computes the SCC Condensation DAG and minimal cycle-breaker feedback edges.
+    #[must_use]
+    pub fn condensation(&self, edge_kinds: &[EdgeKind]) -> CondensationReport {
+        condensation_and_cycle_breakers(&self.store, edge_kinds)
+    }
+
+    /// Runs `VF2` typed subgraph isomorphism search for compact motif `dsl`.
+    pub fn find_motif(&self, dsl: &str, max_matches: usize) -> Result<MotifSearchReport> {
+        let pat = MotifPattern::parse_dsl(dsl)?;
+        Ok(find_motif_matches(&self.store, &pat, max_matches))
+    }
+
+    /// Runs pure-`std` `ast-grep` structural code search across `dir`.
+    pub fn ast_grep_dir(
+        dir: impl AsRef<Path>,
+        pattern: &str,
+        inside_kind: Option<CstKind>,
+        ext: Option<&str>,
+        max_matches: usize,
+    ) -> Result<Vec<AstMatch>> {
+        search_directory_ast_pattern(dir, pattern, inside_kind, ext, max_matches)
+    }
+
+    /// Applies `tree-sitter-graph`-style declarative stanzas to `source` and wires emitted nodes/edges.
+    pub fn apply_graph_stanzas(
+        &mut self,
+        rel_path: &str,
+        source: &str,
+        stanzas: &[GraphStanza],
+        now: Timestamp,
+    ) -> Result<StanzaApplyReport> {
+        apply_stanzas_to_store(&mut self.store, rel_path, source, stanzas, now)
+    }
+
+    /// Builds a file-incremental GitHub Stack-Graph symbol-resolution index over `dir`.
+    pub fn build_stack_graph(dir: impl AsRef<Path>) -> Result<StackGraphIndex> {
+        let mut sg = StackGraphIndex::new();
+        let _ = sg.index_directory(dir)?;
+        Ok(sg)
     }
 
     /// Exports a Karpathy-style Markdown wiki + `SKILL.md` tree to `dir`.

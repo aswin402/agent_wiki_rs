@@ -581,6 +581,15 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert!(t32.merkle_tree_clean_and_subtree_prune_ok);
     assert!(t32.deflate_zip_rfc1951_and_guards_ok);
     assert!(t32.markitdown_all_formats_and_sync_ok);
+
+    // Track 33: v0.10.0 TurboQuant + petgraph + ast-grep + Stack Graphs / Stanzas Frontier.
+    let t33 = &summary.track33_v0100_turbo_petgraph_ast_stack;
+    assert!(t33.turboquant_compression_qjl_and_sync_ok);
+    assert!(t33.petgraph_dominators_spof_dijkstra_and_cycle_ok);
+    assert!(t33.vf2_motif_positive_forbidden_and_rograg_ok);
+    assert!(t33.ast_grep_metavars_relational_and_yaml_fix_ok);
+    assert!(t33.stack_graph_disambiguation_and_incremental_ok);
+    assert!(t33.graph_stanzas_inherited_scope_and_sync_ok);
 }
 
 #[test]
@@ -2218,6 +2227,102 @@ fn v090_end_to_end_leann_metadata_filter_merkle_markitdown_sync_and_web_api() {
     let m1 = AgentWiki::merkle_snapshot(&dir, None).expect("m1");
     let m2 = AgentWiki::merkle_snapshot(&dir, Some(&m1)).expect("m2");
     assert!(m1.diff(&m2).root_unchanged);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v0100_end_to_end_turboquant_petgraph_vf2_ast_grep_stack_graph_stanzas_and_web_api() {
+    use agent_wiki_rs::io::handle_http_request;
+    use agent_wiki_rs::retrieval::{MetadataFilter, TurboBitWidth, TurboQuantConfig};
+
+    let dir = temp_dir("v0100_e2e");
+    let now = Timestamp(5_000);
+    fs::create_dir_all(dir.join("src")).expect("mkdir src");
+    fs::create_dir_all(dir.join(".agent_wiki")).expect("mkdir .agent_wiki");
+
+    fs::write(
+        dir.join(".agent_wiki/stanzas.yaml"),
+        "- name: rpc-reg\n  pattern: app.register_rpc($SVC)\n  emit_node_title: RpcService $SVC\n  emit_node_tags: rpc\n  edge_from: @scope.enclosing_fn\n  edge_to: RpcService $SVC\n  edge_kind: CodeCalls\n",
+    )
+    .expect("write stanzas");
+
+    fs::write(
+        dir.join("src/storage.rs"),
+        "pub struct Vault;\nimpl Vault {\n    pub fn open() -> usize { 1 }\n}\n",
+    )
+    .expect("write storage");
+    fs::write(
+        dir.join("src/gateway.rs"),
+        "use crate::storage::Vault as V;\npub fn boot_gateway(app: &mut App) {\n    app.register_rpc(LedgerService);\n    let _x = V::open();\n    for item in items { let _y = parse(item).unwrap(); }\n}\n",
+    )
+    .expect("write gateway");
+
+    let mut wiki = AgentWiki::new();
+    let srep = wiki.sync_dir(&dir, now).expect("sync");
+    assert!(srep.stanza_edges_wired >= 1);
+
+    // 1. TurboQuant 4-bit + QJL build, incremental .tq sync & reload + filtered search!
+    let tstats = wiki.build_turboquant_index(TurboQuantConfig {
+        bit_width: TurboBitWidth::Bits4,
+        ..TurboQuantConfig::default()
+    });
+    assert!(tstats.active_vectors >= 3);
+    let tq_path = dir.join("store.tq");
+    let s1 = wiki.sync_turboquant_index(&tq_path).expect("tq sync");
+    assert!(!s1.incremental_append);
+    wiki.load_turboquant_index(&tq_path).expect("tq reload");
+
+    let rpc_flt = MetadataFilter::parse_expr("tag==rpc").expect("rpc flt");
+    let hits = wiki.search_turboquant("LedgerService rpc", 5, Some(&rpc_flt));
+    assert_eq!(hits.len(), 1);
+    assert_eq!(
+        wiki.store.node(hits[0].0).expect("rpc node").title,
+        "RpcService LedgerService"
+    );
+
+    // 2. Web API endpoints: `/api/turboquant`, `/api/spof`, `/api/why-connected`, `/api/motif`!
+    let web_tq = handle_http_request(
+        &mut wiki,
+        "GET",
+        "/api/turboquant?q=LedgerService&filter=tag==rpc",
+        now,
+    );
+    assert_eq!(web_tq.status, 200);
+    assert!(web_tq.body.contains("RpcService LedgerService"));
+
+    let web_spof = handle_http_request(&mut wiki, "GET", "/api/spof", now);
+    assert_eq!(web_spof.status, 200);
+    assert!(web_spof.body.contains("articulation_points"));
+
+    let web_motif = handle_http_request(
+        &mut wiki,
+        "GET",
+        "/api/motif?pattern=(?f:entity)-[CodeCalls]->(?r:entity[tag=rpc])",
+        now,
+    );
+    assert_eq!(web_motif.status, 200);
+    assert!(web_motif.body.contains("RpcService LedgerService"));
+
+    // 3. Pure-std ast-grep & file-incremental Stack Graphs!
+    let ast_hits = AgentWiki::ast_grep_dir(
+        &dir,
+        "$X.unwrap()",
+        Some(agent_wiki_rs::ingest::CstKind::LoopStmt),
+        Some("rs"),
+        10,
+    )
+    .expect("ast-grep");
+    assert_eq!(ast_hits.len(), 1);
+    assert_eq!(ast_hits[0].captures["X"], "parse(item)");
+
+    let sg = AgentWiki::build_stack_graph(&dir).expect("stack graph");
+    let defs = sg.goto_definition("src/gateway.rs", "V::open");
+    assert_eq!(defs.len(), 1);
+    assert_eq!(defs[0].file, "src/storage.rs");
+    let refs = sg.find_references("Vault::open");
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0].caller_scope, "boot_gateway");
 
     let _ = fs::remove_dir_all(&dir);
 }

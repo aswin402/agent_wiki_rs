@@ -19,6 +19,7 @@ use crate::ingest::examples::{
     extract_test_examples, is_ipynb_file, is_llms_txt_file, is_openapi_file, parse_ipynb,
     parse_llms_txt, parse_openapi_spec,
 };
+use crate::ingest::graph_stanza::{GraphStanza, apply_stanzas_to_store, parse_stanzas_yaml};
 use crate::ingest::markdown_parser::parse_markdown_doc;
 use crate::ingest::markitdown::{
     DocumentConverterResult, MarkItDown, StreamInfo, is_markitdown_file,
@@ -82,6 +83,8 @@ pub struct SyncReport {
     pub llms_txt_links_extracted: usize,
     /// Office, PDF, HTML, CSV, EML, EPUB, and XML documents converted via `MarkItDown`.
     pub documents_converted: usize,
+    /// Declarative `tree-sitter-graph`-style Stanza edges wired from `.agent_wiki/stanzas.yaml`.
+    pub stanza_edges_wired: usize,
     /// Unchanged files skipped via content hash.
     pub files_skipped: usize,
     /// Inline structured claims extracted and retained via AGM.
@@ -175,6 +178,11 @@ pub fn sync_directory(
         .collect();
 
     let prepared = parse_files_parallel(&files, &existing_hashes);
+    let custom_stanzas: Vec<GraphStanza> =
+        fs::read_to_string(root.join(".agent_wiki/stanzas.yaml"))
+            .ok()
+            .and_then(|yaml| parse_stanzas_yaml(&yaml).ok())
+            .unwrap_or_default();
 
     // Pass 1B: Deterministic sequential mutation in sorted relative-path order.
     for work in prepared {
@@ -236,6 +244,18 @@ pub fn sync_directory(
                 sync_code_file_preparsed(
                     &mut state, &rel_path, &raw, &parsed, boundaries, examples, hash,
                 );
+                if !custom_stanzas.is_empty()
+                    && let Ok(srep) = apply_stanzas_to_store(
+                        state.store,
+                        &rel_path,
+                        &raw,
+                        &custom_stanzas,
+                        state.now,
+                    )
+                {
+                    state.report.stanza_edges_wired += srep.edges_created;
+                    state.report.edges_wired += srep.edges_created;
+                }
             }
             PreparedFileWork::ConvertedDoc {
                 rel_path,

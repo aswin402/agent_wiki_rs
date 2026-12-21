@@ -695,7 +695,28 @@ pub struct LeannMarkItDownV090Summary {
     pub markitdown_all_formats_and_sync_ok: bool,
 }
 
-/// Complete 32-track benchmark summary.
+/// Track 33 (`v0.10.0`) `TurboQuant` + `petgraph` + `ast-grep` + `Stack Graphs` / `tree-sitter-graph` Frontier:
+/// 2/4-bit Lloyd-Max + 1-bit `QJL` unbiased Byte-LUT vector index, Cooper-Harvey-Kennedy Dominators,
+/// Tarjan Articulation Points & Bridges, Bidirectional Belief-Weighted Dijkstra, SCC Cycle-Breakers,
+/// `VF2` Typed Subgraph Motif Matching, pure-`std` `ast-grep` CST + relational rules, file-incremental
+/// Stack-Graph Push/Pop symbol resolution, and declarative `tree-sitter-graph` Stanzas.
+#[derive(Debug, Clone)]
+pub struct TurboQuantPetgraphAstGrepStackGraphV010Summary {
+    /// `TurboQuant` 4-bit+QJL (`>=5.8x`, R@10 `>=90%`) + 2-bit QJL bias cut + 95%-filtered scan + incremental `.tq` delta sync.
+    pub turboquant_compression_qjl_and_sync_ok: bool,
+    /// Cooper-Harvey-Kennedy Dominators, Tarjan SPOF articulation/bridges, Bidirectional high-trust Dijkstra & SCC cycle-breakers.
+    pub petgraph_dominators_spof_dijkstra_and_cycle_ok: bool,
+    /// `VF2` typed subgraph isomorphism with positive + forbidden edge constraints and `ROGRAG` `LogicExpr::MatchMotif`.
+    pub vf2_motif_positive_forbidden_and_rograg_ok: bool,
+    /// Pure-`std` `ast-grep` CST: `$A == $A` consistent re-binding, `inside`, `not(precedes)` shared `$MTX`, and YAML `fix:`.
+    pub ast_grep_metavars_relational_and_yaml_fix_ok: bool,
+    /// File-incremental Stack-Graph Push/Pop scope resolution disambiguating colliding `new()` via import alias + `find_references`.
+    pub stack_graph_disambiguation_and_incremental_ok: bool,
+    /// Declarative `tree-sitter-graph` Stanzas resolving `@scope.enclosing_fn` and auto-loading `.agent_wiki/stanzas.yaml` in `sync_dir`.
+    pub graph_stanzas_inherited_scope_and_sync_ok: bool,
+}
+
+/// Complete 33-track benchmark summary.
 #[derive(Debug, Clone)]
 pub struct BenchmarkSummary {
     /// Track 1 rows.
@@ -764,9 +785,11 @@ pub struct BenchmarkSummary {
     pub track31_v080_ragas_graphrag_rs: RagasGraphRagRsV080Summary,
     /// Track 32 `v0.9.0` `LEANN` + `Microsoft MarkItDown` Frontier (CSR Pruning + Two-Level Recomputation, `MetadataFilter`, `MerkleTree`, Pure-`std` RFC 1951 `DEFLATE`/ZIP & Universal `MarkItDown` Sync).
     pub track32_v090_leann_markitdown: LeannMarkItDownV090Summary,
+    /// Track 33 `v0.10.0` `TurboQuant` + `petgraph` + `ast-grep` + `Stack Graphs` / `tree-sitter-graph` Frontier.
+    pub track33_v0100_turbo_petgraph_ast_stack: TurboQuantPetgraphAstGrepStackGraphV010Summary,
 }
 
-/// Runs the entire 32-track benchmark suite comparing baselines against `AgentWiki`.
+/// Runs the entire 33-track benchmark suite comparing baselines against `AgentWiki`.
 #[must_use]
 pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSummary {
     let track1_multihop = run_track1_multihop(weights, label);
@@ -802,6 +825,8 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
     let track30_v070_algorithmic = run_track30_v070_algorithmic(weights);
     let track31_v080_ragas_graphrag_rs = run_track31_v080_ragas_graphrag_rs(weights);
     let track32_v090_leann_markitdown = run_track32_v090_leann_markitdown(weights);
+    let track33_v0100_turbo_petgraph_ast_stack =
+        run_track33_v0100_turbo_petgraph_ast_stack(weights);
 
     BenchmarkSummary {
         track1_multihop,
@@ -837,6 +862,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         track30_v070_algorithmic,
         track31_v080_ragas_graphrag_rs,
         track32_v090_leann_markitdown,
+        track33_v0100_turbo_petgraph_ast_stack,
     }
 }
 
@@ -9152,5 +9178,411 @@ fn run_track32_v090_leann_markitdown(weights: RetrievalWeights) -> LeannMarkItDo
         merkle_tree_clean_and_subtree_prune_ok,
         deflate_zip_rfc1951_and_guards_ok,
         markitdown_all_formats_and_sync_ok,
+    }
+}
+
+fn run_track33_v0100_turbo_petgraph_ast_stack(
+    weights: RetrievalWeights,
+) -> TurboQuantPetgraphAstGrepStackGraphV010Summary {
+    use crate::AgentWiki;
+    use crate::graph::{
+        HypergraphStore, MotifPattern, StackGraphIndex, compute_dominators,
+        condensation_and_cycle_breakers, find_motif_matches, find_spof, why_connected,
+    };
+    use crate::ingest::{
+        AstRule, CstKind, CstTree, apply_stanzas_to_store, default_framework_stanzas,
+        parse_ast_rules_yaml, run_ast_rule,
+    };
+    use crate::model::{
+        BiTemporal, EdgeKind, NodeDraft, Opinion, Participant, ParticipantRole, SourceTrust,
+    };
+    use crate::retrieval::{
+        LogicExpr, TurboBitWidth, TurboQuantConfig, TurboQuantIndex, execute_logic_form,
+    };
+    use std::collections::BTreeSet;
+    use std::io::Write as _;
+
+    let now = Timestamp(6_000);
+
+    // 1. TurboQuant 4-bit/2-bit Lloyd-Max + 1-bit QJL unbiasedness + 95%-filtered scan + incremental .tq sync!
+    let dim = 128_usize;
+    let n_vecs = 400_usize;
+    let make_vec = |seed: u64| -> Vec<f32> {
+        let mut s = seed ^ 0x517c_c1b7_2722_0a95;
+        let mut v = Vec::with_capacity(dim);
+        for _ in 0..dim {
+            s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = s;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^= z >> 31;
+            let u = ((z >> 40) as f32) / ((1_u32 << 24) as f32);
+            v.push(u * 2.0 - 1.0);
+        }
+        v[(seed as usize) % dim] += 3.0;
+        let norm = v.iter().map(|&x| x * x).sum::<f32>().sqrt().max(1e-12);
+        v.into_iter().map(|x| x / norm).collect()
+    };
+
+    let mut tq4 = TurboQuantIndex::new(dim, TurboQuantConfig::default());
+    let mut tq2_qjl = TurboQuantIndex::new(
+        dim,
+        TurboQuantConfig {
+            bit_width: TurboBitWidth::Bits2,
+            use_qjl_residual: true,
+            rescore_multiplier: 10,
+        },
+    );
+    let mut tq2_raw = TurboQuantIndex::new(
+        dim,
+        TurboQuantConfig {
+            bit_width: TurboBitWidth::Bits2,
+            use_qjl_residual: false,
+            rescore_multiplier: 10,
+        },
+    );
+    let mut corpus: Vec<(NodeId, Vec<f32>)> = Vec::with_capacity(n_vecs);
+    for i in 0..n_vecs {
+        let cluster = i % 20;
+        let rank = i / 20;
+        let alpha = (0.96 - (rank as f32) * 0.03).clamp(0.30, 0.96);
+        let beta = (1.0 - alpha * alpha).max(0.01).sqrt();
+        let c = make_vec(cluster as u64 + 1);
+        let e = make_vec(i as u64 + 50_000);
+        let mut v: Vec<f32> = c
+            .iter()
+            .zip(e.iter())
+            .map(|(&a, &b)| a * alpha + b * beta)
+            .collect();
+        let norm = v.iter().map(|&x| x * x).sum::<f32>().sqrt().max(1e-12);
+        for x in &mut v {
+            *x /= norm;
+        }
+        let nid = NodeId((i + 1) as u64);
+        tq4.upsert(nid, &v);
+        tq2_qjl.upsert(nid, &v);
+        tq2_raw.upsert(nid, &v);
+        corpus.push((nid, v));
+    }
+
+    let mut r4_sum = 0.0_f64;
+    let mut rf_sum = 0.0_f64;
+    let mut bias_no = 0.0_f64;
+    let mut bias_q2 = 0.0_f64;
+    let mut b_cnt = 0_usize;
+    for q_idx in 0..10_usize {
+        let q = make_vec(q_idx as u64 + 1);
+        let mut exact: Vec<(NodeId, f32)> = corpus
+            .iter()
+            .map(|(nid, v)| (*nid, q.iter().zip(v.iter()).map(|(a, b)| a * b).sum()))
+            .collect();
+        exact.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let truth10: BTreeSet<NodeId> = exact.iter().take(10).map(|x| x.0).collect();
+        let h4: BTreeSet<NodeId> = tq4.search(&q, 10).into_iter().map(|x| x.0).collect();
+        r4_sum += truth10.intersection(&h4).count() as f64 / 10.0;
+
+        let rem = ((q_idx + 1) % 20) as u64;
+        let truth_f: BTreeSet<NodeId> = exact
+            .iter()
+            .filter(|(nid, _)| nid.0 % 20 == rem)
+            .take(5)
+            .map(|x| x.0)
+            .collect();
+        let h_f: BTreeSet<NodeId> = tq4
+            .search_filtered(&q, 5, |nid| nid.0 % 20 == rem)
+            .into_iter()
+            .map(|x| x.0)
+            .collect();
+        rf_sum += truth_f.intersection(&h_f).count() as f64 / 5.0;
+
+        for slot in 0..4_usize {
+            let (nid, ref v) = corpus[slot * 20 + q_idx];
+            let ex = f64::from(q.iter().zip(v.iter()).map(|(a, b)| a * b).sum::<f32>());
+            bias_no += f64::from(tq2_raw.estimate_cosine_to_raw(nid, &q).unwrap_or(0.0)) - ex;
+            bias_q2 += f64::from(tq2_qjl.estimate_cosine_to_raw(nid, &q).unwrap_or(0.0)) - ex;
+            b_cnt += 1;
+        }
+    }
+    let tq_path = std::env::temp_dir().join(format!("agent_wiki_t33_{}.tq", std::process::id()));
+    let _ = std::fs::remove_file(&tq_path);
+    let sync1 = tq4.sync_file(&tq_path);
+    let extra_id = NodeId(88_888);
+    let extra_vec = make_vec(999_999);
+    tq4.upsert(extra_id, &extra_vec);
+    let sync2 = tq4.sync_file(&tq_path);
+    if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&tq_path) {
+        let _ = f.write_all(&[1_u8, 0xde, 0xad]);
+    }
+    let reloaded_ok = TurboQuantIndex::load_file(&tq_path).is_ok_and(|idx| {
+        idx.len() == n_vecs + 1 && idx.search(&extra_vec, 1).first().map(|x| x.0) == Some(extra_id)
+    });
+    let _ = std::fs::remove_file(&tq_path);
+
+    let turboquant_compression_qjl_and_sync_ok = tq4.stats().compression_ratio >= 5.8
+        && tq2_raw.stats().compression_ratio >= 15.5
+        && (r4_sum / 10.0) >= 0.90
+        && (rf_sum / 10.0) >= 0.90
+        && (bias_q2 / b_cnt as f64).abs() < (bias_no / b_cnt as f64).abs() * 0.5
+        && sync1.is_ok_and(|r| !r.incremental_append && r.ops_written == n_vecs)
+        && sync2.is_ok_and(|r| r.incremental_append && r.ops_written == 1)
+        && reloaded_ok;
+
+    // 2. petgraph-Grade Dominators, Tarjan SPOF, Bidirectional Trust Dijkstra & SCC Cycle-Breakers!
+    let mut g_wiki = AgentWiki::with_weights(weights);
+    let entry = g_wiki.store.insert_raw_node(
+        NodeDraft::new(NodeKind::Entity, "HttpIngress", "API entry", now)
+            .with_trust(SourceTrust::VerifiedTest, 0.95)
+            .with_tags(["api"]),
+    );
+    let auth = g_wiki.store.insert_raw_node(
+        NodeDraft::new(NodeKind::Entity, "AuthMiddleware", "JWT verifier", now)
+            .with_trust(SourceTrust::VerifiedTest, 0.95)
+            .with_tags(["auth"]),
+    );
+    let safe_svc = g_wiki.store.insert_raw_node(
+        NodeDraft::new(NodeKind::Entity, "LedgerService", "Verified core", now)
+            .with_trust(SourceTrust::VerifiedTest, 0.95)
+            .with_tags(["api"]),
+    );
+    let rumor_svc = g_wiki.store.insert_raw_node(
+        NodeDraft::new(NodeKind::Entity, "DebugBypass", "Unverified shortcut", now)
+            .with_trust(SourceTrust::Unverified, 0.30)
+            .with_tags(["api"]),
+    );
+    let db = g_wiki.store.insert_raw_node(
+        NodeDraft::new(NodeKind::Entity, "PrimaryDb", "Postgres pool", now)
+            .with_trust(SourceTrust::VerifiedTest, 0.95)
+            .with_tags(["db"]),
+    );
+    let tbl = g_wiki.store.insert_raw_node(
+        NodeDraft::new(NodeKind::Entity, "accounts_tbl", "SQL table", now)
+            .with_trust(SourceTrust::VerifiedTest, 0.95),
+    );
+    let hi_op = Opinion::from_evidence(10.0, 0.0, 0.5);
+    let lo_op = Opinion::from_evidence(1.0, 5.0, 0.5);
+    let wire_e = |store: &mut HypergraphStore, u: NodeId, v: NodeId, k: EdgeKind, op: Opinion| {
+        let _ = store.add_hyperedge(
+            k,
+            k.as_str(),
+            vec![
+                Participant::new(u, ParticipantRole::Subject),
+                Participant::new(v, ParticipantRole::Object),
+            ],
+            1.0,
+            op,
+            BiTemporal::new(now, now),
+        );
+    };
+    wire_e(&mut g_wiki.store, entry, auth, EdgeKind::CodeCalls, hi_op);
+    wire_e(
+        &mut g_wiki.store,
+        auth,
+        safe_svc,
+        EdgeKind::CodeCalls,
+        hi_op,
+    );
+    wire_e(
+        &mut g_wiki.store,
+        auth,
+        rumor_svc,
+        EdgeKind::CodeCalls,
+        lo_op,
+    );
+    wire_e(&mut g_wiki.store, safe_svc, db, EdgeKind::CodeCalls, hi_op);
+    wire_e(&mut g_wiki.store, rumor_svc, db, EdgeKind::CodeCalls, lo_op);
+    wire_e(
+        &mut g_wiki.store,
+        db,
+        tbl,
+        EdgeKind::SchemaReferences,
+        hi_op,
+    );
+    wire_e(&mut g_wiki.store, db, safe_svc, EdgeKind::CodeCalls, hi_op); // cycle {safe_svc, db}
+
+    let dom = compute_dominators(
+        &g_wiki.store,
+        &[entry],
+        &[EdgeKind::CodeCalls, EdgeKind::SchemaReferences],
+    );
+    let spof = find_spof(
+        &g_wiki.store,
+        &[EdgeKind::CodeCalls, EdgeKind::SchemaReferences],
+    );
+    let path = why_connected(
+        &g_wiki.store,
+        entry,
+        tbl,
+        true,
+        &[EdgeKind::CodeCalls, EdgeKind::SchemaReferences],
+    );
+    let cond = condensation_and_cycle_breakers(&g_wiki.store, &[EdgeKind::CodeCalls]);
+    let ap_ids: BTreeSet<NodeId> = spof.articulation_points.iter().map(|a| a.node_id).collect();
+    let petgraph_dominators_spof_dijkstra_and_cycle_ok = dom.dominates(auth, db)
+        && dom.dominates(auth, tbl)
+        && !dom.dominates(safe_svc, db)
+        && ap_ids.contains(&auth)
+        && ap_ids.contains(&db)
+        && spof.bridges.len() == 2
+        && path.found
+        && path.nodes == vec![entry, auth, safe_svc, db, tbl]
+        && cond.cyclic_scc_count == 1
+        && cond.cycle_breakers.len() == 1;
+
+    // 3. VF2 Typed Subgraph Motif Isomorphism + Forbidden Edge + ROGRAG MatchMotif!
+    // Add direct safe_svc -> auth edge so ONLY rumor_svc lacks a direct CodeCalls -> auth!
+    wire_e(
+        &mut g_wiki.store,
+        safe_svc,
+        auth,
+        EdgeKind::CodeCalls,
+        hi_op,
+    );
+    let motif_dsl = "(?s:entity[tag=api]) -[CodeCalls]-> (?d:entity[tag=db]) -[SchemaReferences]-> (?t:entity); (?s) -![CodeCalls]-> (?a:entity[tag=auth])";
+    let pat = MotifPattern::parse_dsl(motif_dsl).expect("parse motif");
+    let mrep = find_motif_matches(&g_wiki.store, &pat, 10);
+    let rog_res = execute_logic_form(
+        &g_wiki.store,
+        &LogicExpr::MatchMotif {
+            pattern_dsl: motif_dsl.to_string(),
+            target_var: "s".to_string(),
+        },
+        None,
+        None,
+        now,
+    );
+    let vf2_motif_positive_forbidden_and_rograg_ok = mrep.matches.len() == 1
+        && mrep.matches[0].bindings.get("s") == Some(&rumor_svc)
+        && rog_res.matched_nodes == vec![rumor_svc];
+
+    // 4. Pure-Std ast-grep CST: MetaVar rebinding, Inside, Not(Precedes) & YAML fix!
+    let sample_code = r"
+fn check(a: i32, b: i32, ok: &M, bad: &M) {
+    if a == a { return; }
+    if a == b { return; }
+    for x in items { let v = load(x).unwrap(); }
+    ok.lock();
+    work();
+    ok.unlock();
+    bad.lock();
+    work();
+}
+";
+    let cst = CstTree::parse(sample_code, false);
+    let eq_hits = run_ast_rule(
+        &cst,
+        "sample.rs",
+        "eq",
+        "warning",
+        "self eq",
+        &AstRule::Pattern("$X == $X".to_string()),
+        Some("true"),
+    )
+    .unwrap_or_default();
+    let loop_hits = run_ast_rule(
+        &cst,
+        "sample.rs",
+        "loop-unwrap",
+        "error",
+        "no unwrap in loop",
+        &AstRule::All(vec![
+            AstRule::Pattern("$E.unwrap()".to_string()),
+            AstRule::Inside(Box::new(AstRule::Kind(CstKind::LoopStmt))),
+        ]),
+        Some("$E?"),
+    )
+    .unwrap_or_default();
+    let lock_rules = parse_ast_rules_yaml(
+        "- id: leak\n  pattern: $M.lock()\n  not_precedes_pattern: $M.unlock()\n  fix: $M.unlock()",
+    )
+    .unwrap_or_default();
+    let leak_hits = lock_rules
+        .first()
+        .and_then(|r| {
+            run_ast_rule(
+                &cst,
+                "sample.rs",
+                &r.id,
+                &r.severity,
+                &r.message,
+                &r.rule,
+                r.fix.as_deref(),
+            )
+            .ok()
+        })
+        .unwrap_or_default();
+    let ast_grep_metavars_relational_and_yaml_fix_ok = eq_hits.len() == 1
+        && eq_hits[0].captures.get("X").map(String::as_str) == Some("a")
+        && loop_hits.len() == 1
+        && loop_hits[0].suggested_fix.as_deref() == Some("load(x)?")
+        && leak_hits.len() == 1
+        && leak_hits[0].captures.get("M").map(String::as_str) == Some("bad");
+
+    // 5. File-Incremental Stack-Graph Push/Pop Symbol Resolution & Disambiguation!
+    let mut sg = StackGraphIndex::new();
+    let rebuilt1 = sg.index_file(
+        "src/a/alpha.rs",
+        "pub struct Alpha; impl Alpha { pub fn new() {} }",
+    );
+    let _ = sg.index_file(
+        "src/b/beta.rs",
+        "pub struct Beta; impl Beta { pub fn new() {} }",
+    );
+    let _ = sg.index_file(
+        "src/app/main.rs",
+        "use crate::a::alpha::Alpha as A;\npub fn run() { A::new(); }",
+    );
+    let skipped_re = !sg.index_file(
+        "src/a/alpha.rs",
+        "pub struct Alpha; impl Alpha { pub fn new() {} }",
+    );
+    let defs = sg.goto_definition("src/app/main.rs", "A::new");
+    let refs_a = sg.find_references("Alpha::new");
+    let refs_b = sg.find_references("Beta::new");
+    let stack_graph_disambiguation_and_incremental_ok = rebuilt1
+        && skipped_re
+        && defs.len() == 1
+        && defs[0].file == "src/a/alpha.rs"
+        && refs_a.len() == 1
+        && refs_a[0].caller_scope == "run"
+        && refs_b.is_empty();
+
+    // 6. Declarative tree-sitter-graph Stanzas + `.agent_wiki/stanzas.yaml` auto-load in `sync_dir`!
+    let stanza_dir =
+        std::env::temp_dir().join(format!("agent_wiki_t33_stanzas_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&stanza_dir);
+    let _ = std::fs::create_dir_all(stanza_dir.join(".agent_wiki"));
+    let _ = std::fs::create_dir_all(stanza_dir.join("src"));
+    let _ = std::fs::write(
+        stanza_dir.join(".agent_wiki/stanzas.yaml"),
+        "- name: rpc\n  pattern: srv.register($H)\n  emit_node_title: Rpc $H\n  emit_node_tags: rpc\n  edge_from: @scope.enclosing_fn\n  edge_to: Rpc $H\n  edge_kind: CodeDefines\n",
+    );
+    let _ = std::fs::write(
+        stanza_dir.join("src/server.rs"),
+        "pub fn init_srv(srv: &mut S, bus: &Bus) {\n    srv.register(OrdersRpc);\n    bus.emit(\"order.paid\", p);\n}\n",
+    );
+    let mut s_wiki = AgentWiki::with_weights(weights);
+    let srep = s_wiki.sync_dir(&stanza_dir, now).expect("sync stanzas");
+    let def_stanza_rep = apply_stanzas_to_store(
+        &mut s_wiki.store,
+        "src/server.rs",
+        "pub fn init_srv(srv: &mut S, bus: &Bus) { bus.emit(\"order.paid\", p); }",
+        &default_framework_stanzas(),
+        now,
+    )
+    .unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&stanza_dir);
+
+    let graph_stanzas_inherited_scope_and_sync_ok = srep.stanza_edges_wired >= 1
+        && s_wiki.store.nodes().any(|n| n.title == "Rpc OrdersRpc")
+        && def_stanza_rep.matches_triggered == 1
+        && s_wiki.store.nodes().any(|n| n.title == "Event order.paid");
+
+    TurboQuantPetgraphAstGrepStackGraphV010Summary {
+        turboquant_compression_qjl_and_sync_ok,
+        petgraph_dominators_spof_dijkstra_and_cycle_ok,
+        vf2_motif_positive_forbidden_and_rograg_ok,
+        ast_grep_metavars_relational_and_yaml_fix_ok,
+        stack_graph_disambiguation_and_incremental_ok,
+        graph_stanzas_inherited_scope_and_sync_ok,
     }
 }

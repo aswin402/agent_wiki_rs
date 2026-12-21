@@ -2,11 +2,13 @@
 //! workspaces, polyglot source code, external boundaries/SQL schemas, and multi-session transcripts.
 
 pub mod artifacts;
+pub mod ast_grep;
 pub mod boundaries;
 pub mod chunker;
 pub mod code_parser;
 pub mod deflate_zip;
 pub mod examples;
+pub mod graph_stanza;
 pub mod markdown_parser;
 pub mod markitdown;
 pub mod merkle;
@@ -15,6 +17,12 @@ pub mod temporal_anchor;
 pub mod transcript;
 
 pub use artifacts::{ArtifactKind, ParsedArtifact, is_artifact_file, parse_artifact_file};
+pub use ast_grep::{
+    AstMatch, AstPattern, AstRule, AstYamlRule, CstKind, CstNode, CstTree, MetaVarEnv, SyntaxItem,
+    TokKind, Token, apply_fix_template, lex_source, parse_ast_rules_yaml,
+    render_ast_matches_markdown, run_ast_rule, scan_directory_ast_rules,
+    search_directory_ast_pattern,
+};
 pub use boundaries::{
     BoundaryInterface, BoundaryKind, SqlColumn, SqlForeignKey, SqlTable, extract_boundaries,
     is_sql_file, parse_sql_schema,
@@ -32,6 +40,10 @@ pub use examples::{
     LlmsTxtLink, OpenApiEndpoint, ParsedLlmsTxt, ParsedNotebook, ParsedOpenApi, TestExample,
     extract_test_examples, is_ipynb_file, is_llms_txt_file, is_openapi_file, parse_ipynb,
     parse_llms_txt, parse_openapi_spec, render_how_to_guides_md,
+};
+pub use graph_stanza::{
+    GraphStanza, StanzaApplyReport, StanzaEdgeSpec, StanzaNodeSpec, apply_stanzas_to_store,
+    default_framework_stanzas, parse_stanzas_yaml,
 };
 pub use markdown_parser::{ParsedDoc, parse_markdown_doc};
 pub use markitdown::{

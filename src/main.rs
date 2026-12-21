@@ -13,8 +13,13 @@ use agent_wiki_rs::evolve::{
     SleepCycleConfig, TestsetGenConfig, active_instincts_for_project, parse_eval_suite_json,
     parse_live_ab_manifest_json, parse_paired_observations_json, parse_swebench_tasks_json,
 };
-use agent_wiki_rs::graph::{CommunityConfig, EntityResolutionConfig, git_changed_files};
-use agent_wiki_rs::ingest::{ChunkerConfig, MerkleFileLeaf, MerkleTree};
+use agent_wiki_rs::graph::{
+    CommunityConfig, EntityResolutionConfig, StackGraphIndex, git_changed_files,
+};
+use agent_wiki_rs::ingest::{
+    ChunkerConfig, CstKind, MerkleFileLeaf, MerkleTree, parse_ast_rules_yaml,
+    render_ast_matches_markdown, scan_directory_ast_rules,
+};
 use agent_wiki_rs::io::{
     HarnessTarget, MemCubeExportConfig, PreCompactRequest, SkillPackageConfig, SkillPackageTarget,
     StagedFile, ToolObservation, WalOp, WatchConfig, WatchState, WikiVerbosity,
@@ -29,7 +34,8 @@ use agent_wiki_rs::model::{
 use agent_wiki_rs::retrieval::{
     CompressConfig, DeepResearchConfig, GraphRagConfig, GraphRagMode, LeannConfig,
     LeannSearchConfig, MemR3Config, MetadataFilter, Model2VecModel, PageIndexTree, QueryRequest,
-    SessionSearchConfig, VfsSearchConfig, render_session_hits_markdown,
+    SessionSearchConfig, TurboBitWidth, TurboQuantConfig, VfsSearchConfig,
+    render_session_hits_markdown,
 };
 
 fn main() {
@@ -2507,6 +2513,169 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 diff.deleted.len()
             );
         }
+        "tq-build" => {
+            let mut wiki = load_with_local_model(&db_path)?;
+            let bits = flag_value(&args[1..], "--bits")
+                .and_then(|s| s.parse::<u8>().ok())
+                .and_then(TurboBitWidth::from_u8)
+                .unwrap_or(TurboBitWidth::Bits4);
+            let out_path = flag_value(&args[1..], "--out")
+                .map_or_else(|| db_path.with_extension("tq"), PathBuf::from);
+            let stats = wiki.build_turboquant_index(TurboQuantConfig {
+                bit_width: bits,
+                ..TurboQuantConfig::default()
+            });
+            let srep = wiki.sync_turboquant_index(&out_path)?;
+            println!(
+                "Built TurboQuant {}-bit+QJL index -> {} (vectors={}, dim={}, compressed={} B vs FP32 {} B, compression={:.2}x, file={} B)",
+                stats.bits,
+                out_path.display(),
+                stats.active_vectors,
+                stats.dim,
+                stats.compressed_bytes,
+                stats.fp32_baseline_bytes,
+                stats.compression_ratio,
+                srep.total_file_bytes
+            );
+        }
+        "tq-search" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki tq-search <query> [top_k] [--bits 2|4] [--filter <expr>]"
+                );
+                process::exit(2);
+            }
+            let mut wiki = load_with_local_model(&db_path)?;
+            let query = &args[1];
+            let top_k = args
+                .get(2)
+                .filter(|s| !s.starts_with("--"))
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(8);
+            let bits = flag_value(&args[2..], "--bits")
+                .and_then(|s| s.parse::<u8>().ok())
+                .and_then(TurboBitWidth::from_u8)
+                .unwrap_or(TurboBitWidth::Bits4);
+            let flt = flag_value(&args[2..], "--filter")
+                .map(MetadataFilter::parse_expr)
+                .transpose()?;
+            let tq_path = db_path.with_extension("tq");
+            if tq_path.exists() && bits == TurboBitWidth::Bits4 {
+                let _ = wiki.load_turboquant_index(&tq_path);
+            }
+            if wiki.engine.turboquant_index.is_empty()
+                || wiki.engine.turboquant_index.stats().bits != bits.bits()
+            {
+                let _ = wiki.build_turboquant_index(TurboQuantConfig {
+                    bit_width: bits,
+                    ..TurboQuantConfig::default()
+                });
+            }
+            let st = wiki.engine.turboquant_index.stats();
+            let hits = wiki.search_turboquant(query, top_k, flt.as_ref());
+            println!(
+                "TurboQuant {}-bit+QJL Byte-LUT Search '{query}' (compression={:.2}x, vectors={}):",
+                st.bits, st.compression_ratio, st.active_vectors
+            );
+            for (nid, score) in hits {
+                if let Some(n) = wiki.store.node(nid) {
+                    println!("  {nid} [{}] cos={score:.3} — {}", n.kind.as_str(), n.title);
+                }
+            }
+        }
+        "spof" => {
+            let wiki = load_or_new(&db_path)?;
+            let spof = wiki.spof(&[]);
+            let dom = wiki.dominators(&[], &[]);
+            let cond = wiki.condensation(&[]);
+            println!("{}\n{}\n{}", spof.rendered, dom.rendered, cond.rendered);
+        }
+        "why-connected" => {
+            if args.len() < 3 {
+                eprintln!("Usage: agent-wiki why-connected <from_id> <to_id> [--directed]");
+                process::exit(2);
+            }
+            let wiki = load_or_new(&db_path)?;
+            let parse_id = |raw: &str| -> NodeId {
+                NodeId(
+                    raw.strip_prefix('n')
+                        .unwrap_or(raw)
+                        .parse::<u64>()
+                        .unwrap_or(0),
+                )
+            };
+            let s = parse_id(&args[1]);
+            let t = parse_id(&args[2]);
+            let directed = args.iter().any(|a| a == "--directed");
+            let exp = wiki.why_connected(s, t, directed, &[]);
+            println!("{}", exp.rendered);
+        }
+        "motif" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki motif <dsl> [--limit N]");
+                process::exit(2);
+            }
+            let wiki = load_or_new(&db_path)?;
+            let limit = flag_value(&args[2..], "--limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(20);
+            let rep = wiki.find_motif(&args[1], limit)?;
+            println!("{}", rep.rendered);
+        }
+        "ast-grep" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki ast-grep <pattern> [dir] [--inside <kind>] [--ext <ext>] [--rules <rules.yaml>] [--limit N]"
+                );
+                process::exit(2);
+            }
+            let limit = flag_value(&args[1..], "--limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(50);
+            if let Some(rules_file) = flag_value(&args[1..], "--rules") {
+                let dir = args
+                    .get(1)
+                    .filter(|s| !s.starts_with("--"))
+                    .map_or(".", String::as_str);
+                let yaml = fs::read_to_string(rules_file)?;
+                let rules = parse_ast_rules_yaml(&yaml)?;
+                let hits = scan_directory_ast_rules(dir, &rules, limit)?;
+                println!("{}", render_ast_matches_markdown(&hits));
+            } else {
+                let pat = &args[1];
+                let dir = args
+                    .get(2)
+                    .filter(|s| !s.starts_with("--"))
+                    .map_or(".", String::as_str);
+                let inside = flag_value(&args[2..], "--inside").and_then(CstKind::parse_str);
+                let ext = flag_value(&args[2..], "--ext");
+                let hits = AgentWiki::ast_grep_dir(dir, pat, inside, ext, limit)?;
+                println!("{}", render_ast_matches_markdown(&hits));
+            }
+        }
+        "goto-def" => {
+            if args.len() < 3 {
+                eprintln!("Usage: agent-wiki goto-def <file> <symbol> [dir]");
+                process::exit(2);
+            }
+            let dir = args.get(3).map_or(".", String::as_str);
+            let sg = AgentWiki::build_stack_graph(dir)?;
+            let defs = sg.goto_definition(&args[1], &args[2]);
+            println!(
+                "{}",
+                StackGraphIndex::render_goto_markdown(&args[1], &args[2], &defs)
+            );
+        }
+        "find-refs" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki find-refs <symbol> [dir]");
+                process::exit(2);
+            }
+            let dir = args.get(2).map_or(".", String::as_str);
+            let sg = AgentWiki::build_stack_graph(dir)?;
+            let refs = sg.find_references(&args[1]);
+            println!("{}", StackGraphIndex::render_refs_markdown(&args[1], &refs));
+        }
         "mcp" => {
             let mut wiki = load_with_local_model(&db_path)?;
             run_mcp_stdio(
@@ -2593,6 +2762,14 @@ fn print_usage() {
            convert <file> [--out <out.md>] [--ingest]                Convert .docx/.xlsx/.pptx/.pdf/.html/.csv/.eml/.epub/.zip via pure-std MarkItDown\n  \
            leann-build [--out <path.leann>]                          Build zero-vector LEANN High-Degree-Pruned CSR index (>90% storage reduction)\n  \
            leann-search <query> [top_k] [--filter <expr>]            Run LEANN Two-Level AQ->EQ search with batched on-the-fly recomputation\n  \
+           tq-build [--bits 2|4] [--out <path.tq>]                   Build TurboQuant 2/4-bit Lloyd-Max + 1-bit QJL unbiased Byte-LUT vector index\n  \
+           tq-search <query> [top_k] [--bits 2|4] [--filter <expr>]  Run pre-filtered TurboQuant Byte-LUT search with 100% quantization recall\n  \
+           spof                                                      Run Tarjan Articulation Points, Bridges, Dominator choke-points & SCC cycle-breakers\n  \
+           why-connected <from_id> <to_id> [--directed]              Find shortest highest-trust provenance path via Bidirectional Dijkstra\n  \
+           motif <dsl> [--limit N]                                   Run VF2 typed subgraph isomorphism motif query (positive & forbidden edges)\n  \
+           ast-grep <pattern> [dir] [--inside <kind>] [--ext <ext>]  Run pure-std polyglot structural CST search ($VAR, $$$, inside/has/follows/precedes)\n  \
+           goto-def <file> <symbol> [dir]                            File-incremental Stack-Graph push/pop scope goto-definition (zero LSP)\n  \
+           find-refs <symbol> [dir]                                  File-incremental Stack-Graph disambiguated find-references (zero LSP)\n  \
            merkle-diff [dir]                                         Compute bottom-up Merkle directory hash tree and O(changed) subtree diff\n  \
            pack <query> [token_budget] [--cache-aligned]             Pack L0/L1/L2 context (optional Headroom KV-CacheAligner)\n  \
            compress <file> [--max-tokens N] [--query <focus>]        SmartCrusher JSON/log/code compressor + reversible CCR cache\n  \
@@ -2626,7 +2803,7 @@ fn print_usage() {
            compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (drift, how-to guides, llms.txt, static HTML)\n  \
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (50 tools + LEANN + MarkItDown + MetadataFilter + Merkle + Ragas + ROGRAG)\n\n\
-         Run `cargo run --release --bin agent-wiki-bench` for the 32-track benchmark suite."
+           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (56 tools + TurboQuant + VF2 + ast-grep + StackGraphs + LEANN + MarkItDown)\n\n\
+         Run `cargo run --release --bin agent-wiki-bench` for the 33-track benchmark suite."
     );
 }
