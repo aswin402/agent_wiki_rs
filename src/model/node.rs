@@ -691,6 +691,40 @@ impl AccessPolicy {
     }
 }
 
+/// Explicit 3-tier `MemOS`-inspired `MemLifecycle` residence tier for every memory node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum MemoryTier {
+    /// Ephemeral high-churn short-term working memory (`L1`).
+    WorkingL1,
+    /// Verified durable bi-temporal hypergraph long-term memory (`L2`, default).
+    #[default]
+    LongTermL2,
+    /// Crystallized high-trust hot activation tier (`L3`) eligible for KV-prefix Core Block pinning.
+    ActivationL3,
+}
+
+impl MemoryTier {
+    /// Canonical `snake_case` label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::WorkingL1 => "working_l1",
+            Self::LongTermL2 => "long_term_l2",
+            Self::ActivationL3 => "activation_l3",
+        }
+    }
+
+    /// Parses a persisted or CLI tier label.
+    #[must_use]
+    pub fn parse_str(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "working" | "l1" | "working_l1" => Self::WorkingL1,
+            "activation" | "l3" | "activation_l3" => Self::ActivationL3,
+            _ => Self::LongTermL2,
+        }
+    }
+}
+
 /// Complete node in the unified knowledge hypergraph.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Node {
@@ -749,6 +783,8 @@ pub struct Node {
     pub immutable: bool,
     /// Optional domain-specific custom category label (`mem0` `custom_categories` taxonomy).
     pub custom_category: Option<String>,
+    /// Explicit 3-tier `MemLifecycle` tier (`WorkingL1` / `LongTermL2` / `ActivationL3`).
+    pub memory_tier: MemoryTier,
     /// Monotonic version counter incremented on revision/refinement.
     pub version: u32,
 }
@@ -827,6 +863,8 @@ pub struct NodeDraft {
     pub immutable: bool,
     /// Optional domain-specific custom category label (`custom_categories`).
     pub custom_category: Option<String>,
+    /// Initial `MemLifecycle` tier (`WorkingL1` / `LongTermL2` / `ActivationL3`, default `LongTermL2`).
+    pub memory_tier: MemoryTier,
 }
 
 impl NodeDraft {
@@ -864,7 +902,15 @@ impl NodeDraft {
             memory_category: None,
             immutable: false,
             custom_category: None,
+            memory_tier: MemoryTier::LongTermL2,
         }
+    }
+
+    /// Sets the initial 3-tier `MemLifecycle` residence tier (`WorkingL1` / `LongTermL2` / `ActivationL3`).
+    #[must_use]
+    pub const fn with_memory_tier(mut self, tier: MemoryTier) -> Self {
+        self.memory_tier = tier;
+        self
     }
 
     /// Marks this node as `immutable` (protected from automated supersession, Dream dedup, and branch merge overwrites).

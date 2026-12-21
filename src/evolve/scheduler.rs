@@ -11,9 +11,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::time::Instant;
 
 use crate::error::Result;
-use crate::graph::HypergraphStore;
+use crate::evolve::instincts::{InstinctConfig, decay_and_prune_instincts};
+use crate::evolve::lifecycle::{LifecycleConfig, run_memory_lifecycle};
+use crate::evolve::shield::enforce_shield_quarantine;
+use crate::graph::{
+    CoAccessConfig, HypergraphStore, drain_consolidation_queue, promote_co_accessed_edges,
+};
 use crate::model::{CoreMemoryBlock, EdgeKind, NodeId, NodeStatus, ResolutionTier, Timestamp};
 
 /// Configuration for [`predict_next_turn`].
@@ -381,6 +387,224 @@ pub fn prefetch_and_pin_hot_block(
     Ok(plan)
 }
 
+/// Priority level for latency-budgeted `MemOS` [`MemTaskScheduler`] dispatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TaskPriority {
+    /// Highest urgency: security quarantine, TTL sweep, revocation checks.
+    Critical = 0,
+    /// Interactive turn-latency sensitive work: Markov hot prefetch, `CoAccessed` promotion.
+    High = 1,
+    /// Standard write-after maintenance: `ConsolidationQueue` drain.
+    Normal = 2,
+    /// Deferrable background housekeeping: 3-tier `MemLifecycle`, instinct decay.
+    Background = 3,
+}
+
+impl TaskPriority {
+    /// Canonical lowercase label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Critical => "critical",
+            Self::High => "high",
+            Self::Normal => "normal",
+            Self::Background => "background",
+        }
+    }
+}
+
+/// Concrete maintenance or prefetch operation queued on [`MemTaskScheduler`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScheduledTaskKind {
+    /// Run `AgentShield` security quarantine scan.
+    ShieldAudit,
+    /// Archive TTL-expired nodes.
+    SweepExpired,
+    /// Materialize recurring high-PMI pairs into `EdgeKind::CoAccessed` edges.
+    PromoteCoAccess,
+    /// Drain write-time near-duplicate / conflict `ConsolidationQueue`.
+    DrainConsolidation,
+    /// Run 3-tier `MemLifecycle` (`L1 <-> L2 <-> L3`) promotion/demotion sweep.
+    RunLifecycle,
+    /// Decay stale unconfirmed project/global instincts.
+    DecayInstincts,
+    /// Pre-warm predicted next-turn hot Core Memory Block.
+    PrefetchHot {
+        /// Seed node IDs from current turn.
+        trigger_nodes: Vec<NodeId>,
+        /// Optional requesting agent ACL identity.
+        agent_id: Option<String>,
+    },
+}
+
+impl ScheduledTaskKind {
+    /// Canonical task label.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::ShieldAudit => "shield_audit",
+            Self::SweepExpired => "sweep_expired",
+            Self::PromoteCoAccess => "promote_co_access",
+            Self::DrainConsolidation => "drain_consolidation",
+            Self::RunLifecycle => "run_lifecycle",
+            Self::DecayInstincts => "decay_instincts",
+            Self::PrefetchHot { .. } => "prefetch_hot",
+        }
+    }
+}
+
+/// Queued item inside [`MemTaskScheduler`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduledTask {
+    /// Monotonic enqueue sequence number (deterministic FIFO tie-breaker within equal priority).
+    pub seq: u64,
+    /// Urgency tier.
+    pub priority: TaskPriority,
+    /// Work item payload.
+    pub kind: ScheduledTaskKind,
+    /// Enqueue timestamp.
+    pub enqueued_at: Timestamp,
+}
+
+/// Telemetry returned by [`MemTaskScheduler::drain_budgeted`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaskDispatchReport {
+    /// Tasks executed during this tick.
+    pub tasks_executed: usize,
+    /// Lower-priority tasks deferred because `max_budget_us` elapsed.
+    pub tasks_deferred_by_budget: usize,
+    /// Wall-clock microseconds consumed during this tick.
+    pub elapsed_us: u64,
+    /// Ordered `"<priority>:<task>"` labels executed during this tick.
+    pub executed_labels: Vec<String>,
+    /// Markdown summary.
+    pub rendered: String,
+}
+
+/// Deterministic 4-level priority task dispatcher (`MemOS` `MemScheduler` control plane)
+/// enforcing a strict per-tick microsecond latency budget so background work never stalls
+/// sub-millisecond interactive agent turns!
+#[derive(Debug, Clone, Default)]
+pub struct MemTaskScheduler {
+    next_seq: u64,
+    queue: BTreeMap<(TaskPriority, u64), ScheduledTask>,
+}
+
+impl MemTaskScheduler {
+    /// Creates an empty priority task scheduler.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Number of queued tasks waiting to execute.
+    #[must_use]
+    pub fn pending_count(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// Enqueues a task at `priority` and returns its monotonic sequence ID.
+    pub fn enqueue(
+        &mut self,
+        priority: TaskPriority,
+        kind: ScheduledTaskKind,
+        now: Timestamp,
+    ) -> u64 {
+        self.next_seq = self.next_seq.saturating_add(1);
+        let seq = self.next_seq;
+        self.queue.insert(
+            (priority, seq),
+            ScheduledTask {
+                seq,
+                priority,
+                kind,
+                enqueued_at: now,
+            },
+        );
+        seq
+    }
+
+    /// Executes highest-priority queued tasks until the queue empties OR `max_budget_us` is reached
+    /// (always executing at least the single highest-priority task so forward progress is guaranteed).
+    pub fn drain_budgeted(
+        &mut self,
+        store: &mut HypergraphStore,
+        max_budget_us: u64,
+        now: Timestamp,
+    ) -> TaskDispatchReport {
+        let start = Instant::now();
+        let mut executed_labels = Vec::new();
+
+        while let Some((&(prio, seq), _)) = self.queue.iter().next() {
+            if !executed_labels.is_empty()
+                && prio != TaskPriority::Critical
+                && start.elapsed().as_micros() as u64 >= max_budget_us
+            {
+                break;
+            }
+            let Some(task) = self.queue.remove(&(prio, seq)) else {
+                break;
+            };
+            let label = format!("{}:{}", task.priority.as_str(), task.kind.as_str());
+            match task.kind {
+                ScheduledTaskKind::ShieldAudit => {
+                    let _ = enforce_shield_quarantine(store, now);
+                }
+                ScheduledTaskKind::SweepExpired => {
+                    let _ = store.sweep_expired(now);
+                }
+                ScheduledTaskKind::PromoteCoAccess => {
+                    let _ = promote_co_accessed_edges(store, &CoAccessConfig::default(), now);
+                }
+                ScheduledTaskKind::DrainConsolidation => {
+                    let _ = drain_consolidation_queue(store, now);
+                }
+                ScheduledTaskKind::RunLifecycle => {
+                    let _ = run_memory_lifecycle(store, LifecycleConfig::default(), now);
+                }
+                ScheduledTaskKind::DecayInstincts => {
+                    let _ = decay_and_prune_instincts(store, now, InstinctConfig::default());
+                }
+                ScheduledTaskKind::PrefetchHot {
+                    trigger_nodes,
+                    agent_id,
+                } => {
+                    let _ = prefetch_and_pin_hot_block(
+                        store,
+                        &trigger_nodes,
+                        agent_id.as_deref(),
+                        now,
+                        SchedulerConfig::default(),
+                        1_500,
+                    );
+                }
+            }
+            executed_labels.push(label);
+            if max_budget_us == 0 && !self.queue.is_empty() {
+                break;
+            }
+        }
+
+        let elapsed_us = start.elapsed().as_micros() as u64;
+        let tasks_deferred_by_budget = self.queue.len();
+        let rendered = format!(
+            "MemTaskScheduler Tick: executed={} ({:?}), deferred={}, elapsed={}µs (budget={}µs)\n",
+            executed_labels.len(),
+            executed_labels,
+            tasks_deferred_by_budget,
+            elapsed_us,
+            max_budget_us
+        );
+        TaskDispatchReport {
+            tasks_executed: executed_labels.len(),
+            tasks_deferred_by_budget,
+            elapsed_us,
+            executed_labels,
+            rendered,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,5 +683,44 @@ mod tests {
             !plan.predictions.iter().any(|p| p.node_id == n_secret),
             "private node must never be prefetched for agent_b"
         );
+    }
+
+    #[test]
+    fn priority_task_scheduler_executes_critical_before_background_and_respects_budget() {
+        let mut store = HypergraphStore::new();
+        let now = Timestamp(1_000);
+        let mut sched = MemTaskScheduler::new();
+        sched.enqueue(
+            TaskPriority::Background,
+            ScheduledTaskKind::RunLifecycle,
+            now,
+        );
+        sched.enqueue(
+            TaskPriority::Normal,
+            ScheduledTaskKind::DrainConsolidation,
+            now,
+        );
+        sched.enqueue(TaskPriority::Critical, ScheduledTaskKind::SweepExpired, now);
+        sched.enqueue(TaskPriority::High, ScheduledTaskKind::PromoteCoAccess, now);
+        assert_eq!(sched.pending_count(), 4);
+
+        // Zero-microsecond budget executes highest-priority Critical task first and defers lower-priority work!
+        let tick1 = sched.drain_budgeted(&mut store, 0, now);
+        assert_eq!(tick1.tasks_executed, 1);
+        assert_eq!(tick1.executed_labels, vec!["critical:sweep_expired"]);
+        assert_eq!(tick1.tasks_deferred_by_budget, 3);
+
+        // Generous budget drains remaining tasks in exact priority order: High -> Normal -> Background!
+        let tick2 = sched.drain_budgeted(&mut store, 500_000, now);
+        assert_eq!(tick2.tasks_executed, 3);
+        assert_eq!(
+            tick2.executed_labels,
+            vec![
+                "high:promote_co_access",
+                "normal:drain_consolidation",
+                "background:run_lifecycle"
+            ]
+        );
+        assert_eq!(sched.pending_count(), 0);
     }
 }

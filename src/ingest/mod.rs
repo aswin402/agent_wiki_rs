@@ -11,6 +11,7 @@ pub mod examples;
 pub mod graph_stanza;
 pub mod markdown_parser;
 pub mod markitdown;
+pub mod mem_reader;
 pub mod merkle;
 pub mod sync;
 pub mod temporal_anchor;
@@ -49,6 +50,10 @@ pub use markdown_parser::{ParsedDoc, parse_markdown_doc};
 pub use markitdown::{
     DocumentConverter, DocumentConverterResult, MarkItDown, PRIORITY_GENERIC_FILE_FORMAT,
     PRIORITY_SPECIFIC_FILE_FORMAT, StreamInfo, html_to_markdown, is_markitdown_file,
+};
+pub use mem_reader::{
+    MemReadConfig, MemReadModality, MemReadReport, detect_mem_read_modality, read_and_ingest_file,
+    read_and_ingest_text,
 };
 pub use merkle::{MerkleDiff, MerkleDirNode, MerkleFileLeaf, MerkleTree};
 pub use sync::{SyncManifest, SyncReport, sync_directory};

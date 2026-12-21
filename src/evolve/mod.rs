@@ -15,6 +15,7 @@ pub mod gate;
 pub mod governance;
 pub mod instincts;
 pub mod ledger;
+pub mod lifecycle;
 pub mod lint;
 pub mod live_ab;
 pub mod nudge;
@@ -79,6 +80,7 @@ pub use ledger::{
     MutationTarget, apply_target_snapshot, approve_pending_mutation, digest_128_hex,
     read_target_snapshot, reject_pending_mutation, rollback_mutation,
 };
+pub use lifecycle::{LifecycleConfig, LifecycleReport, TierTransition, run_memory_lifecycle};
 pub use lint::{
     KnowledgeGap, LintConfig, LintReport, StaleFinding, StaleReason, run_structural_lint,
 };
@@ -101,7 +103,9 @@ pub use ragas_metrics::{
     topic_adherence,
 };
 pub use scheduler::{
-    PrefetchCandidate, PrefetchPlan, SchedulerConfig, predict_next_turn, prefetch_and_pin_hot_block,
+    MemTaskScheduler, PrefetchCandidate, PrefetchPlan, ScheduledTask, ScheduledTaskKind,
+    SchedulerConfig, TaskDispatchReport, TaskPriority, predict_next_turn,
+    prefetch_and_pin_hot_block,
 };
 pub use shield::{
     SecurityCategory, SecurityFinding, SecuritySeverity, ShieldReport, enforce_shield_quarantine,

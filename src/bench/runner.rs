@@ -2,6 +2,7 @@
 //! and formatting comparative tables across baselines and `AgentWiki`.
 
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::time::Instant;
 
 use crate::bench::baselines::{BaselineKind, baseline_pack, baseline_search};
@@ -782,7 +783,28 @@ pub struct Mem0SedimentAxonioV0130Summary {
     pub reactive_event_bus_and_v9_persistence_ok: bool,
 }
 
-/// Complete 36-track benchmark summary.
+/// Track 37 (`v0.14.0`) `capn-hook` + `headroom` + `OKF` v0.3 + `MemOS` Frontier:
+/// hash-pinned self-invalidating navigational charts (Git worktree portable + CST symbol anchors),
+/// Tool-Schema `CacheAligner` + live-zone-only compressor + unified diff crusher + local HTTP proxy,
+/// `OKF` v0.3 trust tiers + automatic agent-edit downgrade + `stale_after` + Ed25519 `Attested Computation` + `viz.html`,
+/// 3-tier `MemLifecycle` (`L1 <-> L2 <-> L3`), priority-budgeted `MemTaskScheduler`, and unified `MemReader`.
+#[derive(Debug, Clone)]
+pub struct CapnHeadroomOkfMemosV0140Summary {
+    /// Hash-pinned `capn-hook` charts hit across worktrees, invalidate on edit, keep symbol-intact tolerance, restore on revert, and persist in Schema v10.
+    pub capn_hash_pinned_charts_worktree_invalidate_restore_ok: bool,
+    /// `headroom` Tool-Schema `CacheAligner` + timestamp/UUID stabilization produces byte-exact canonical requests, protects cached prefix turns, crushes live-zone tool outputs & diffs, and serves `/ccr/<key>` via proxy.
+    pub headroom_cache_aligner_live_zone_diff_and_proxy_ok: bool,
+    /// `OKF` v0.3 derived trust tiers, automatic agent-edit downgrade, soft `stale_after` decay, Ed25519 `Attested Computation` receipts, and zero-dep `viz.html` export.
+    pub okf_v03_trust_tiers_downgrade_stale_attested_and_viz_ok: bool,
+    /// `MemOS` 3-tier `MemLifecycle` promotes `L1 -> L2 -> L3`, pins `lifecycle/activation_l3` Core Memory Block, archives cold unverified notes, and protects `immutable` invariants.
+    pub mem_lifecycle_three_tier_pin_and_immutable_guard_ok: bool,
+    /// Priority-budgeted `MemTaskScheduler` executes `Critical` before lower tiers and preempts/defers remaining work cleanly within `max_budget_us`.
+    pub priority_budgeted_mem_scheduler_preemption_ok: bool,
+    /// Unified `MemReader` routes noisy tool dumps (redact + crush + CCR), CSV/rich docs (`MarkItDown` -> Tri-Graph), and plain text (idempotent `ADD`/`NOOP`) cleanly.
+    pub unified_mem_reader_multimodal_redact_crush_and_noop_ok: bool,
+}
+
+/// Complete 37-track benchmark summary.
 #[derive(Debug, Clone)]
 pub struct BenchmarkSummary {
     /// Track 1 rows.
@@ -860,9 +882,11 @@ pub struct BenchmarkSummary {
         SignetPersistenceEd25519LiveDistillV0120Summary,
     /// Track 36 `v0.13.0` `mem0` + `sediment` + `axonio-sdk` Frontier (Branch/AGM Merge, PMI `CoAccessed` & Queue, `SoftPenalty`, Immutable/History/Upsert, Criteria/Schema Export, `EventBus` & v9 Persistence).
     pub track36_v0130_mem0_sediment_axonio: Mem0SedimentAxonioV0130Summary,
+    /// Track 37 `v0.14.0` `capn-hook` + `headroom` + `OKF` v0.3 + `MemOS` Frontier.
+    pub track37_v0140_capn_headroom_okf_memos: CapnHeadroomOkfMemosV0140Summary,
 }
 
-/// Runs the entire 36-track benchmark suite comparing baselines against `AgentWiki`.
+/// Runs the entire 37-track benchmark suite comparing baselines against `AgentWiki`.
 #[must_use]
 pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSummary {
     let track1_multihop = run_track1_multihop(weights, label);
@@ -905,6 +929,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
     let track35_v0120_ed25519_persistence_live_distill =
         run_track35_v0120_ed25519_persistence_live_distill(weights);
     let track36_v0130_mem0_sediment_axonio = run_track36_v0130_mem0_sediment_axonio(weights);
+    let track37_v0140_capn_headroom_okf_memos = run_track37_v0140_capn_headroom_okf_memos(weights);
 
     BenchmarkSummary {
         track1_multihop,
@@ -944,6 +969,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         track34_v0110_signet_distill_privacy_timeline,
         track35_v0120_ed25519_persistence_live_distill,
         track36_v0130_mem0_sediment_axonio,
+        track37_v0140_capn_headroom_okf_memos,
     }
 }
 
@@ -11043,5 +11069,425 @@ fn run_track36_v0130_mem0_sediment_axonio(
         immutable_lock_memory_history_upsert_noop_and_restore_ok,
         dynamic_criteria_custom_categories_and_schema_export_ok,
         reactive_event_bus_and_v9_persistence_ok,
+    }
+}
+
+fn run_track37_v0140_capn_headroom_okf_memos(
+    weights: RetrievalWeights,
+) -> CapnHeadroomOkfMemosV0140Summary {
+    use std::collections::BTreeMap;
+    use std::fs;
+
+    use crate::AgentWiki;
+    use crate::evolve::{LifecycleConfig, ScheduledTaskKind, TaskPriority};
+    use crate::graph::ChartIntegrity;
+    use crate::ingest::{MemReadConfig, MemReadModality};
+    use crate::io::{
+        Ed25519Keypair, JsonValue, OkfTrustTier, ProxyAction, ProxyStats, derive_okf_trust_tier,
+        ed25519_verify, hex_to_bytes64, okf_freshness_factor, process_proxy_request,
+    };
+    use crate::model::{MemoryTier, NodeDraft, NodeKind, NodeStatus, SourceTrust, Timestamp};
+    use crate::retrieval::{AlignContextConfig, CcrCache, CompressConfig, ContentType};
+
+    let now = Timestamp(1_800_000_000);
+    let tmp = std::env::temp_dir().join(format!("agent_wiki_t37_v0140_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let wt1 = tmp.join("wt1");
+    let wt2 = tmp.join("wt2");
+    let _ = fs::create_dir_all(wt1.join("src"));
+    let _ = fs::create_dir_all(wt2.join("src"));
+
+    // 1. `capn-hook` Hash-Pinned Navigational Charts: worktree portability, invalidation, symbol-intact & revert restore + v10 persistence!
+    let orig_rs = "pub fn verify_webhook(sig: &str) -> bool {\n    sig.starts_with(\"v1=\")\n}\n\npub fn helper() -> u32 {\n    7\n}\n";
+    let _ = fs::write(wt1.join("src/webhooks.rs"), orig_rs);
+    let _ = fs::write(wt2.join("src/webhooks.rs"), orig_rs);
+
+    let mut cwiki = AgentWiki::with_weights(weights);
+    let _ = cwiki
+        .chart_discovery(
+            &wt1,
+            "where are payment webhooks verified?",
+            &["src/webhooks.rs".to_string()],
+            "verify_webhook checks v1= signature near line 1",
+            &["verify_webhook".to_string()],
+            vec!["billing".to_string()],
+            now,
+        )
+        .expect("chart");
+    let hit_wt1 = cwiki.ask_charts(&wt1, "where are payment webhooks verified", 3, false);
+    let hit_wt2 = cwiki.ask_charts(&wt2, "payment webhooks verified", 3, false);
+
+    // Edit unrelated helper() -> strict hides chart, symbol-intact keeps it!
+    let drifted_rs = "pub fn verify_webhook(sig: &str) -> bool {\n    sig.starts_with(\"v1=\")\n}\n\npub fn helper() -> u32 {\n    99\n}\n";
+    let _ = fs::write(wt1.join("src/webhooks.rs"), drifted_rs);
+    let miss_strict = cwiki.ask_charts(&wt1, "where are payment webhooks verified", 3, false);
+    let hit_sym = cwiki.ask_charts(&wt1, "where are payment webhooks verified", 3, true);
+
+    // Edit anchored function -> both invalidate; then revert -> auto-restores!
+    let broken_rs = "pub fn verify_webhook(sig: &str) -> bool {\n    sig.len() > 20\n}\n";
+    let _ = fs::write(wt1.join("src/webhooks.rs"), broken_rs);
+    let miss_both = cwiki.ask_charts(&wt1, "where are payment webhooks verified", 3, true);
+    let _ = fs::write(wt1.join("src/webhooks.rs"), orig_rs);
+    let restored = cwiki.ask_charts(&wt1, "where are payment webhooks verified", 3, false);
+
+    let snap_v10 = tmp.join("store_v10.json");
+    cwiki.save(&snap_v10).expect("save v10");
+    let mut reloaded_v10 = AgentWiki::load(&snap_v10).expect("load v10");
+    let hit_after_reload =
+        reloaded_v10.ask_charts(&wt2, "where are payment webhooks verified", 3, false);
+    let capn_hash_pinned_charts_worktree_invalidate_restore_ok = hit_wt1.hits.len() == 1
+        && hit_wt1.hits[0].integrity == ChartIntegrity::Fresh
+        && hit_wt2.hits.len() == 1
+        && miss_strict.hits.is_empty()
+        && miss_strict.stale_hidden == 1
+        && hit_sym.hits.len() == 1
+        && matches!(
+            hit_sym.hits[0].integrity,
+            ChartIntegrity::SymbolIntactFileDrifted(_)
+        )
+        && miss_both.hits.is_empty()
+        && restored.hits.len() == 1
+        && restored.hits[0].integrity == ChartIntegrity::Fresh
+        && hit_after_reload.hits.len() == 1;
+
+    // 2. `headroom` Tool-Schema `CacheAligner` + Live-Zone-Only Compressor + Diff Crusher + Local Proxy!
+    let mut diff_text = String::from(
+        "diff --git a/src/router.rs b/src/router.rs\n--- a/src/router.rs\n+++ b/src/router.rs\n@@ -1,70 +1,72 @@\n",
+    );
+    for i in 0..75 {
+        let _ = writeln!(
+            diff_text,
+            " unchanged boilerplate context line {i} in router module"
+        );
+    }
+    diff_text
+        .push_str("-    return Ok(());\n+    return Err(AuthError::InvalidSig); // ERROR guard\n");
+    let mut ccr = CcrCache::new();
+    let diff_out = ccr.compress(
+        &diff_text,
+        &CompressConfig {
+            target_max_tokens: 75,
+            ..CompressConfig::default()
+        },
+    );
+
+    let mut noisy_log = String::new();
+    for i in 0..85 {
+        let _ = writeln!(
+            noisy_log,
+            "[2026-12-21T10:00:{i:02}Z] INFO worker heartbeat ok {i}"
+        );
+    }
+    noisy_log.push_str("[2026-12-21T10:01:25Z] ERROR shard 9 checksum mismatch\n");
+
+    let make_req = |ts: &str, uuid: &str, reverse_tools: bool| -> String {
+        let tools = if reverse_tools {
+            vec![
+                JsonValue::object(vec![("name", JsonValue::String("z_search".to_string()))]),
+                JsonValue::object(vec![("name", JsonValue::String("a_pack".to_string()))]),
+            ]
+        } else {
+            vec![
+                JsonValue::object(vec![("name", JsonValue::String("a_pack".to_string()))]),
+                JsonValue::object(vec![("name", JsonValue::String("z_search".to_string()))]),
+            ]
+        };
+        JsonValue::object(vec![
+            (
+                "system",
+                JsonValue::String(format!("Session clock {ts} id {uuid}")),
+            ),
+            ("tools", JsonValue::Array(tools)),
+            (
+                "messages",
+                JsonValue::Array(vec![
+                    JsonValue::object(vec![
+                        ("role", JsonValue::String("user".to_string())),
+                        ("content", JsonValue::String("prefix turn 1".to_string())),
+                    ]),
+                    JsonValue::object(vec![
+                        ("role", JsonValue::String("tool".to_string())),
+                        (
+                            "content",
+                            JsonValue::String("prefix cached output stays identical".to_string()),
+                        ),
+                    ]),
+                    JsonValue::object(vec![
+                        ("role", JsonValue::String("user".to_string())),
+                        (
+                            "content",
+                            JsonValue::String("inspect shard logs".to_string()),
+                        ),
+                    ]),
+                    JsonValue::object(vec![
+                        ("role", JsonValue::String("tool".to_string())),
+                        ("content", JsonValue::String(noisy_log.clone())),
+                    ]),
+                ]),
+            ),
+        ])
+        .to_json_string()
+    };
+
+    let mut pstats = ProxyStats::default();
+    let acfg = AlignContextConfig {
+        live_zone_tail_messages: 2,
+        ..AlignContextConfig::default()
+    };
+    let req1 = make_req(
+        "2026-12-21T08:00:01Z",
+        "11111111-2222-3333-4444-555555555555",
+        true,
+    );
+    let req2 = make_req(
+        "2026-12-21T23:59:59Z",
+        "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        false,
+    );
+    let p1 = process_proxy_request("POST", "/v1/messages", &req1, &mut ccr, &mut pstats, &acfg);
+    let p2 = process_proxy_request("POST", "/v1/messages", &req2, &mut ccr, &mut pstats, &acfg);
+    let (body1, key1, saved1, prefix_untouched1) = match p1 {
+        ProxyAction::ForwardUpstream { body, report, .. } => {
+            let r = report.expect("rep1");
+            (
+                body,
+                r.ccr_keys[0].clone(),
+                r.tokens_saved,
+                r.prefix_messages_untouched,
+            )
+        }
+        ProxyAction::LocalResponse { .. } => (String::new(), String::new(), 0, 0),
+    };
+    let body2 = match p2 {
+        ProxyAction::ForwardUpstream { body, .. } => body,
+        ProxyAction::LocalResponse { .. } => String::new(),
+    };
+    let ccr_exact = match process_proxy_request(
+        "GET",
+        &format!("/ccr/{key1}"),
+        "",
+        &mut ccr,
+        &mut pstats,
+        &acfg,
+    ) {
+        ProxyAction::LocalResponse { status, body, .. } => status == 200 && body == noisy_log,
+        ProxyAction::ForwardUpstream { .. } => false,
+    };
+    let headroom_cache_aligner_live_zone_diff_and_proxy_ok = diff_out.content_type
+        == ContentType::Diff
+        && diff_out.savings_ratio > 0.50
+        && diff_out.text.contains("InvalidSig")
+        && !body1.is_empty()
+        && body1 == body2
+        && body1.contains("prefix cached output stays identical")
+        && body1.contains("shard 9 checksum mismatch")
+        && prefix_untouched1 == 2
+        && saved1 > 100
+        && ccr_exact;
+
+    // 3. `OKF` v0.3 Trust Tiers, Agent-Edit Downgrade, Soft `stale_after`, Ed25519 `Attested Computation` & `viz.html`!
+    let mut owiki = AgentWiki::with_weights(weights);
+    let mut fm = BTreeMap::new();
+    fm.insert("verified_by".to_string(), "human:alice".to_string());
+    fm.insert(
+        "stale_after".to_string(),
+        "2026-01-01T00:00:00Z".to_string(),
+    );
+    let metric_id = owiki.store.insert_raw_node(
+        NodeDraft::new(
+            NodeKind::Fact,
+            "Net Revenue Retention",
+            "NRR includes expansion and contraction over 12 months.",
+            now,
+        )
+        .with_okf_type("Metric")
+        .with_extra_frontmatter(fm)
+        .with_trust(SourceTrust::HumanSpec, 0.95),
+    );
+    let initial_tier = derive_okf_trust_tier(owiki.store.node(metric_id).expect("m"));
+    let (is_stale, fresh_mult) = okf_freshness_factor(owiki.store.node(metric_id).expect("m"), now);
+    let downgraded_tier = owiki
+        .downgrade_okf_agent_edit(metric_id, "agent:refactor", now)
+        .expect("downgrade");
+
+    let mut ac_fm = BTreeMap::new();
+    ac_fm.insert("runtime".to_string(), "sql".to_string());
+    ac_fm.insert("param.window".to_string(), "2026Q4".to_string());
+    let ac_id = owiki.store.insert_raw_node(
+        NodeDraft::new(
+            NodeKind::Fact,
+            "Q4 Margin Computation",
+            "SELECT gross_margin FROM ledger WHERE quarter='2026Q4';",
+            now,
+        )
+        .with_okf_type("Attested Computation")
+        .with_resource_uri("bigquery://prod/fin/margin")
+        .with_extra_frontmatter(ac_fm),
+    );
+    let kp = Ed25519Keypair::from_passphrase(b"t37-okf-attested-key");
+    let rec = owiki
+        .attest_okf_computation(ac_id, "0.784", "process:ci-fin", Some(&kp), now)
+        .expect("attest");
+    let ed_ok = rec
+        .ed25519_signature_hex
+        .as_deref()
+        .and_then(hex_to_bytes64)
+        .is_some_and(|sig| ed25519_verify(&kp.public_key, rec.receipt_sha256.as_bytes(), &sig));
+    let viz_dir = tmp.join("okf_viz");
+    let vrep = owiki
+        .export_okf_with_viz(&viz_dir, "Track37OKF", now)
+        .expect("export viz");
+    let viz_html = fs::read_to_string(viz_dir.join("viz.html")).unwrap_or_default();
+    let okf_v03_trust_tiers_downgrade_stale_attested_and_viz_ok = initial_tier
+        == OkfTrustTier::HumanReviewed
+        && is_stale
+        && fresh_mult < 0.70
+        && downgraded_tier == OkfTrustTier::AgentModifiedDowngraded
+        && rec.matched_expected
+        && ed_ok
+        && derive_okf_trust_tier(owiki.store.node(ac_id).expect("ac"))
+            == OkfTrustTier::MachineConfirmed
+        && vrep.viz_html_written
+        && viz_html.contains("<svg")
+        && viz_html.contains("Net Revenue Retention");
+
+    // 4. `MemOS` 3-Tier `MemLifecycle` (`L1 -> L2 -> L3`), Pinned L3 Core Block & `immutable` Protection!
+    let mut lwiki = AgentWiki::with_weights(weights);
+    let t_old = Timestamp(100);
+    let t_cur = Timestamp(50_000_000);
+    let n_l1 = lwiki.store.insert_raw_node(
+        NodeDraft::new(NodeKind::Fact, "Working Fact", "Promote me to L2.", t_cur)
+            .with_trust(SourceTrust::HumanSpec, 0.90)
+            .with_memory_tier(MemoryTier::WorkingL1),
+    );
+    if let Some(n) = lwiki.store.node_mut(n_l1) {
+        n.actr.record_access(t_cur);
+    }
+    let n_l2_hot = lwiki.store.insert_raw_node(
+        NodeDraft::new(
+            NodeKind::Skill,
+            "Hot Deploy Invariant",
+            "Run forge test.",
+            t_cur,
+        )
+        .with_trust(SourceTrust::VerifiedTest, 0.97)
+        .with_immutable(true),
+    );
+    let n_cold = lwiki.store.insert_raw_node(
+        NodeDraft::new(NodeKind::Fact, "Cold Ephemeral", "Stale draft.", t_old)
+            .with_trust(SourceTrust::Unverified, 0.30)
+            .with_memory_tier(MemoryTier::WorkingL1),
+    );
+    let n_cold_imm = lwiki.store.insert_raw_node(
+        NodeDraft::new(NodeKind::Fact, "Locked Historical", "Do not demote.", t_old)
+            .with_trust(SourceTrust::Unverified, 0.30)
+            .with_immutable(true),
+    );
+    let lrep = lwiki.run_lifecycle(LifecycleConfig::default(), t_cur);
+    let mem_lifecycle_three_tier_pin_and_immutable_guard_ok = lrep.promoted_l1_to_l2 == 1
+        && lrep.promoted_l2_to_l3 == 1
+        && lrep.demoted_cold_archived == 1
+        && lrep.protected_from_demotion == 1
+        && lrep.l3_pinned_block_updated
+        && lwiki.store.node(n_l1).map(|n| n.memory_tier) == Some(MemoryTier::LongTermL2)
+        && lwiki.store.node(n_l2_hot).map(|n| n.memory_tier) == Some(MemoryTier::ActivationL3)
+        && lwiki.store.node(n_cold).map(|n| n.status) == Some(NodeStatus::Archived)
+        && lwiki.store.node(n_cold_imm).map(|n| n.status) == Some(NodeStatus::Active)
+        && lwiki
+            .store
+            .block("lifecycle/activation_l3")
+            .is_some_and(|b| b.value.contains("Hot Deploy Invariant"));
+
+    // 5. Priority-Budgeted `MemTaskScheduler` Dispatcher!
+    let _ = lwiki.schedule_task(
+        TaskPriority::Background,
+        ScheduledTaskKind::RunLifecycle,
+        t_cur,
+    );
+    let _ = lwiki.schedule_task(
+        TaskPriority::Normal,
+        ScheduledTaskKind::DrainConsolidation,
+        t_cur,
+    );
+    let _ = lwiki.schedule_task(
+        TaskPriority::Critical,
+        ScheduledTaskKind::SweepExpired,
+        t_cur,
+    );
+    let _ = lwiki.schedule_task(
+        TaskPriority::High,
+        ScheduledTaskKind::PromoteCoAccess,
+        t_cur,
+    );
+    let d1 = lwiki.drain_scheduled_tasks(0, t_cur);
+    let d2 = lwiki.drain_scheduled_tasks(500_000, t_cur);
+    let priority_budgeted_mem_scheduler_preemption_ok = d1.tasks_executed == 1
+        && d1.executed_labels == vec!["critical:sweep_expired"]
+        && d1.tasks_deferred_by_budget == 3
+        && d2.tasks_executed == 3
+        && d2.executed_labels
+            == vec![
+                "high:promote_co_access",
+                "normal:drain_consolidation",
+                "background:run_lifecycle",
+            ];
+
+    // 6. Unified Multi-Modal `MemReader` Front Door!
+    let mut rwiki = AgentWiki::with_weights(weights);
+    let rcfg = MemReadConfig::default();
+    let mut json_rows = Vec::new();
+    for i in 0..70 {
+        if i == 31 {
+            json_rows.push(format!(
+                r#"{{"id":{i},"level":"error","msg":"deadlock <private>pin=4411</private>"}}"#
+            ));
+        } else {
+            json_rows.push(format!(r#"{{"id":{i},"level":"info","msg":"healthy"}}"#));
+        }
+    }
+    let dump_str = format!("[{}]", json_rows.join(","));
+    let mr_dump = rwiki
+        .mem_read_text("metrics.json", &dump_str, &rcfg, now)
+        .expect("mr dump");
+    let mr_add = rwiki
+        .mem_read_text("SLO Rule", "Keep p99 under 5ms.", &rcfg, now)
+        .expect("mr add");
+    let mr_noop = rwiki
+        .mem_read_text("SLO Rule", "Keep p99 under 5ms.", &rcfg, now)
+        .expect("mr noop");
+    let csv_path = tmp.join("services.csv");
+    let _ = fs::write(
+        &csv_path,
+        "service,port,owner\nauth,8080,security\nbilling,8081,finance\n",
+    );
+    let mr_csv = rwiki.mem_read_file(&csv_path, &rcfg, now).expect("mr csv");
+
+    let dump_clean = mr_dump
+        .affected_ids
+        .first()
+        .and_then(|&id| rwiki.store.node(id))
+        .is_some_and(|n| {
+            !n.content.full.contains("pin=4411") && n.content.full.contains("deadlock")
+        });
+    let unified_mem_reader_multimodal_redact_crush_and_noop_ok = mr_dump.modality
+        == Some(MemReadModality::ToolDump)
+        && mr_dump.secrets_redacted == 1
+        && mr_dump.compression_savings_ratio > 0.60
+        && mr_dump.ccr_key.is_some()
+        && dump_clean
+        && mr_add.nodes_added == 1
+        && mr_noop.nodes_noop == 1
+        && mr_csv.modality == Some(MemReadModality::DocumentFile)
+        && mr_csv.nodes_added >= 1;
+
+    let _ = fs::remove_dir_all(&tmp);
+
+    CapnHeadroomOkfMemosV0140Summary {
+        capn_hash_pinned_charts_worktree_invalidate_restore_ok,
+        headroom_cache_aligner_live_zone_diff_and_proxy_ok,
+        okf_v03_trust_tiers_downgrade_stale_attested_and_viz_ok,
+        mem_lifecycle_three_tier_pin_and_immutable_guard_ok,
+        priority_budgeted_mem_scheduler_preemption_ok,
+        unified_mem_reader_multimodal_redact_crush_and_noop_ok,
     }
 }

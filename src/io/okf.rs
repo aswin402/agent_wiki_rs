@@ -12,10 +12,14 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::error::Result;
+use crate::error::{Result, WikiError};
 use crate::graph::HypergraphStore;
 use crate::ingest::{SyncManifest, sync_directory};
-use crate::model::{EdgeKind, NodeId, NodeKind, NodeStatus, SourceTrust, Timestamp};
+use crate::io::crypto_log::{Ed25519Keypair, bytes_to_hex, sha256_hex};
+use crate::model::{
+    BiTemporal, EdgeKind, Node, NodeId, NodeKind, NodeStatus, Opinion, Participant,
+    ParticipantRole, SourceTrust, Timestamp,
+};
 
 /// Summary returned by [`export_okf_bundle`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -28,6 +32,97 @@ pub struct OkfExportReport {
     pub resource_uris_exported: usize,
     /// Number of standard Markdown graph links emitted from hyperedges.
     pub graph_links_emitted: usize,
+    /// `true` when interactive zero-dep `viz.html` graph explorer was generated inside the bundle.
+    pub viz_html_written: bool,
+}
+
+/// Formal `OKF` v0.3 derived trust tier combining `verified:` attestations, agent-edit history,
+/// and soft `stale_after` freshness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum OkfTrustTier {
+    /// Independently reviewed and signed off by a human actor (`human:*`).
+    HumanReviewed,
+    /// Confirmed by an automated pipeline or verified test (`process:*` / `verified:test`).
+    MachineConfirmed,
+    /// Previously human-reviewed concept edited by an AI agent without fresh human re-attestation.
+    AgentModifiedDowngraded,
+    /// Missing verification metadata or unverified external source.
+    Unverified,
+}
+
+impl OkfTrustTier {
+    /// Canonical `snake_case` label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::HumanReviewed => "human_reviewed",
+            Self::MachineConfirmed => "machine_confirmed",
+            Self::AgentModifiedDowngraded => "agent_modified_downgraded",
+            Self::Unverified => "unverified",
+        }
+    }
+
+    /// Recommended Subjective Logic epistemic belief prior for this trust tier.
+    #[must_use]
+    pub const fn belief_prior(self) -> f64 {
+        match self {
+            Self::HumanReviewed => 0.94,
+            Self::MachineConfirmed => 0.86,
+            Self::AgentModifiedDowngraded => 0.62,
+            Self::Unverified => 0.45,
+        }
+    }
+}
+
+/// Declarative `OKF` v0.3 `type: Attested Computation` contract.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttestedComputationSpec {
+    /// Contract name / title.
+    pub name: String,
+    /// Sanctioned runtime (e.g. `"sql"`, `"rust"`, `"python"`, `"jq"`).
+    pub runtime: String,
+    /// Executor resource URI (e.g. `"bigquery://prod/analytics/mrr_calc"`).
+    pub executor_uri: String,
+    /// Deterministic parameter map.
+    pub parameters: BTreeMap<String, String>,
+    /// Optional expected canonical output SHA-256 digest (hex).
+    pub expected_receipt_sha256: Option<String>,
+    /// Independent attester policy label (e.g. `"process:ci-verifier"` or `"human:finance"`).
+    pub attester_policy: String,
+}
+
+/// Verifiable cryptographic receipt produced by [`verify_attested_computation`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttestedComputationReceipt {
+    /// Contract name.
+    pub name: String,
+    /// Deterministic FIPS 180-4 SHA-256 digest of `(runtime, executor_uri, parameters, output)`.
+    pub receipt_sha256: String,
+    /// Whether `receipt_sha256` matched `expected_receipt_sha256` (or `true` if no pin was set).
+    pub matched_expected: bool,
+    /// Attester identity (`process:...` / `human:...`).
+    pub attested_by: String,
+    /// Attestation timestamp.
+    pub attested_at: Timestamp,
+    /// Optional RFC 8032 Ed25519 signature over `receipt_sha256`.
+    pub ed25519_signature_hex: Option<String>,
+    /// Optional Ed25519 public key hex.
+    pub ed25519_public_key_hex: Option<String>,
+}
+
+/// Per-node OKF v0.3 trust & freshness audit entry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OkfTrustAuditEntry {
+    /// Node ID.
+    pub node_id: NodeId,
+    /// Node title.
+    pub title: String,
+    /// Derived OKF v0.3 trust tier.
+    pub trust_tier: OkfTrustTier,
+    /// `true` when `stale_after` has passed at audit time (soft warning signal).
+    pub is_stale: bool,
+    /// Soft freshness multiplier (`1.0` fresh, `0.65` stale).
+    pub freshness_factor: f64,
 }
 
 /// Severity of an `OKF` v0.3 conformance validation issue.
@@ -219,10 +314,28 @@ pub fn export_okf_bundle(
             "generated:\n  by: {generated_by}\n  at: \"{}\"",
             now.raw()
         );
+        let tier = derive_okf_trust_tier(node);
+        let _ = writeln!(md, "trust_tier: {}", tier.as_str());
+        if let Some(vby) = node.extra_frontmatter.get("verified_by") {
+            let vat = node
+                .extra_frontmatter
+                .get("verified_at")
+                .map_or_else(|| now.raw().to_string(), Clone::clone);
+            let _ = writeln!(
+                md,
+                "verified:\n  - by: {}\n    at: \"{}\"",
+                yaml_quote(vby),
+                vat
+            );
+        }
 
         // Emit all forward-compatible custom YAML keys verbatim (excluding generated.* already emitted).
         for (k, v) in &node.extra_frontmatter {
-            if !k.starts_with("generated.") && !k.eq_ignore_ascii_case("generated_by") {
+            if !k.starts_with("generated.")
+                && !k.eq_ignore_ascii_case("generated_by")
+                && !k.eq_ignore_ascii_case("trust_tier")
+                && !k.eq_ignore_ascii_case("verified")
+            {
                 let _ = writeln!(md, "{k}: {}", yaml_quote(v));
             }
         }
@@ -365,6 +478,27 @@ pub fn validate_okf_bundle(bundle_dir: impl AsRef<Path>) -> Result<OkfValidation
                         });
                     }
                 }
+                if let Some(sa) = fm.get("stale_after")
+                    && parse_okf_timestamp(sa).is_none()
+                {
+                    report.issues.push(OkfIssue {
+                        severity: OkfIssueSeverity::Warning,
+                        file: rel.clone(),
+                        detail: format!("Unrecognized `stale_after` timestamp `{sa}` (expected ISO-8601 or epoch seconds)"),
+                    });
+                }
+                if fm
+                    .get("status")
+                    .is_some_and(|s| s.eq_ignore_ascii_case("deprecated"))
+                    && !fm.contains_key("superseded_by")
+                {
+                    report.issues.push(OkfIssue {
+                        severity: OkfIssueSeverity::Warning,
+                        file: rel.clone(),
+                        detail: "Deprecated OKF concept should declare `superseded_by:` target"
+                            .to_string(),
+                    });
+                }
             } else {
                 report.issues.push(OkfIssue {
                     severity: OkfIssueSeverity::Error,
@@ -404,8 +538,404 @@ pub fn validate_okf_bundle(bundle_dir: impl AsRef<Path>) -> Result<OkfValidation
     Ok(report)
 }
 
+/// Exports an `OKF` v0.3 bundle AND emits a zero-dependency interactive `viz.html` concept
+/// graph explorer right inside `out_dir`.
+pub fn export_okf_bundle_with_viz(
+    store: &HypergraphStore,
+    out_dir: impl AsRef<Path>,
+    bundle_name: &str,
+    now: Timestamp,
+) -> Result<OkfExportReport> {
+    let mut rep = export_okf_bundle(store, &out_dir, bundle_name, now)?;
+    let html = render_okf_viz_html(store, bundle_name, now);
+    fs::write(out_dir.as_ref().join("viz.html"), html)?;
+    rep.viz_html_written = true;
+    Ok(rep)
+}
+
+/// Derives the formal `OKF` v0.3 [`OkfTrustTier`] for `node` from `verified_by`, downgrade
+/// markers, and `source_trust`.
+#[must_use]
+pub fn derive_okf_trust_tier(node: &Node) -> OkfTrustTier {
+    if node
+        .extra_frontmatter
+        .get("okf_trust_tier")
+        .is_some_and(|v| v.eq_ignore_ascii_case("agent_modified_downgraded"))
+    {
+        return OkfTrustTier::AgentModifiedDowngraded;
+    }
+    if let Some(vby) = node.extra_frontmatter.get("verified_by") {
+        let low = vby.trim().to_ascii_lowercase();
+        if low.starts_with("human:") {
+            return OkfTrustTier::HumanReviewed;
+        }
+        if low.starts_with("process:") || low.starts_with("verified:") || low.starts_with("ci:") {
+            return OkfTrustTier::MachineConfirmed;
+        }
+    }
+    match node.source_trust {
+        SourceTrust::HumanSpec | SourceTrust::CuratedWiki => OkfTrustTier::HumanReviewed,
+        SourceTrust::VerifiedTest => OkfTrustTier::MachineConfirmed,
+        SourceTrust::AgentObserved | SourceTrust::AgentInferred | SourceTrust::Unverified => {
+            OkfTrustTier::Unverified
+        }
+    }
+}
+
+/// Applies the `OKF` v0.3 **Automatic Trust-Tier Downgrade on Agent Edit** rule:
+/// when an AI agent edits a previously `HumanReviewed` concept without fresh human re-attestation,
+/// automatically downgrades its tier to [`OkfTrustTier::AgentModifiedDowngraded`] and recalibrates
+/// its Subjective Logic `Opinion` (strictly respecting `immutable` locks!).
+pub fn apply_okf_agent_edit_downgrade(
+    store: &mut HypergraphStore,
+    node_id: NodeId,
+    agent_id: &str,
+    now: Timestamp,
+) -> Result<OkfTrustTier> {
+    let Some(existing) = store.node(node_id).cloned() else {
+        return Err(WikiError::NodeNotFound(node_id));
+    };
+    if existing.immutable {
+        return Err(WikiError::InvalidInput(format!(
+            "cannot agent-modify immutable OKF concept `{node_id}`"
+        )));
+    }
+    let prev_tier = derive_okf_trust_tier(&existing);
+    if prev_tier == OkfTrustTier::HumanReviewed {
+        if let Some(node) = store.node_mut(node_id) {
+            if let Some(prev_by) = node.extra_frontmatter.remove("verified_by") {
+                node.extra_frontmatter
+                    .insert("okf_prev_verified_by".to_string(), prev_by);
+            }
+            node.extra_frontmatter.insert(
+                "okf_trust_tier".to_string(),
+                OkfTrustTier::AgentModifiedDowngraded.as_str().to_string(),
+            );
+            node.extra_frontmatter
+                .insert("okf_last_agent_editor".to_string(), agent_id.to_string());
+            node.extra_frontmatter
+                .insert("okf_downgraded_at".to_string(), now.raw().to_string());
+            node.opinion = Opinion::from_source(
+                SourceTrust::AgentObserved,
+                OkfTrustTier::AgentModifiedDowngraded.belief_prior(),
+            );
+            node.version = node.version.saturating_add(1);
+        }
+        return Ok(OkfTrustTier::AgentModifiedDowngraded);
+    }
+    Ok(prev_tier)
+}
+
+/// Computes `OKF` v0.3 soft `stale_after` freshness multiplier (`1.0` when fresh or unset;
+/// `0.65` when `now >= stale_after`) — treating staleness as a permissive trust signal rather
+/// than a hard error.
+#[must_use]
+pub fn okf_freshness_factor(node: &Node, now: Timestamp) -> (bool, f64) {
+    let Some(raw) = node.extra_frontmatter.get("stale_after") else {
+        return (false, 1.0);
+    };
+    let Some(ts) = parse_okf_timestamp(raw) else {
+        return (false, 1.0);
+    };
+    if now.raw() >= ts.raw() {
+        (true, 0.65)
+    } else {
+        (false, 1.0)
+    }
+}
+
+/// Audits OKF v0.3 trust tiers and soft `stale_after` freshness across all active store nodes.
+#[must_use]
+pub fn audit_okf_trust(store: &HypergraphStore, now: Timestamp) -> Vec<OkfTrustAuditEntry> {
+    store
+        .nodes()
+        .filter(|n| n.status == NodeStatus::Active && n.kind != NodeKind::Episode)
+        .map(|n| {
+            let (is_stale, freshness_factor) = okf_freshness_factor(n, now);
+            OkfTrustAuditEntry {
+                node_id: n.id,
+                title: n.title.clone(),
+                trust_tier: derive_okf_trust_tier(n),
+                is_stale,
+                freshness_factor,
+            }
+        })
+        .collect()
+}
+
+/// Parses an [`AttestedComputationSpec`] from a node carrying `okf_type == "Attested Computation"`.
+#[must_use]
+pub fn parse_attested_computation(node: &Node) -> Option<AttestedComputationSpec> {
+    let is_ac = node
+        .okf_type
+        .as_deref()
+        .is_some_and(|t| t.eq_ignore_ascii_case("Attested Computation"));
+    if !is_ac {
+        return None;
+    }
+    let runtime = node
+        .extra_frontmatter
+        .get("runtime")
+        .cloned()
+        .unwrap_or_else(|| "deterministic".to_string());
+    let executor_uri = node
+        .resource_uri
+        .clone()
+        .or_else(|| node.extra_frontmatter.get("executor").cloned())
+        .unwrap_or_else(|| "local://executor".to_string());
+    let mut parameters = BTreeMap::new();
+    for (k, v) in &node.extra_frontmatter {
+        if let Some(param_key) = k.strip_prefix("param.") {
+            parameters.insert(param_key.to_string(), v.clone());
+        }
+    }
+    let expected_receipt_sha256 = node
+        .extra_frontmatter
+        .get("expected_receipt_sha256")
+        .cloned();
+    let attester_policy = node
+        .extra_frontmatter
+        .get("attester_policy")
+        .cloned()
+        .unwrap_or_else(|| "process:agent-wiki-verifier".to_string());
+    Some(AttestedComputationSpec {
+        name: node.title.clone(),
+        runtime,
+        executor_uri,
+        parameters,
+        expected_receipt_sha256,
+        attester_policy,
+    })
+}
+
+/// Computes a deterministic FIPS 180-4 SHA-256 (and optional RFC 8032 Ed25519) execution receipt
+/// for an `OKF` v0.3 `Attested Computation` contract and checks it against any pinned digest!
+#[must_use]
+pub fn verify_attested_computation(
+    spec: &AttestedComputationSpec,
+    actual_output: &str,
+    attester_id: &str,
+    keypair: Option<&Ed25519Keypair>,
+    now: Timestamp,
+) -> AttestedComputationReceipt {
+    let mut canonical = format!(
+        "okf:attested:v0.3|{}|{}|",
+        spec.runtime.trim(),
+        spec.executor_uri.trim()
+    );
+    for (k, v) in &spec.parameters {
+        let _ = write!(canonical, "{k}={v};");
+    }
+    canonical.push('|');
+    canonical.push_str(actual_output.trim());
+    let receipt_sha256 = sha256_hex(canonical.as_bytes());
+    let matched_expected = spec
+        .expected_receipt_sha256
+        .as_deref()
+        .is_none_or(|exp| exp.trim().eq_ignore_ascii_case(&receipt_sha256));
+    let (ed25519_signature_hex, ed25519_public_key_hex) = match keypair {
+        Some(kp) => {
+            let sig = kp.sign(receipt_sha256.as_bytes());
+            (Some(bytes_to_hex(&sig)), Some(kp.public_key_hex()))
+        }
+        None => (None, None),
+    };
+    AttestedComputationReceipt {
+        name: spec.name.clone(),
+        receipt_sha256,
+        matched_expected,
+        attested_by: attester_id.to_string(),
+        attested_at: now,
+        ed25519_signature_hex,
+        ed25519_public_key_hex,
+    }
+}
+
+/// Verifies an `Attested Computation` node inside `store` against `actual_output`, upgrading its
+/// OKF `verified_by` attestation & Subjective Logic `Opinion` on match (or flagging drift on mismatch).
+pub fn attest_node_computation(
+    store: &mut HypergraphStore,
+    node_id: NodeId,
+    actual_output: &str,
+    attester_id: &str,
+    keypair: Option<&Ed25519Keypair>,
+    now: Timestamp,
+) -> Result<AttestedComputationReceipt> {
+    let Some(node) = store.node(node_id).cloned() else {
+        return Err(WikiError::NodeNotFound(node_id));
+    };
+    let spec = parse_attested_computation(&node).ok_or_else(|| {
+        WikiError::InvalidInput(format!(
+            "node `{node_id}` does not have `okf_type: Attested Computation`"
+        ))
+    })?;
+    let receipt = verify_attested_computation(&spec, actual_output, attester_id, keypair, now);
+    if let Some(n) = store.node_mut(node_id) {
+        n.extra_frontmatter.insert(
+            "last_receipt_sha256".to_string(),
+            receipt.receipt_sha256.clone(),
+        );
+        if receipt.matched_expected {
+            n.extra_frontmatter
+                .insert("verified_by".to_string(), attester_id.to_string());
+            n.extra_frontmatter
+                .insert("verified_at".to_string(), now.raw().to_string());
+            n.extra_frontmatter.remove("okf_trust_tier");
+            let tier = derive_okf_trust_tier(n);
+            n.opinion = Opinion::from_source(SourceTrust::VerifiedTest, tier.belief_prior());
+        } else {
+            n.extra_frontmatter.insert(
+                "okf_trust_tier".to_string(),
+                OkfTrustTier::Unverified.as_str().to_string(),
+            );
+            n.opinion = Opinion::from_source(SourceTrust::Unverified, 0.30);
+        }
+    }
+    Ok(receipt)
+}
+
+/// Renders a zero-dependency, self-contained interactive `viz.html` OKF v0.3 concept graph explorer
+/// colored by Trust Tier (`HumanReviewed`, `MachineConfirmed`, `AgentModifiedDowngraded`, `Unverified`).
+#[must_use]
+pub fn render_okf_viz_html(store: &HypergraphStore, bundle_name: &str, now: Timestamp) -> String {
+    let nodes: Vec<&Node> = store
+        .nodes()
+        .filter(|n| n.status == NodeStatus::Active && n.kind != NodeKind::Episode)
+        .take(120)
+        .collect();
+    let id_set: BTreeSet<NodeId> = nodes.iter().map(|n| n.id).collect();
+    let count = nodes.len().max(1);
+    let cx = 460.0_f64;
+    let cy = 280.0_f64;
+    let r = 210.0_f64;
+
+    let mut pos: BTreeMap<NodeId, (f64, f64)> = BTreeMap::new();
+    for (idx, n) in nodes.iter().enumerate() {
+        let angle = (idx as f64 / count as f64) * std::f64::consts::TAU;
+        pos.insert(n.id, (cx + r * angle.cos(), cy + r * angle.sin()));
+    }
+
+    let mut edges_svg = String::new();
+    for e in store.edges() {
+        if e.kind == EdgeKind::Community || e.participants.len() < 2 {
+            continue;
+        }
+        let a = e.participants[0].node;
+        let b = e.participants[1].node;
+        if id_set.contains(&a)
+            && id_set.contains(&b)
+            && let (Some(&(x1, y1)), Some(&(x2, y2))) = (pos.get(&a), pos.get(&b))
+        {
+            let _ = writeln!(
+                edges_svg,
+                "<line x1=\"{x1:.1}\" y1=\"{y1:.1}\" x2=\"{x2:.1}\" y2=\"{y2:.1}\" stroke=\"#475569\" stroke-opacity=\"0.55\" stroke-width=\"1.2\" />"
+            );
+        }
+    }
+
+    let mut nodes_svg = String::new();
+    let mut table_rows = String::new();
+    for n in &nodes {
+        let tier = derive_okf_trust_tier(n);
+        let (is_stale, _) = okf_freshness_factor(n, now);
+        let color = match tier {
+            OkfTrustTier::HumanReviewed => "#10b981",
+            OkfTrustTier::MachineConfirmed => "#38bdf8",
+            OkfTrustTier::AgentModifiedDowngraded => "#f59e0b",
+            OkfTrustTier::Unverified => "#94a3b8",
+        };
+        if let Some(&(x, y)) = pos.get(&n.id) {
+            let safe_title = html_escape(&n.title);
+            let _ = writeln!(
+                nodes_svg,
+                "<g><circle cx=\"{x:.1}\" cy=\"{y:.1}\" r=\"10\" fill=\"{color}\" stroke=\"#0f172a\" stroke-width=\"2\"><title>{safe_title} ({})</title></circle><text x=\"{:.1}\" y=\"{:.1}\" fill=\"#e2e8f0\" font-size=\"10\">{}</text></g>",
+                tier.as_str(),
+                x + 13.0,
+                y + 3.0,
+                html_escape(&n.title.chars().take(24).collect::<String>())
+            );
+        }
+        let stale_badge = if is_stale { " [STALE]" } else { "" };
+        let _ = writeln!(
+            table_rows,
+            "<tr><td><code>{}</code></td><td>{}</td><td>{}</td><td style=\"color:{color}\">{}{}</td></tr>",
+            n.id,
+            html_escape(&n.title),
+            html_escape(n.okf_type.as_deref().unwrap_or(default_okf_type(n.kind))),
+            tier.as_str(),
+            stale_badge
+        );
+    }
+
+    format!(
+        "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>OKF v0.3 Explorer — {}</title>\
+         <style>body{{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;margin:24px}}\
+         svg{{background:#1e293b;border-radius:12px;width:100%;max-width:920px;height:560px}}\
+         table{{border-collapse:collapse;width:100%;max-width:920px;margin-top:16px}}\
+         th,td{{border-bottom:1px solid #334155;padding:6px 10px;text-align:left;font-size:13px}}</style></head>\
+         <body><h1>OKF v0.3 Concept Graph — {}</h1>\
+         <p>Trust Tiers: <span style=\"color:#10b981\">HumanReviewed</span> · <span style=\"color:#38bdf8\">MachineConfirmed</span> · <span style=\"color:#f59e0b\">AgentModifiedDowngraded</span> · <span style=\"color:#94a3b8\">Unverified</span></p>\
+         <svg viewBox=\"0 0 920 560\">{edges_svg}{nodes_svg}</svg>\
+         <table><thead><tr><th>ID</th><th>Title</th><th>OKF Type</th><th>Trust Tier</th></tr></thead><tbody>{table_rows}</tbody></table></body></html>\n",
+        html_escape(bundle_name),
+        html_escape(bundle_name)
+    )
+}
+
+fn html_escape(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Parses an OKF timestamp (`stale_after` / `verified.at`) from either Unix epoch seconds or
+/// `YYYY-MM-DD[THH:MM:SSZ]` ISO-8601 string using pure-`std` Gregorian calendar arithmetic.
+#[must_use]
+pub fn parse_okf_timestamp(raw: &str) -> Option<Timestamp> {
+    let t = raw.trim().trim_matches('"').trim_matches('\'');
+    if let Ok(secs) = t.parse::<u64>() {
+        return Some(Timestamp(secs));
+    }
+    if t.len() >= 10 && t.as_bytes()[4] == b'-' && t.as_bytes()[7] == b'-' {
+        let year = t[0..4].parse::<i64>().ok()?;
+        let month = t[5..7].parse::<i64>().ok()?;
+        let day = t[8..10].parse::<i64>().ok()?;
+        if !(1..=12).contains(&month) || !(1..=31).contains(&day) || year < 1970 {
+            return None;
+        }
+        // Howard Hinnant civil-from-days inverse (`days_from_civil`) — 100% exact pure-`std`!
+        let y = year - i64::from(month <= 2);
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let mp = month + if month > 2 { -3 } else { 9 };
+        let doy = (153 * mp + 2) / 5 + day - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        let days = era * 146_097 + doe - 719_468;
+        if days < 0 {
+            return None;
+        }
+        let mut secs = (days as u64) * 86_400;
+        if t.len() >= 19
+            && matches!(t.as_bytes()[10], b'T' | b' ')
+            && t.as_bytes()[13] == b':'
+            && t.as_bytes()[16] == b':'
+            && let (Ok(hh), Ok(mm), Ok(ss)) = (
+                t[11..13].parse::<u64>(),
+                t[14..16].parse::<u64>(),
+                t[17..19].parse::<u64>(),
+            )
+        {
+            secs += hh * 3_600 + mm * 60 + ss;
+        }
+        return Some(Timestamp(secs));
+    }
+    None
+}
+
 /// Imports an `OKF` v0.3 bundle directory into `store`, preserving `type:`, `resource:` URIs,
-/// `generated.by` trust provenance, standard Markdown graph links, and all custom frontmatter keys.
+/// `generated.by` trust provenance, `verified_by` trust tiers, `superseded_by` -> `Supersedes`
+/// hyperedges, standard Markdown graph links, and all custom frontmatter keys.
 pub fn import_okf_bundle(
     store: &mut HypergraphStore,
     manifest: &mut SyncManifest,
@@ -415,6 +945,62 @@ pub fn import_okf_bundle(
     let sync = sync_directory(store, manifest, bundle_dir, now)?;
     let mut resources_bound = 0_usize;
     let mut custom_keys_preserved = 0_usize;
+    let mut edges_wired = sync.edges_wired;
+
+    // Wire `status: deprecated` + `superseded_by:` frontmatter into live `EdgeKind::Supersedes` edges!
+    let mut title_or_file_to_id: BTreeMap<String, NodeId> = BTreeMap::new();
+    let mut deprecations: Vec<(NodeId, String)> = Vec::new();
+    for node in store.nodes() {
+        title_or_file_to_id.insert(node.title.to_ascii_lowercase(), node.id);
+        if let Some(ref loc) = node.source_loc {
+            let clean = loc
+                .split(':')
+                .next()
+                .unwrap_or(loc)
+                .replace('\\', "/")
+                .to_ascii_lowercase();
+            title_or_file_to_id.insert(clean.clone(), node.id);
+            if let Some(base) = Path::new(&clean).file_name().and_then(|s| s.to_str()) {
+                title_or_file_to_id.insert(base.to_string(), node.id);
+            }
+        }
+        if let Some(sup) = node.extra_frontmatter.get("superseded_by") {
+            deprecations.push((node.id, sup.trim().to_ascii_lowercase()));
+        }
+    }
+    for (old_id, sup_target) in deprecations {
+        let base = Path::new(&sup_target)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&sup_target);
+        if let Some(&new_id) = title_or_file_to_id
+            .get(&sup_target)
+            .or_else(|| title_or_file_to_id.get(base))
+            && new_id != old_id
+        {
+            if let Some(old_node) = store.node_mut(old_id) {
+                old_node.status = NodeStatus::Superseded;
+                old_node.temporal.close_valid(now);
+            }
+            if store
+                .add_hyperedge(
+                    EdgeKind::Supersedes,
+                    "okf_superseded_by",
+                    vec![
+                        Participant::new(old_id, ParticipantRole::Older),
+                        Participant::new(new_id, ParticipantRole::Newer),
+                    ],
+                    1.0,
+                    Opinion::default(),
+                    BiTemporal::at(now),
+                )
+                .is_ok()
+            {
+                edges_wired += 1;
+            }
+        }
+    }
+
     for node in store.nodes() {
         if node.status == NodeStatus::Active {
             if node.resource_uri.is_some() {
@@ -427,7 +1013,7 @@ pub fn import_okf_bundle(
         files_imported: sync.files_synced,
         resources_bound,
         custom_keys_preserved,
-        edges_wired: sync.edges_wired,
+        edges_wired,
     })
 }
 
@@ -673,5 +1259,98 @@ fn slugify(raw: &str) -> String {
         trimmed[..40].trim_matches('-').to_string()
     } else {
         trimmed.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::io::crypto_log::{ed25519_verify, hex_to_bytes64};
+    use crate::model::NodeDraft;
+
+    #[test]
+    fn okf_v03_trust_tiers_agent_downgrade_stale_after_attested_computation_and_viz() {
+        let now = Timestamp(1_800_000_000);
+        let mut store = HypergraphStore::new();
+        let mut extra = BTreeMap::new();
+        extra.insert("verified_by".to_string(), "human:alice".to_string());
+        extra.insert(
+            "stale_after".to_string(),
+            "2026-01-01T00:00:00Z".to_string(),
+        );
+        let id = store.insert_raw_node(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Net ARR Definition",
+                "ARR excludes one-time professional services.",
+                now,
+            )
+            .with_okf_type("Metric")
+            .with_extra_frontmatter(extra)
+            .with_trust(SourceTrust::HumanSpec, 0.95),
+        );
+        assert_eq!(
+            derive_okf_trust_tier(store.node(id).expect("n")),
+            OkfTrustTier::HumanReviewed
+        );
+        let (stale, factor) = okf_freshness_factor(store.node(id).expect("n"), now);
+        assert!(stale);
+        assert!(factor < 0.70);
+
+        // Agent edit automatically downgrades HumanReviewed -> AgentModifiedDowngraded!
+        let new_tier =
+            apply_okf_agent_edit_downgrade(&mut store, id, "agent:coder", now).expect("downgrade");
+        assert_eq!(new_tier, OkfTrustTier::AgentModifiedDowngraded);
+        assert_eq!(
+            derive_okf_trust_tier(store.node(id).expect("n")),
+            OkfTrustTier::AgentModifiedDowngraded
+        );
+
+        // Attested Computation contract + Ed25519 receipt verification!
+        let mut ac_extra = BTreeMap::new();
+        ac_extra.insert("runtime".to_string(), "sql".to_string());
+        ac_extra.insert("param.quarter".to_string(), "2026Q4".to_string());
+        let ac_id = store.insert_raw_node(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Quarterly Revenue Rollup",
+                "SELECT SUM(amount) FROM invoices WHERE quarter = '2026Q4';",
+                now,
+            )
+            .with_okf_type("Attested Computation")
+            .with_resource_uri("bigquery://prod/finance/revenue")
+            .with_extra_frontmatter(ac_extra),
+        );
+        let kp = Ed25519Keypair::from_passphrase(b"okf-attested-test-key");
+        let rec = attest_node_computation(
+            &mut store,
+            ac_id,
+            "1245000.00",
+            "process:ci-finance",
+            Some(&kp),
+            now,
+        )
+        .expect("attest");
+        assert!(rec.matched_expected);
+        let sig = hex_to_bytes64(rec.ed25519_signature_hex.as_deref().expect("sig")).expect("b64");
+        assert!(ed25519_verify(
+            &kp.public_key,
+            rec.receipt_sha256.as_bytes(),
+            &sig
+        ));
+        assert_eq!(
+            derive_okf_trust_tier(store.node(ac_id).expect("ac")),
+            OkfTrustTier::MachineConfirmed
+        );
+
+        // Export OKF v0.3 bundle with interactive zero-dep viz.html!
+        let dir =
+            std::env::temp_dir().join(format!("agent_wiki_okf_v03_ut_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let exp = export_okf_bundle_with_viz(&store, &dir, "FinanceOKF", now).expect("export viz");
+        assert!(exp.viz_html_written);
+        let viz = fs::read_to_string(dir.join("viz.html")).expect("read viz");
+        assert!(viz.contains("<svg") && viz.contains("Net ARR Definition"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -15,6 +15,7 @@ pub mod memcube;
 pub mod mermaid;
 pub mod okf;
 pub mod persistence;
+pub mod proxy;
 pub mod session_commit;
 pub mod skill_packager;
 pub mod staging;
@@ -60,10 +61,15 @@ pub use mermaid::{
     render_er_mermaid, render_sequence_mermaid, render_subgraph_mermaid, render_workflow_mermaid,
 };
 pub use okf::{
-    OkfExportReport, OkfImportReport, OkfIssue, OkfIssueSeverity, OkfValidationReport,
-    export_okf_bundle, import_okf_bundle, validate_okf_bundle,
+    AttestedComputationReceipt, AttestedComputationSpec, OkfExportReport, OkfImportReport,
+    OkfIssue, OkfIssueSeverity, OkfTrustAuditEntry, OkfTrustTier, OkfValidationReport,
+    apply_okf_agent_edit_downgrade, attest_node_computation, audit_okf_trust,
+    derive_okf_trust_tier, export_okf_bundle, export_okf_bundle_with_viz, import_okf_bundle,
+    okf_freshness_factor, parse_attested_computation, parse_okf_timestamp, render_okf_viz_html,
+    validate_okf_bundle, verify_attested_computation,
 };
 pub use persistence::{load_full_snapshot, load_snapshot, save_full_snapshot, save_snapshot};
+pub use proxy::{ProxyAction, ProxyConfig, ProxyStats, process_proxy_request, serve_context_proxy};
 pub use session_commit::{
     MemoryDiffOp, SessionCommitReport, SessionTurnInput, commit_session,
     parse_session_transcript_text,

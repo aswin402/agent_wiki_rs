@@ -1,4 +1,4 @@
-//! CLI runner for the 36-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 37-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v0.13.0 (Branch+CoAccess+Mem0)",
+        "AgentWiki v0.14.0 (Charts+Proxy+OKFv0.3+MemOS)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 36-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 37-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -715,5 +715,23 @@ fn main() {
         t36.immutable_lock_memory_history_upsert_noop_and_restore_ok,
         t36.dynamic_criteria_custom_categories_and_schema_export_ok,
         t36.reactive_event_bus_and_v9_persistence_ok
+    );
+
+    let t37 = &summary.track37_v0140_capn_headroom_okf_memos;
+    println!(
+        "\nTRACK 37: v0.14.0 capn-hook + headroom + OKF v0.3 + MemOS Frontier (Charts, Proxy/Align, OKF Attest/Viz, Lifecycle, Priority Scheduler, MemReader)"
+    );
+    println!("{}", "-".repeat(84));
+    println!(
+        "  capn Charts+Worktree+v10:   {} | headroom Align+Diff+Proxy:   {} | OKF v0.3 Trust+Attest+Viz:  {}",
+        t37.capn_hash_pinned_charts_worktree_invalidate_restore_ok,
+        t37.headroom_cache_aligner_live_zone_diff_and_proxy_ok,
+        t37.okf_v03_trust_tiers_downgrade_stale_attested_and_viz_ok
+    );
+    println!(
+        "  MemLifecycle 3-Tier+Pin:    {} | Priority-Budgeted Scheduler: {} | Unified MultiModal Reader:  {}",
+        t37.mem_lifecycle_three_tier_pin_and_immutable_guard_ok,
+        t37.priority_budgeted_mem_scheduler_preemption_ok,
+        t37.unified_mem_reader_multimodal_redact_crush_and_noop_ok
     );
 }

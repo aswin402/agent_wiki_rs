@@ -11,6 +11,8 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
+use crate::ingest::ast_grep::{CstKind, CstTree};
+use crate::io::crypto_log::jcs_canonicalize;
 use crate::io::json::JsonValue;
 use crate::model::node::estimate_tokens;
 
@@ -19,6 +21,8 @@ use crate::model::node::estimate_tokens;
 pub enum ContentType {
     /// Structured JSON array or object payload.
     Json,
+    /// Unified `git diff` / patch payload.
+    Diff,
     /// Multi-line execution, build, test, or server log output.
     Log,
     /// Structured source code (Rust, Python, TS/JS, Go, Java, C#, C/C++).
@@ -33,6 +37,7 @@ impl ContentType {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Json => "json",
+            Self::Diff => "diff",
             Self::Log => "log",
             Self::Code => "code",
             Self::Prose => "prose",
@@ -178,6 +183,7 @@ impl CcrCache {
         } else {
             match content_type {
                 ContentType::Json => crush_json(raw, &cache_key, cfg),
+                ContentType::Diff => crush_diff(raw, &cache_key, cfg),
                 ContentType::Log => crush_log(raw, &cache_key, cfg),
                 ContentType::Code => crush_code(raw, &cache_key, cfg),
                 ContentType::Prose => crush_prose(raw, &cache_key, cfg),
@@ -284,6 +290,19 @@ pub fn detect_content_type(raw: &str) -> ContentType {
     }
 
     let lines: Vec<&str> = raw.lines().take(60).collect();
+    let diff_signals = lines
+        .iter()
+        .filter(|l| {
+            l.starts_with("diff --git ")
+                || l.starts_with("--- a/")
+                || l.starts_with("+++ b/")
+                || l.starts_with("@@ -")
+        })
+        .count();
+    if diff_signals >= 2 {
+        return ContentType::Diff;
+    }
+
     let mut code_signals = 0_usize;
     let mut log_signals = 0_usize;
     for line in &lines {
@@ -584,14 +603,81 @@ fn crush_log(raw: &str, cache_key: &str, cfg: &CompressConfig) -> (String, usize
     (out, anomalies)
 }
 
-/// Structural Source-Code Skeleton `SmartCrusher`: keeps imports, docs, types, public signatures,
-/// and error/return statements while collapsing long function bodies with exact line markers.
-fn crush_code(raw: &str, cache_key: &str, cfg: &CompressConfig) -> (String, usize) {
+/// Unified Diff `SmartCrusher`: keeps file headers, hunk coordinates, and changed (`+`/`-`)
+/// lines while collapsing unchanged boilerplate context with exact line ranges + `cache_key`.
+fn crush_diff(raw: &str, cache_key: &str, cfg: &CompressConfig) -> (String, usize) {
     let lines: Vec<&str> = raw.lines().collect();
     let focus_terms = query_terms(cfg.query_focus.as_deref());
     let mut out = format!(
-        "[SmartCrusher Code Skeleton: {} lines; retrieve full via `{cache_key}`]\n",
+        "[SmartCrusher Diff: {} lines; retrieve full via `{cache_key}`]\n",
         lines.len()
+    );
+    let mut anomalies = 0_usize;
+    let mut budget_used = 24_usize;
+    let mut omitted_ctx = 0_usize;
+
+    for &line in &lines {
+        let is_header = line.starts_with("diff --git ")
+            || line.starts_with("--- ")
+            || line.starts_with("+++ ")
+            || line.starts_with("@@ ");
+        let is_change = (line.starts_with('+') && !line.starts_with("+++"))
+            || (line.starts_with('-') && !line.starts_with("---"));
+        let is_anom = is_anomaly_log_line(line);
+        if is_anom {
+            anomalies += 1;
+        }
+        let is_focus = !focus_terms.is_empty() && text_matches_terms(line, &focus_terms);
+        let cost = estimate_tokens(line);
+
+        if is_header
+            || is_anom
+            || is_focus
+            || (is_change && budget_used + cost <= cfg.target_max_tokens.saturating_mul(2))
+        {
+            if omitted_ctx > 0 {
+                let _ = writeln!(
+                    out,
+                    "  ... [{omitted_ctx} unchanged context lines omitted; `{cache_key}`]"
+                );
+                omitted_ctx = 0;
+            }
+            let _ = writeln!(out, "{line}");
+            budget_used += cost;
+        } else {
+            omitted_ctx += 1;
+        }
+    }
+    if omitted_ctx > 0 {
+        let _ = writeln!(
+            out,
+            "  ... [{omitted_ctx} unchanged context lines omitted; `{cache_key}`]"
+        );
+    }
+    (out, anomalies)
+}
+
+/// CST-Aware Source-Code Skeleton `SmartCrusher`: combines pure-`std` `ast-grep` CST
+/// (`FunctionDecl`/`TypeDecl` spans) with imports, docs, and anomaly/focus lines while
+/// collapsing long implementation bodies with exact line markers.
+fn crush_code(raw: &str, cache_key: &str, cfg: &CompressConfig) -> (String, usize) {
+    let lines: Vec<&str> = raw.lines().collect();
+    let focus_terms = query_terms(cfg.query_focus.as_deref());
+    let is_py = raw.lines().any(|l| l.trim_start().starts_with("def "));
+    let cst = CstTree::parse(raw, is_py);
+    let mut cst_decl_lines: BTreeSet<usize> = BTreeSet::new();
+    for node in &cst.nodes {
+        if matches!(node.kind, CstKind::FunctionDecl | CstKind::TypeDecl) {
+            cst_decl_lines.insert(node.line.saturating_sub(1));
+        }
+    }
+    let mut out = format!(
+        "[SmartCrusher CST Code Skeleton: {} lines, {} decls; retrieve full via `{cache_key}`]\n",
+        lines.len(),
+        cst.nodes
+            .iter()
+            .filter(|n| matches!(n.kind, CstKind::FunctionDecl | CstKind::TypeDecl))
+            .count()
     );
     let mut anomalies = 0_usize;
     let mut omitted_start: Option<usize> = None;
@@ -600,6 +686,7 @@ fn crush_code(raw: &str, cache_key: &str, cfg: &CompressConfig) -> (String, usiz
         let t = line.trim();
         let keep = idx < cfg.keep_head
             || idx >= lines.len().saturating_sub(cfg.keep_tail)
+            || cst_decl_lines.contains(&idx)
             || t.starts_with("//!")
             || t.starts_with("///")
             || t.starts_with("use ")
@@ -938,6 +1025,288 @@ fn json_matches_terms(val: &JsonValue, terms: &[String]) -> bool {
     text_matches_terms(&val.to_json_string(), terms)
 }
 
+/// Configuration for `headroom`-inspired Tool-Schema `CacheAligner` and Live-Zone-Only
+/// conversation/tool-message compression (`align_and_compress_llm_request`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlignContextConfig {
+    /// Number of trailing messages in the "live zone" eligible for tool-output compression;
+    /// all earlier prefix messages stay 100% byte-identical to protect provider KV caches (default `4`).
+    pub live_zone_tail_messages: usize,
+    /// Normalize volatile ISO timestamps & UUIDs inside system/prefix prompts (default `true`).
+    pub stabilize_system_prefix: bool,
+    /// Sort `tools[]` alphabetically by canonical tool name and canonicalize JSON keys via RFC 8785 JCS (default `true`).
+    pub sort_tools_canonical: bool,
+    /// Underlying `SmartCrusher` settings applied to bulky live-zone tool outputs.
+    pub compress_cfg: CompressConfig,
+}
+
+impl Default for AlignContextConfig {
+    fn default() -> Self {
+        Self {
+            live_zone_tail_messages: 4,
+            stabilize_system_prefix: true,
+            sort_tools_canonical: true,
+            compress_cfg: CompressConfig::default(),
+        }
+    }
+}
+
+/// Auditable result of [`align_and_compress_llm_request`].
+#[derive(Debug, Clone)]
+pub struct AlignedRequestReport {
+    /// Aligned & live-zone-compressed request JSON.
+    pub aligned_json: JsonValue,
+    /// Deterministic RFC 8785 JCS canonical JSON string ready to forward upstream.
+    pub canonical_body: String,
+    /// Estimated token count before alignment/compression.
+    pub raw_tokens: usize,
+    /// Estimated token count after alignment/compression.
+    pub aligned_tokens: usize,
+    /// Tokens saved in the live zone.
+    pub tokens_saved: usize,
+    /// Number of tool definitions deterministically sorted.
+    pub tools_sorted: usize,
+    /// Number of volatile timestamps/UUIDs stabilized in the system prefix.
+    pub volatile_tokens_stabilized: usize,
+    /// Leading prefix messages left 100% byte-identical for KV-cache prefix stability.
+    pub prefix_messages_untouched: usize,
+    /// Trailing live-zone messages compressed via `SmartCrusher` + `CCR`.
+    pub live_zone_messages_compressed: usize,
+    /// Reversible `ccr_<hex>` keys created for any compressed tool outputs.
+    pub ccr_keys: Vec<String>,
+}
+
+/// Applies `headroom`-style Tool-Schema `CacheAligner` + System-Prefix Volatility Stabilization +
+/// Live-Zone-Only Tool-Result Compression to an `OpenAI` or Anthropic JSON chat-completion payload.
+///
+/// Crucially, messages strictly before the trailing `live_zone_tail_messages` window are NEVER
+/// mutated, preserving byte-exact provider KV-cache prefixes across multi-turn agent loops!
+pub fn align_and_compress_llm_request(
+    req_json: &JsonValue,
+    ccr: &mut CcrCache,
+    cfg: &AlignContextConfig,
+) -> AlignedRequestReport {
+    let raw_str = req_json.to_json_string();
+    let raw_tokens = estimate_tokens(&raw_str);
+
+    let JsonValue::Object(mut root) = req_json.clone() else {
+        let canonical_body = jcs_canonicalize(req_json);
+        return AlignedRequestReport {
+            aligned_json: req_json.clone(),
+            canonical_body,
+            raw_tokens,
+            aligned_tokens: raw_tokens,
+            tokens_saved: 0,
+            tools_sorted: 0,
+            volatile_tokens_stabilized: 0,
+            prefix_messages_untouched: 0,
+            live_zone_messages_compressed: 0,
+            ccr_keys: Vec::new(),
+        };
+    };
+
+    let mut tools_sorted = 0_usize;
+    let mut volatile_tokens_stabilized = 0_usize;
+    let mut prefix_messages_untouched = 0_usize;
+    let mut live_zone_messages_compressed = 0_usize;
+    let mut ccr_keys = Vec::new();
+
+    // 1. Deterministic Tool-Schema Canonicalization (supports Anthropic & OpenAI tool shapes).
+    if cfg.sort_tools_canonical
+        && let Some(JsonValue::Array(tools)) = root.get_mut("tools")
+        && tools.len() > 1
+    {
+        tools.sort_by_key(tool_sort_name);
+        tools_sorted = tools.len();
+    }
+
+    // 2. Stabilize volatile timestamps/UUIDs inside top-level Anthropic `system` string/blocks.
+    if cfg.stabilize_system_prefix
+        && let Some(sys_val) = root.get_mut("system")
+    {
+        volatile_tokens_stabilized += stabilize_json_strings(sys_val);
+    }
+
+    // 3. Process `messages[]`: protect cached prefix, compress ONLY trailing live-zone tool outputs!
+    if let Some(JsonValue::Array(msgs)) = root.get_mut("messages") {
+        let total = msgs.len();
+        let live_start = total.saturating_sub(cfg.live_zone_tail_messages.max(1));
+
+        for (idx, msg) in msgs.iter_mut().enumerate() {
+            let role = msg
+                .field("role")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+
+            // Stabilize system prompt volatility in OpenAI format (`role == "system"`).
+            if role == "system" && cfg.stabilize_system_prefix {
+                if let JsonValue::Object(map) = msg
+                    && let Some(content) = map.get_mut("content")
+                {
+                    volatile_tokens_stabilized += stabilize_json_strings(content);
+                }
+                prefix_messages_untouched += 1;
+                continue;
+            }
+
+            // Strictly preserve cached conversation prefix turns byte-identically!
+            if idx < live_start {
+                prefix_messages_untouched += 1;
+                continue;
+            }
+
+            // Live zone: compress bulky tool results (`role == "tool"` or Anthropic `tool_result` blocks).
+            let mut compressed_here = false;
+            if let JsonValue::Object(map) = msg
+                && let Some(content) = map.get_mut("content")
+            {
+                match content {
+                    JsonValue::String(s)
+                        if (role == "tool" || role == "function")
+                            && estimate_tokens(s) > cfg.compress_cfg.target_max_tokens =>
+                    {
+                        let out = ccr.compress(s, &cfg.compress_cfg);
+                        if out.savings_ratio > 0.05 {
+                            *s = out.text;
+                            ccr_keys.push(out.cache_key);
+                            compressed_here = true;
+                        }
+                    }
+                    JsonValue::Array(blocks) => {
+                        for blk in blocks.iter_mut() {
+                            if let JsonValue::Object(bmap) = blk
+                                && bmap.get("type").and_then(JsonValue::as_str)
+                                    == Some("tool_result")
+                                && let Some(JsonValue::String(s)) = bmap.get_mut("content")
+                                && estimate_tokens(s) > cfg.compress_cfg.target_max_tokens
+                            {
+                                let out = ccr.compress(s, &cfg.compress_cfg);
+                                if out.savings_ratio > 0.05 {
+                                    *s = out.text;
+                                    ccr_keys.push(out.cache_key);
+                                    compressed_here = true;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if compressed_here {
+                live_zone_messages_compressed += 1;
+            }
+        }
+    }
+
+    let aligned_json = JsonValue::Object(root);
+    let canonical_body = jcs_canonicalize(&aligned_json);
+    let aligned_tokens = estimate_tokens(&canonical_body);
+    let tokens_saved = raw_tokens.saturating_sub(aligned_tokens);
+
+    AlignedRequestReport {
+        aligned_json,
+        canonical_body,
+        raw_tokens,
+        aligned_tokens,
+        tokens_saved,
+        tools_sorted,
+        volatile_tokens_stabilized,
+        prefix_messages_untouched,
+        live_zone_messages_compressed,
+        ccr_keys,
+    }
+}
+
+fn tool_sort_name(v: &JsonValue) -> String {
+    if let Some(name) = v.field("name").and_then(JsonValue::as_str) {
+        return name.to_string();
+    }
+    if let Some(name) = v
+        .field("function")
+        .and_then(|f| f.field("name"))
+        .and_then(JsonValue::as_str)
+    {
+        return name.to_string();
+    }
+    String::new()
+}
+
+fn stabilize_json_strings(val: &mut JsonValue) -> usize {
+    match val {
+        JsonValue::String(s) => {
+            let (clean, count) = stabilize_volatile_tokens(s);
+            if count > 0 {
+                *s = clean;
+            }
+            count
+        }
+        JsonValue::Array(arr) => arr.iter_mut().map(stabilize_json_strings).sum(),
+        JsonValue::Object(map) => map.values_mut().map(stabilize_json_strings).sum(),
+        _ => 0,
+    }
+}
+
+/// Replaces volatile ISO-8601 timestamps (`YYYY-MM-DDTHH:MM:SS...`) and UUIDs (`8-4-4-4-12` hex)
+/// inside static system prompts with canonical `<TS>` / `<UUID>` markers to prevent KV-cache churn.
+#[must_use]
+pub fn stabilize_volatile_tokens(raw: &str) -> (String, usize) {
+    let mut out = String::with_capacity(raw.len());
+    let mut replaced = 0_usize;
+    let bytes = raw.as_bytes();
+    let mut i = 0_usize;
+
+    while i < bytes.len() {
+        // Check ISO-8601 timestamp: `YYYY-MM-DDTHH:MM:SS` (+ optional fractional/Z/offset).
+        if i + 19 <= bytes.len()
+            && bytes[i..i + 4].iter().all(u8::is_ascii_digit)
+            && bytes[i + 4] == b'-'
+            && bytes[i + 5..i + 7].iter().all(u8::is_ascii_digit)
+            && bytes[i + 7] == b'-'
+            && bytes[i + 8..i + 10].iter().all(u8::is_ascii_digit)
+            && matches!(bytes[i + 10], b'T' | b' ')
+            && bytes[i + 11..i + 13].iter().all(u8::is_ascii_digit)
+            && bytes[i + 13] == b':'
+            && bytes[i + 14..i + 16].iter().all(u8::is_ascii_digit)
+            && bytes[i + 16] == b':'
+            && bytes[i + 17..i + 19].iter().all(u8::is_ascii_digit)
+        {
+            let mut end = i + 19;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_digit()
+                    || matches!(bytes[end], b'.' | b'Z' | b'+' | b'-' | b':'))
+            {
+                end += 1;
+            }
+            out.push_str("<TS>");
+            replaced += 1;
+            i = end;
+            continue;
+        }
+        // Check UUID: `8-4-4-4-12` hex digits.
+        if i + 36 <= bytes.len()
+            && bytes[i + 8] == b'-'
+            && bytes[i + 13] == b'-'
+            && bytes[i + 18] == b'-'
+            && bytes[i + 23] == b'-'
+            && bytes[i..i + 8].iter().all(u8::is_ascii_hexdigit)
+            && bytes[i + 9..i + 13].iter().all(u8::is_ascii_hexdigit)
+            && bytes[i + 14..i + 18].iter().all(u8::is_ascii_hexdigit)
+            && bytes[i + 19..i + 23].iter().all(u8::is_ascii_hexdigit)
+            && bytes[i + 24..i + 36].iter().all(u8::is_ascii_hexdigit)
+        {
+            out.push_str("<UUID>");
+            replaced += 1;
+            i += 36;
+            continue;
+        }
+        let ch = raw[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    (out, replaced)
+}
+
 fn sanitize_cache_key(key: &str) -> Option<String> {
     if key.starts_with("ccr_") && key.len() == 20 && key[4..].chars().all(|c| c.is_ascii_hexdigit())
     {
@@ -1010,5 +1379,121 @@ mod tests {
         assert!(out.savings_ratio > 0.75);
         assert!(out.text.contains("panicked on shard 4"));
         assert!(out.text.contains("repeated"));
+    }
+
+    #[test]
+    fn diff_compressor_and_live_zone_cache_aligner_preserve_prefix_and_sort_tools() {
+        use std::fmt::Write as _;
+
+        let mut diff = String::from(
+            "diff --git a/src/auth.rs b/src/auth.rs\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1,60 +1,62 @@\n",
+        );
+        for i in 0..80 {
+            let _ = writeln!(diff, " unchanged context line number {i} with padding text");
+        }
+        diff.push_str("-    let ok = true;\n+    let ok = verify_sig(tok); // ERROR guard\n");
+        let mut ccr = CcrCache::new();
+        let dout = ccr.compress(
+            &diff,
+            &CompressConfig {
+                target_max_tokens: 80,
+                ..CompressConfig::default()
+            },
+        );
+        assert_eq!(dout.content_type, ContentType::Diff);
+        assert!(dout.savings_ratio > 0.55);
+        assert!(dout.text.contains("verify_sig(tok)"));
+
+        // Live-Zone-Only + Tool-Schema CacheAligner across 2 requests with different timestamps/tool orders!
+        let mut big_log = String::new();
+        for i in 0..90 {
+            let _ = writeln!(
+                big_log,
+                "[2026-12-21T10:00:{i:02}Z] INFO healthy worker tick {i}"
+            );
+        }
+        big_log.push_str("[2026-12-21T10:01:30Z] ERROR shard 7 deadlock\n");
+
+        let req_a = JsonValue::object(vec![
+            (
+                "system",
+                JsonValue::String(
+                    "Clock 2026-12-21T10:00:01Z req 12345678-1234-1234-1234-123456789abc"
+                        .to_string(),
+                ),
+            ),
+            (
+                "tools",
+                JsonValue::Array(vec![
+                    JsonValue::object(vec![("name", JsonValue::String("z_tool".to_string()))]),
+                    JsonValue::object(vec![("name", JsonValue::String("a_tool".to_string()))]),
+                ]),
+            ),
+            (
+                "messages",
+                JsonValue::Array(vec![
+                    JsonValue::object(vec![
+                        ("role", JsonValue::String("user".to_string())),
+                        ("content", JsonValue::String("old turn 1".to_string())),
+                    ]),
+                    JsonValue::object(vec![
+                        ("role", JsonValue::String("tool".to_string())),
+                        (
+                            "content",
+                            JsonValue::String(
+                                "old cached tool output must stay untouched".to_string(),
+                            ),
+                        ),
+                    ]),
+                    JsonValue::object(vec![
+                        ("role", JsonValue::String("assistant".to_string())),
+                        ("content", JsonValue::String("ack".to_string())),
+                    ]),
+                    JsonValue::object(vec![
+                        ("role", JsonValue::String("user".to_string())),
+                        ("content", JsonValue::String("check logs".to_string())),
+                    ]),
+                    JsonValue::object(vec![
+                        ("role", JsonValue::String("tool".to_string())),
+                        ("content", JsonValue::String(big_log.clone())),
+                    ]),
+                ]),
+            ),
+        ]);
+        let req_b = JsonValue::object(vec![
+            (
+                "system",
+                JsonValue::String(
+                    "Clock 2026-12-21T19:45:59Z req aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+                        .to_string(),
+                ),
+            ),
+            (
+                "tools",
+                JsonValue::Array(vec![
+                    JsonValue::object(vec![("name", JsonValue::String("a_tool".to_string()))]),
+                    JsonValue::object(vec![("name", JsonValue::String("z_tool".to_string()))]),
+                ]),
+            ),
+            ("messages", req_a.field("messages").cloned().expect("msgs")),
+        ]);
+
+        let cfg = AlignContextConfig {
+            live_zone_tail_messages: 2,
+            ..AlignContextConfig::default()
+        };
+        let ra = align_and_compress_llm_request(&req_a, &mut ccr, &cfg);
+        let rb = align_and_compress_llm_request(&req_b, &mut ccr, &cfg);
+        assert_eq!(ra.canonical_body, rb.canonical_body);
+        assert_eq!(ra.tools_sorted, 2);
+        assert_eq!(ra.volatile_tokens_stabilized, 2);
+        assert_eq!(ra.prefix_messages_untouched, 3);
+        assert_eq!(ra.live_zone_messages_compressed, 1);
+        assert!(
+            ra.canonical_body
+                .contains("old cached tool output must stay untouched")
+        );
+        assert!(ra.canonical_body.contains("shard 7 deadlock"));
+        assert!(ra.tokens_saved > 100);
     }
 }

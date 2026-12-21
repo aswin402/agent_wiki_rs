@@ -9,10 +9,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use agent_wiki_rs::AgentWiki;
 use agent_wiki_rs::evolve::{
     AbEvalConfig, AutoTuneConfig, CheckKind, DistillConfig, DreamConfig, DriftConfig,
-    FileBackRequest, GraphShapePolicy, InstinctConfig, LintConfig, LiveAbConfig, PrivacyConfig,
-    RagasEvalInput, ReferenceSession, SchedulerConfig, SkillEvalCase, SkillOptConfig,
-    SleepCycleConfig, SubprocessDistillConfig, TestsetGenConfig, TraceStep, VerificationCheck,
-    accept_distilled_skill, active_instincts_for_project, check_answer_leakage,
+    FileBackRequest, GraphShapePolicy, InstinctConfig, LifecycleConfig, LintConfig, LiveAbConfig,
+    PrivacyConfig, RagasEvalInput, ReferenceSession, SchedulerConfig, SkillEvalCase,
+    SkillOptConfig, SleepCycleConfig, SubprocessDistillConfig, TestsetGenConfig, TraceStep,
+    VerificationCheck, accept_distilled_skill, active_instincts_for_project, check_answer_leakage,
     draft_skill_from_reference, extract_reference_from_episode, extract_reference_from_jsonl,
     filter_self_validating_checks, parse_eval_suite_json, parse_live_ab_manifest_json,
     parse_paired_observations_json, parse_swebench_tasks_json, run_subprocess_distillation_loop,
@@ -23,26 +23,26 @@ use agent_wiki_rs::graph::{
     git_changed_files,
 };
 use agent_wiki_rs::ingest::{
-    ChunkerConfig, CstKind, MerkleFileLeaf, MerkleTree, parse_ast_rules_yaml,
+    ChunkerConfig, CstKind, MemReadConfig, MerkleFileLeaf, MerkleTree, parse_ast_rules_yaml,
     render_ast_matches_markdown, scan_directory_ast_rules,
 };
 use agent_wiki_rs::io::{
-    Ed25519Keypair, HarnessTarget, JsonValue, MemCubeExportConfig, PreCompactRequest,
+    Ed25519Keypair, HarnessTarget, JsonValue, MemCubeExportConfig, PreCompactRequest, ProxyConfig,
     SkillPackageConfig, SkillPackageTarget, StagedFile, ToolObservation, WalOp, WatchConfig,
     WatchState, WikiVerbosity, generate_harness_hooks_config, generate_mcp_server_config,
     hash_to_hex, hook_observe, hook_pre_compact, hook_session_end_with_observations,
     hook_session_start, list_staged_proposals, parse_session_transcript_text, run_mcp_stdio,
-    serve_web_ui, wal_path_for, watch_loop,
+    serve_context_proxy, serve_web_ui, wal_path_for, watch_loop,
 };
 use agent_wiki_rs::model::{
     AccessVisibility, BlockEditOp, BlockVisibility, ClaimKey, CoreMemoryBlock,
-    DEFAULT_BLOCK_CHAR_LIMIT, EpisodeId, NodeDraft, NodeId, NodeKind, OntologySchema,
+    DEFAULT_BLOCK_CHAR_LIMIT, EpisodeId, MemoryTier, NodeDraft, NodeId, NodeKind, OntologySchema,
     ResolutionTier, SourceTrust, Timestamp,
 };
 use agent_wiki_rs::retrieval::{
-    CompressConfig, DeepResearchConfig, GraphRagConfig, GraphRagMode, LeannConfig,
-    LeannSearchConfig, MemR3Config, MetadataFilter, Model2VecModel, PageIndexTree, QueryRequest,
-    RetrievalCriteria, SessionSearchConfig, StructuredExportSchema, TurboBitWidth,
+    AlignContextConfig, CompressConfig, DeepResearchConfig, GraphRagConfig, GraphRagMode,
+    LeannConfig, LeannSearchConfig, MemR3Config, MetadataFilter, Model2VecModel, PageIndexTree,
+    QueryRequest, RetrievalCriteria, SessionSearchConfig, StructuredExportSchema, TurboBitWidth,
     TurboQuantConfig, VfsSearchConfig, render_session_hits_markdown,
 };
 
@@ -1169,15 +1169,21 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 .filter(|a| !a.starts_with("--"))
                 .map_or("./okf_bundle", String::as_str);
             let name = flag_value(&args, "--name").unwrap_or("AgentWiki");
+            let with_viz = args.iter().any(|a| a == "--viz");
             let wiki = load_or_new(&db_path)?;
-            let rep = wiki.export_okf(out_dir, name, now_ts())?;
+            let rep = if with_viz {
+                wiki.export_okf_with_viz(out_dir, name, now_ts())?
+            } else {
+                wiki.export_okf(out_dir, name, now_ts())?
+            };
             println!(
-                "Exported OKF v0.3 bundle to '{}': concepts={}, indexes={}, resource_uris={}, graph_links={}",
+                "Exported OKF v0.3 bundle to '{}': concepts={}, indexes={}, resource_uris={}, graph_links={}, viz_html={}",
                 out_dir,
                 rep.concept_files_written,
                 rep.index_files_written,
                 rep.resource_uris_exported,
-                rep.graph_links_emitted
+                rep.graph_links_emitted,
+                rep.viz_html_written
             );
         }
         "okf-validate" => {
@@ -3411,6 +3417,232 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 );
             }
         }
+        "chart" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki chart <question> --files f1,f2 [--details <text>] [--symbols s1,s2] [--dir <root>]"
+                );
+                process::exit(2);
+            }
+            let workspace = flag_value(&args[2..], "--dir").unwrap_or(".");
+            let files: Vec<String> = flag_value(&args[2..], "--files")
+                .unwrap_or("")
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let details = flag_value(&args[2..], "--details").unwrap_or("");
+            let symbols: Vec<String> = flag_value(&args[2..], "--symbols")
+                .unwrap_or("")
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let tags: Vec<String> = flag_value(&args[2..], "--tags")
+                .unwrap_or("")
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let mut wiki = load_or_new(&db_path)?;
+            let ch = wiki.chart_discovery(
+                workspace,
+                &args[1],
+                &files,
+                details,
+                &symbols,
+                tags,
+                now_ts(),
+            )?;
+            wiki.save(&db_path)?;
+            println!(
+                "Charted `{}` ({} hash-pinned backing file(s), {} linked node(s))",
+                ch.id,
+                ch.backing_files.len(),
+                ch.linked_nodes.len()
+            );
+        }
+        "chart-ask" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki chart-ask <query> [--dir <root>] [--top-k N] [--symbol-intact] [--jsonl]"
+                );
+                process::exit(2);
+            }
+            let workspace = flag_value(&args[2..], "--dir").unwrap_or(".");
+            let top_k = flag_value(&args[2..], "--top-k")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(5);
+            let allow_sym = args.iter().any(|a| a == "--symbol-intact");
+            let as_jsonl = args.iter().any(|a| a == "--jsonl");
+            let mut wiki = load_or_new(&db_path)?;
+            let res = wiki.ask_charts(workspace, &args[1], top_k, allow_sym);
+            if !res.hits.is_empty() {
+                let _ = wiki.save(&db_path);
+            }
+            if as_jsonl {
+                print!("{}", res.jsonl);
+            } else {
+                print!("{}", res.rendered);
+            }
+            if res.hits.is_empty() {
+                process::exit(1);
+            }
+        }
+        "chart-prune" => {
+            let workspace = flag_value(&args[1..], "--dir").unwrap_or(".");
+            let allow_sym = args.iter().any(|a| a == "--symbol-intact");
+            let mut wiki = load_or_new(&db_path)?;
+            let pruned = wiki.prune_stale_charts(workspace, allow_sym);
+            wiki.save(&db_path)?;
+            println!(
+                "Pruned {pruned} stale chart(s); {} fresh chart(s) remaining.",
+                wiki.store.charts().len()
+            );
+        }
+        "align-request" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki align-request <request.json> [--live-tail N]");
+                process::exit(2);
+            }
+            let raw = fs::read_to_string(&args[1])?;
+            let val = JsonValue::parse(&raw)?;
+            let tail = flag_value(&args[2..], "--live-tail")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(4);
+            let mut wiki = load_or_new(&db_path)?;
+            let rep = wiki.align_llm_request(
+                &val,
+                &AlignContextConfig {
+                    live_zone_tail_messages: tail,
+                    ..AlignContextConfig::default()
+                },
+            );
+            println!(
+                "Aligned LLM Request: raw={}t -> aligned={}t (saved={}t, tools_sorted={}, volatile_stabilized={}, prefix_untouched={}, live_compressed={})",
+                rep.raw_tokens,
+                rep.aligned_tokens,
+                rep.tokens_saved,
+                rep.tools_sorted,
+                rep.volatile_tokens_stabilized,
+                rep.prefix_messages_untouched,
+                rep.live_zone_messages_compressed
+            );
+        }
+        "proxy" => {
+            let port = flag_value(&args[1..], "--port").unwrap_or("8787");
+            let upstream = flag_value(&args[1..], "--upstream").unwrap_or("http://127.0.0.1:11434");
+            let bind_addr = format!("127.0.0.1:{port}");
+            println!(
+                "Starting AgentWiki transparent headroom context proxy on http://{bind_addr} -> {upstream}"
+            );
+            let mut wiki = load_or_new(&db_path)?;
+            serve_context_proxy(
+                &ProxyConfig {
+                    bind_addr,
+                    upstream_base_url: upstream.to_string(),
+                    ..ProxyConfig::default()
+                },
+                &mut wiki.ccr,
+            )?;
+        }
+        "okf-attest" => {
+            let sub = args.get(1).map_or("audit", String::as_str);
+            let mut wiki = load_or_new(&db_path)?;
+            if sub == "attest" {
+                if args.len() < 4 {
+                    eprintln!(
+                        "Usage: agent-wiki okf-attest attest <node_id> <actual_output> [--attester <id>] [--key <secret>]"
+                    );
+                    process::exit(2);
+                }
+                let nid = NodeId(
+                    args[2]
+                        .strip_prefix('n')
+                        .or_else(|| args[2].strip_prefix('N'))
+                        .unwrap_or(&args[2])
+                        .parse::<u64>()
+                        .unwrap_or(0),
+                );
+                let attester =
+                    flag_value(&args[4..], "--attester").unwrap_or("process:cli-verifier");
+                let kp = flag_value(&args[4..], "--key")
+                    .map(|k| Ed25519Keypair::from_passphrase(k.as_bytes()));
+                let rec =
+                    wiki.attest_okf_computation(nid, &args[3], attester, kp.as_ref(), now_ts())?;
+                wiki.save(&db_path)?;
+                println!(
+                    "OKF Attested `{}`: matched={}, sha256={}, by={}",
+                    rec.name, rec.matched_expected, rec.receipt_sha256, rec.attested_by
+                );
+            } else if sub == "downgrade" {
+                if args.len() < 3 {
+                    eprintln!("Usage: agent-wiki okf-attest downgrade <node_id> [--agent <id>]");
+                    process::exit(2);
+                }
+                let nid = NodeId(
+                    args[2]
+                        .strip_prefix('n')
+                        .or_else(|| args[2].strip_prefix('N'))
+                        .unwrap_or(&args[2])
+                        .parse::<u64>()
+                        .unwrap_or(0),
+                );
+                let agent = flag_value(&args[3..], "--agent").unwrap_or("agent:cli");
+                let tier = wiki.downgrade_okf_agent_edit(nid, agent, now_ts())?;
+                wiki.save(&db_path)?;
+                println!("OKF trust tier for `{nid}` downgraded -> {}", tier.as_str());
+            } else {
+                let entries = wiki.audit_okf_trust(now_ts());
+                println!("OKF v0.3 Trust Audit ({} active concepts):", entries.len());
+                for e in entries.iter().take(25) {
+                    println!(
+                        "  {} {:<24} stale={:<5} — {}",
+                        e.node_id,
+                        e.trust_tier.as_str(),
+                        e.is_stale,
+                        e.title
+                    );
+                }
+            }
+        }
+        "lifecycle" => {
+            let no_pin = args.iter().any(|a| a == "--no-pin");
+            let mut wiki = load_or_new(&db_path)?;
+            let rep = wiki.run_lifecycle(
+                LifecycleConfig {
+                    pin_l3_core_block: !no_pin,
+                    ..LifecycleConfig::default()
+                },
+                now_ts(),
+            );
+            wiki.save(&db_path)?;
+            print!("{}", rep.rendered);
+        }
+        "mem-read" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki mem-read <file_or_text> [--title <t>] [--project <p>] [--tier working_l1|long_term_l2|activation_l3]"
+                );
+                process::exit(2);
+            }
+            let mut cfg = MemReadConfig::default();
+            if let Some(p) = flag_value(&args[2..], "--project") {
+                cfg.project_scope = Some(p.to_string());
+            }
+            if let Some(t) = flag_value(&args[2..], "--tier") {
+                cfg.initial_tier = MemoryTier::parse_str(t);
+            }
+            let mut wiki = load_or_new(&db_path)?;
+            let rep = if std::path::Path::new(&args[1]).is_file() {
+                wiki.mem_read_file(&args[1], &cfg, now_ts())?
+            } else {
+                let title = flag_value(&args[2..], "--title").unwrap_or("MemReader Note");
+                wiki.mem_read_text(title, &args[1], &cfg, now_ts())?
+            };
+            wiki.save(&db_path)?;
+            print!("{}", rep.rendered);
+        }
         "mcp" => {
             let mut wiki = load_with_local_model(&db_path)?;
             run_mcp_stdio(
@@ -3526,7 +3758,15 @@ fn print_usage() {
            compress <file> [--max-tokens N] [--query <focus>]        SmartCrusher JSON/log/code compressor + reversible CCR cache\n  \
            ccr-get <ccr_key> [--filter <text>]                       Reversibly recover original payload from CCR hash store\n  \
            dox <compile|resolve|verify> [...]                        Hierarchical AGENTS.md DOX contracts & compliance gate\n  \
-           okf-export [dir] [--name <title>]                         Export Git-native Google Cloud OKF v0.3 knowledge bundle\n  \
+           okf-export [dir] [--name <title>] [--viz]                 Export Git-native Google Cloud OKF v0.3 knowledge bundle (+ optional interactive viz.html)\n  \
+           okf-attest <audit|attest|downgrade> [...]                 Audit OKF v0.3 trust tiers, verify Attested Computation receipts, or apply edit downgrade\n  \
+           chart <question> --files f1,f2 [--details <d>] [--symbols s] Pin hash-verified navigational codebase chart (capn-hook, Git-worktree portable)\n  \
+           chart-ask <query> [--dir <root>] [--symbol-intact]        Recall verified hash-pinned charts (auto-invalidates on file edit, auto-restores on revert)\n  \
+           chart-prune [--dir <root>]                                Prune stale navigational charts whose backing files no longer match\n  \
+           align-request <request.json> [--live-tail N]              Apply headroom Tool-Schema CacheAligner + Live-Zone-Only tool-output compression\n  \
+           proxy [--port 8787] [--upstream http://127.0.0.1:11434]   Run transparent local HTTP/1.1 LLM context-compression & KV-cache alignment proxy\n  \
+           lifecycle [--no-pin]                                      Run MemOS 3-tier MemLifecycle sweep (WorkingL1 <-> LongTermL2 <-> ActivationL3 + L3 pin)\n  \
+           mem-read <file_or_text> [--title <t>] [--tier <tier>]     Unified multi-modal MemReader front door (redact -> SmartCrusher -> upsert -> queue)\n  \
            okf-validate <bundle_dir>                                 Validate OKF v0.3 conformance (type, index.md, links, URIs)\n  \
            okf-import <bundle_dir>                                   Import OKF v0.3 bundle preserving resources & custom keys\n  \
            research <query> [--file-back] [budget]                   Run 3-pass DeepResearch with file:line citations & Mermaid\n  \
@@ -3554,7 +3794,7 @@ fn print_usage() {
            compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (drift, how-to guides, llms.txt, static HTML)\n  \
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (72 tools + Branch/Merge + CoAccess + Criteria + Upsert + Events)\n\n\
-         Run `forge run --release --bin agent-wiki-bench` for the 36-track benchmark suite."
+           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (80 tools + Charts + Align/Proxy + OKF v0.3 + Lifecycle + MemReader)\n\n\
+         Run `forge run --release --bin agent-wiki-bench` for the 37-track benchmark suite."
     );
 }

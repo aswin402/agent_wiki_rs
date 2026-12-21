@@ -11,15 +11,16 @@ use crate::evolve::{
     PreferenceEntry, RejectedEdit,
 };
 use crate::graph::{
-    BranchSnapshot, CoAccessTracker, CorpusProfile, EpisodeOutcome, EpisodeRecord, HypergraphStore,
+    BranchSnapshot, ChartRegistry, CoAccessTracker, CorpusProfile, EpisodeOutcome, EpisodeRecord,
+    HypergraphStore,
 };
 use crate::ingest::SyncManifest;
 use crate::io::json::JsonValue;
 use crate::model::{
     AccessPolicy, AccessVisibility, ActrTrace, BanditStats, BiTemporal, BlockVisibility, ClaimKey,
-    CoreMemoryBlock, EdgeId, EdgeKind, EpisodeId, Hyperedge, Node, NodeDraft, NodeId, NodeKind,
-    NodeStatus, OntologySchema, Opinion, Participant, ParticipantRole, SourceTrust, TierContent,
-    Timestamp,
+    CoreMemoryBlock, EdgeId, EdgeKind, EpisodeId, Hyperedge, MemoryTier, Node, NodeDraft, NodeId,
+    NodeKind, NodeStatus, OntologySchema, Opinion, Participant, ParticipantRole, SourceTrust,
+    TierContent, Timestamp,
 };
 use crate::retrieval::CustomCategoryRegistry;
 
@@ -188,6 +189,12 @@ pub fn save_full_snapshot(
             }
             if let Some(ref cc) = n.custom_category {
                 fields.push(("custom_category", JsonValue::String(cc.clone())));
+            }
+            if n.memory_tier != MemoryTier::LongTermL2 {
+                fields.push((
+                    "memory_tier",
+                    JsonValue::String(n.memory_tier.as_str().to_string()),
+                ));
             }
             if let Some(ref c) = n.claim_key {
                 fields.push((
@@ -512,7 +519,7 @@ pub fn save_full_snapshot(
     );
 
     let mut root_fields = vec![
-        ("schema_version", JsonValue::Number(9.0)),
+        ("schema_version", JsonValue::Number(10.0)),
         ("nodes", JsonValue::Array(nodes)),
         ("edges", JsonValue::Array(edges)),
         ("episodes", JsonValue::Array(episodes)),
@@ -570,6 +577,9 @@ pub fn save_full_snapshot(
     }
     if !store.branches().is_default_only() {
         root_fields.push(("branches", encode_branch_registry(store)));
+    }
+    if !store.charts().is_empty() {
+        root_fields.push(("charts", store.charts().to_json()));
     }
     let root = JsonValue::object(root_fields);
 
@@ -801,6 +811,9 @@ pub fn load_full_snapshot(path: impl AsRef<Path>) -> Result<(HypergraphStore, Sy
                 }
                 if let Some(cc) = item.field("custom_category").and_then(JsonValue::as_str) {
                     node.custom_category = Some(cc.to_string());
+                }
+                if let Some(mt) = item.field("memory_tier").and_then(JsonValue::as_str) {
+                    node.memory_tier = MemoryTier::parse_str(mt);
                 }
             }
             id_map.insert(old_id, new_id);
@@ -1314,6 +1327,19 @@ pub fn load_full_snapshot(path: impl AsRef<Path>) -> Result<(HypergraphStore, Sy
         decode_branch_registry(&mut store, br_val);
     }
 
+    if let Some(ch_val) = root.field("charts")
+        && let Some(mut charts) = ChartRegistry::from_json(ch_val)
+    {
+        for c in charts.charts.values_mut() {
+            c.linked_nodes = c
+                .linked_nodes
+                .iter()
+                .filter_map(|old| id_map.get(&old.raw()).copied())
+                .collect();
+        }
+        store.set_charts(charts);
+    }
+
     if let Some(JsonValue::Object(map)) = root.field("sync_manifest") {
         for (rel, val) in map {
             if let (Some(hash_hex), Some(old_nid)) = (
@@ -1609,6 +1635,10 @@ fn decode_node_record(item: &JsonValue) -> Option<(NodeId, Node)> {
             .field("custom_category")
             .and_then(JsonValue::as_str)
             .map(ToString::to_string),
+        memory_tier: item
+            .field("memory_tier")
+            .and_then(JsonValue::as_str)
+            .map_or(MemoryTier::LongTermL2, MemoryTier::parse_str),
         version: item
             .field("version")
             .and_then(JsonValue::as_u64)

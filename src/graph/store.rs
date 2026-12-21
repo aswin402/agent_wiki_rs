@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use crate::error::{Result, WikiError};
 use crate::evolve::{DialecticModel, EvolutionLedger, GovernanceRegistry, Instinct, RejectedEdit};
-use crate::graph::{BranchRegistry, CoAccessTracker, ConsolidationQueue};
+use crate::graph::{BranchRegistry, ChartRegistry, CoAccessTracker, ConsolidationQueue};
 use crate::model::{
     ActrTrace, BanditStats, BiTemporal, BlockEditOp, BlockEditOutcome, CoreMemoryBlock, EdgeId,
     EdgeKind, EpisodeId, Hyperedge, Node, NodeDraft, NodeId, NodeKind, NodeStatus, OntologySchema,
@@ -157,6 +157,8 @@ pub struct HypergraphStore {
     consolidation_queue: ConsolidationQueue,
     /// Persisted domain-specific custom category taxonomy (`mem0`-inspired).
     custom_categories: CustomCategoryRegistry,
+    /// Hash-pinned, self-invalidating navigational codebase charts (`capn-hook`-inspired).
+    charts: ChartRegistry,
     /// Monotonic revision counter bumped on mutations (used for index invalidation).
     revision: u64,
 }
@@ -581,6 +583,7 @@ impl HypergraphStore {
             memory_category: draft.memory_category,
             immutable: draft.immutable,
             custom_category,
+            memory_tier: draft.memory_tier,
             version: 1,
         };
         self.nodes.insert(id, node);
@@ -911,5 +914,21 @@ impl HypergraphStore {
     pub fn set_custom_categories(&mut self, reg: CustomCategoryRegistry) {
         self.custom_categories = reg;
         self.revision = self.revision.saturating_add(1);
+    }
+
+    /// Returns a read-only reference to the persisted `capn-hook` [`ChartRegistry`].
+    #[must_use]
+    pub const fn charts(&self) -> &ChartRegistry {
+        &self.charts
+    }
+
+    /// Mutably accesses [`ChartRegistry`] without invalidating lexical/hypergraph retrieval caches.
+    pub fn charts_mut(&mut self) -> &mut ChartRegistry {
+        &mut self.charts
+    }
+
+    /// Replaces the persisted [`ChartRegistry`] (e.g. during Schema v10 snapshot restore).
+    pub fn set_charts(&mut self, charts: ChartRegistry) {
+        self.charts = charts;
     }
 }

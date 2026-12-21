@@ -11,9 +11,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::error::Result;
 use crate::evolve::{
     AutoTuneConfig, CheckKind, DreamConfig, DriftConfig, EpisodeFeedback, EvolutionEvalCase,
-    EvolutionTarget, FileBackRequest, GepaConfig, GraphShapePolicy, InstinctConfig, LintConfig,
-    NudgeConfig, PlaybookDelta, PrivacyConfig, RagasEvalInput, ReferenceSession, SchedulerConfig,
-    SkillEvalCase, SkillOptConfig, SleepCycleConfig, StudentTrialTrace, TestsetGenConfig,
+    EvolutionTarget, FileBackRequest, GepaConfig, GraphShapePolicy, InstinctConfig,
+    LifecycleConfig, LintConfig, MemTaskScheduler, NudgeConfig, PlaybookDelta, PrivacyConfig,
+    RagasEvalInput, ReferenceSession, ScheduledTaskKind, SchedulerConfig, SkillEvalCase,
+    SkillOptConfig, SleepCycleConfig, StudentTrialTrace, TaskPriority, TestsetGenConfig,
     ToolCallSpec, ToolCallTrace, TraceStep, TurnObservation, VerificationCheck,
     active_instincts_for_project, apply_pitfall_patch, approve_pending_mutation,
     attach_drift_edges, auto_tune_corpus, check_answer_leakage, curate_node_playbook,
@@ -23,23 +24,23 @@ use crate::evolve::{
     filter_self_validating_checks, find_first_divergence, generate_eval_testset, observe_instinct,
     optimize_skill_text, predict_next_turn, prefetch_and_pin_hot_block, record_episode_feedback,
     reject_pending_mutation, review_turn_and_nudge, rollback_mutation, run_dream_cycle,
-    run_sleep_cycle, run_structural_lint, sanitize_for_memory, sanitize_node_draft,
-    scan_store_security,
+    run_memory_lifecycle, run_sleep_cycle, run_structural_lint, sanitize_for_memory,
+    sanitize_node_draft, scan_store_security,
 };
 use crate::graph::{
     CoAccessConfig, DEFAULT_COMPLEXITY_THRESHOLD, EntityResolutionConfig, EpisodeOutcome,
     HypergraphStore, MemAction, MergeStrategy, MotifPattern, StackGraphIndex, analyze_impact,
-    analyze_topology, checkout_branch, cherry_pick_nodes, compute_dominators,
-    condensation_and_cycle_breakers, delete_branch, diff_branches, drain_consolidation_queue,
-    enqueue_consolidation_candidates, find_motif_matches, find_spof, fork_branch, list_branches,
-    mem_upsert, memory_history, merge_branch, promote_co_accessed_edges,
-    resolve_duplicate_entities, retain_node, why_connected,
+    analyze_topology, chart_codebase_discovery, checkout_branch, cherry_pick_nodes,
+    compute_dominators, condensation_and_cycle_breakers, delete_branch, diff_branches,
+    drain_consolidation_queue, enqueue_consolidation_candidates, find_motif_matches, find_spof,
+    fork_branch, list_branches, mem_upsert, memory_history, merge_branch,
+    promote_co_accessed_edges, resolve_duplicate_entities, retain_node, why_connected,
 };
 use crate::ingest::{
-    ChunkerConfig, CstKind, MarkItDown, MerkleFileLeaf, MerkleTree, StreamInfo, SyncManifest,
-    ingest_document_graph_rag, ingest_transcript_text, parse_ast_rules_yaml,
-    render_ast_matches_markdown, scan_directory_ast_rules, search_directory_ast_pattern,
-    sync_directory,
+    ChunkerConfig, CstKind, MarkItDown, MemReadConfig, MerkleFileLeaf, MerkleTree, StreamInfo,
+    SyncManifest, ingest_document_graph_rag, ingest_transcript_text, parse_ast_rules_yaml,
+    read_and_ingest_file, read_and_ingest_text, render_ast_matches_markdown,
+    scan_directory_ast_rules, search_directory_ast_pattern, sync_directory,
 };
 use crate::io::compile_wiki::{WikiVerbosity, compile_wiki_tree};
 use crate::io::crypto_log::{Ed25519Keypair, hash_to_hex, verify_inclusion_proof};
@@ -47,8 +48,12 @@ use crate::io::dox::resolve_dox_chain;
 use crate::io::events::{MemoryEventBus, MemoryEventKind};
 use crate::io::json::JsonValue;
 use crate::io::memcube::{MemCubeExportConfig, export_memcube, inspect_memcube, mount_memcube};
-use crate::io::okf::export_okf_bundle;
+use crate::io::okf::{
+    apply_okf_agent_edit_downgrade, attest_node_computation, audit_okf_trust, export_okf_bundle,
+    export_okf_bundle_with_viz,
+};
 use crate::io::persistence::{parse_kind, parse_node_id, parse_trust, save_full_snapshot};
+use crate::io::proxy::ProxyStats;
 use crate::io::session_commit::{SessionTurnInput, commit_session, parse_session_transcript_text};
 use crate::io::skill_packager::{SkillPackageConfig, SkillPackageTarget, package_agent_skills};
 use crate::io::wal::{WalOp, append_wal_op, compact_wal_to_snapshot, inspect_wal};
@@ -59,13 +64,14 @@ use crate::model::{
     DEFAULT_BLOCK_CHAR_LIMIT, EpisodeId, NodeDraft, ResolutionTier, SourceTrust, Timestamp,
 };
 use crate::retrieval::{
-    CcrCache, CompressConfig, DeepResearchConfig, Embedder, GraphRagConfig, GraphRagMode,
-    LeannConfig, LeannCsrIndex, LeannSearchConfig, MemR3Config, MetadataFilter, PackerConfig,
-    PageIndexTree, QueryRequest, RetrievalCriteria, RetrievalEngine, SessionContextWindow,
-    SessionSearchConfig, StructuredExportSchema, TurboBitWidth, TurboQuantConfig, TurboQuantIndex,
-    VfsSearchConfig, auto_ask, build_timeline, export_structured_json, hydrate_nodes,
-    pack_context_dedup, render_session_hits_markdown, run_deep_research, run_graph_rag_cached,
-    run_memr3, run_planned_ask, run_rograg, vfs_cat, vfs_grep, vfs_ls, vfs_tree,
+    AlignContextConfig, CcrCache, CompressConfig, DeepResearchConfig, Embedder, GraphRagConfig,
+    GraphRagMode, LeannConfig, LeannCsrIndex, LeannSearchConfig, MemR3Config, MetadataFilter,
+    PackerConfig, PageIndexTree, QueryRequest, RetrievalCriteria, RetrievalEngine,
+    SessionContextWindow, SessionSearchConfig, StructuredExportSchema, TurboBitWidth,
+    TurboQuantConfig, TurboQuantIndex, VfsSearchConfig, align_and_compress_llm_request, auto_ask,
+    build_timeline, export_structured_json, hydrate_nodes, pack_context_dedup,
+    render_session_hits_markdown, run_deep_research, run_graph_rag_cached, run_memr3,
+    run_planned_ask, run_rograg, vfs_cat, vfs_grep, vfs_ls, vfs_tree,
 };
 
 /// `CodeWiki v2.0`-inspired MCP file side-channel spillover: if `content` exceeds `max_inline_tokens`,
@@ -160,6 +166,8 @@ pub fn run_mcp_stdio(
     let mut out = stdout.lock();
     let mut ccr = CcrCache::new();
     let mut events = MemoryEventBus::new();
+    let mut task_scheduler = MemTaskScheduler::new();
+    let mut proxy_stats = ProxyStats::default();
     let mut dedup_windows: BTreeMap<String, SessionContextWindow> = BTreeMap::new();
 
     for line_res in stdin.lock().lines() {
@@ -202,7 +210,7 @@ pub fn run_mcp_stdio(
                         "serverInfo",
                         JsonValue::object(vec![
                             ("name", JsonValue::String("agent-wiki-rs".to_string())),
-                            ("version", JsonValue::String("0.13.0".to_string())),
+                            ("version", JsonValue::String("0.14.0".to_string())),
                         ]),
                     ),
                 ]),
@@ -221,6 +229,8 @@ pub fn run_mcp_stdio(
                     manifest,
                     &mut ccr,
                     &mut events,
+                    &mut task_scheduler,
+                    &mut proxy_stats,
                     &mut dedup_windows,
                     snapshot_path,
                     tool,
@@ -245,6 +255,8 @@ fn handle_tool_call(
     manifest: &mut SyncManifest,
     ccr: &mut CcrCache,
     events: &mut MemoryEventBus,
+    task_scheduler: &mut MemTaskScheduler,
+    proxy_stats: &mut ProxyStats,
     dedup_windows: &mut BTreeMap<String, SessionContextWindow>,
     snapshot_path: Option<&Path>,
     tool: &str,
@@ -1138,6 +1150,8 @@ fn handle_tool_call(
                 sync_manifest: std::mem::take(manifest),
                 ccr: std::mem::take(ccr),
                 events: std::mem::take(events),
+                task_scheduler: std::mem::take(task_scheduler),
+                proxy_stats: std::mem::take(proxy_stats),
             };
             let res = watch_once(&mut tmp_wiki, dir, &mut state, &cfg, now);
             *store = tmp_wiki.store;
@@ -1145,6 +1159,8 @@ fn handle_tool_call(
             *manifest = tmp_wiki.sync_manifest;
             *ccr = tmp_wiki.ccr;
             *events = tmp_wiki.events;
+            *task_scheduler = tmp_wiki.task_scheduler;
+            *proxy_stats = tmp_wiki.proxy_stats;
             match res {
                 Ok(rep) => rep.to_summary_line(),
                 Err(err) => format!("wiki_watch_tick error: {err}"),
@@ -1411,6 +1427,8 @@ fn handle_tool_call(
                 sync_manifest: std::mem::take(manifest),
                 ccr: std::mem::take(ccr),
                 events: std::mem::take(events),
+                task_scheduler: std::mem::take(task_scheduler),
+                proxy_stats: std::mem::take(proxy_stats),
             };
             let res = auto_ask(&mut tmp_wiki, query, agent, project, budget, now);
             *store = tmp_wiki.store;
@@ -1418,6 +1436,8 @@ fn handle_tool_call(
             *manifest = tmp_wiki.sync_manifest;
             *ccr = tmp_wiki.ccr;
             *events = tmp_wiki.events;
+            *task_scheduler = tmp_wiki.task_scheduler;
+            *proxy_stats = tmp_wiki.proxy_stats;
             match res {
                 Ok(rep) => rep.rendered,
                 Err(err) => format!("wiki_ask error: {err}"),
@@ -2209,6 +2229,8 @@ fn handle_tool_call(
                 sync_manifest: std::mem::take(manifest),
                 ccr: std::mem::take(ccr),
                 events: std::mem::take(events),
+                task_scheduler: std::mem::take(task_scheduler),
+                proxy_stats: std::mem::take(proxy_stats),
             };
             let res = run_planned_ask(&mut tmp_wiki, query, agent, project, budget, now);
             *store = tmp_wiki.store;
@@ -2216,6 +2238,8 @@ fn handle_tool_call(
             *manifest = tmp_wiki.sync_manifest;
             *ccr = tmp_wiki.ccr;
             *events = tmp_wiki.events;
+            *task_scheduler = tmp_wiki.task_scheduler;
+            *proxy_stats = tmp_wiki.proxy_stats;
             match res {
                 Ok(rep) => rep.rendered,
                 Err(err) => format!("wiki_plan_ask error: {err}"),
@@ -2325,6 +2349,8 @@ fn handle_tool_call(
                 sync_manifest: std::mem::take(manifest),
                 ccr: std::mem::take(ccr),
                 events: std::mem::take(events),
+                task_scheduler: std::mem::take(task_scheduler),
+                proxy_stats: std::mem::take(proxy_stats),
             };
             let res = run_rograg(&mut tmp_wiki, query, None, agent, project, budget, now);
             *store = tmp_wiki.store;
@@ -2332,6 +2358,8 @@ fn handle_tool_call(
             *manifest = tmp_wiki.sync_manifest;
             *ccr = tmp_wiki.ccr;
             *events = tmp_wiki.events;
+            *task_scheduler = tmp_wiki.task_scheduler;
+            *proxy_stats = tmp_wiki.proxy_stats;
             res.rendered
         }
         "wiki_eval_ragas" => {
@@ -3745,6 +3773,328 @@ fn handle_tool_call(
             ])
             .to_json_string()
         }
+        "wiki_chart" => {
+            let workspace = Path::new(
+                args.and_then(|a| a.field("workspace"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("."),
+            );
+            let question = args
+                .and_then(|a| a.field("question"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let details = args
+                .and_then(|a| a.field("details"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let files = str_list(args.and_then(|a| a.field("files")));
+            let symbols = str_list(args.and_then(|a| a.field("symbols")));
+            let tags = str_list(args.and_then(|a| a.field("tags")));
+            match chart_codebase_discovery(
+                store, workspace, question, &files, details, &symbols, tags, now,
+            ) {
+                Ok(ch) => {
+                    if let Some(p) = snapshot_path {
+                        let _ = save_full_snapshot(store, manifest, p);
+                    }
+                    format!(
+                        "charted `{}` ({} backing file(s), {} linked node(s))",
+                        ch.id,
+                        ch.backing_files.len(),
+                        ch.linked_nodes.len()
+                    )
+                }
+                Err(e) => format!("wiki_chart error: {e}"),
+            }
+        }
+        "wiki_chart_ask" => {
+            let workspace = Path::new(
+                args.and_then(|a| a.field("workspace"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("."),
+            );
+            let allow_sym = args
+                .and_then(|a| a.field("allow_symbol_intact"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            if args
+                .and_then(|a| a.field("prune"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false)
+            {
+                let pruned = store.charts_mut().prune_stale(workspace, allow_sym);
+                if let Some(p) = snapshot_path {
+                    let _ = save_full_snapshot(store, manifest, p);
+                }
+                format!("pruned {pruned} stale navigational chart(s)")
+            } else {
+                let query = args
+                    .and_then(|a| a.field("query"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("");
+                let top_k = args
+                    .and_then(|a| a.field("top_k"))
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(5) as usize;
+                let res = store.charts_mut().ask(workspace, query, top_k, allow_sym);
+                if res.jsonl.is_empty() {
+                    res.rendered
+                } else {
+                    res.jsonl
+                }
+            }
+        }
+        "wiki_align_context" => {
+            let live_tail = args
+                .and_then(|a| a.field("live_zone_tail_messages"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(4) as usize;
+            let cfg = AlignContextConfig {
+                live_zone_tail_messages: live_tail,
+                ..AlignContextConfig::default()
+            };
+            let parsed_req = match args.and_then(|a| a.field("request")) {
+                Some(JsonValue::String(s)) => JsonValue::parse(s).ok(),
+                Some(v) => Some(v.clone()),
+                None => None,
+            };
+            if let Some(req_val) = parsed_req {
+                let rep = align_and_compress_llm_request(&req_val, ccr, &cfg);
+                proxy_stats.requests_total += 1;
+                proxy_stats.raw_tokens_total += rep.raw_tokens;
+                proxy_stats.aligned_tokens_total += rep.aligned_tokens;
+                proxy_stats.tools_sorted_total += rep.tools_sorted;
+                proxy_stats.volatile_stabilized_total += rep.volatile_tokens_stabilized;
+                if rep.tokens_saved > 0 {
+                    proxy_stats.requests_compressed += 1;
+                }
+                JsonValue::object(vec![
+                    ("raw_tokens", JsonValue::Number(rep.raw_tokens as f64)),
+                    (
+                        "aligned_tokens",
+                        JsonValue::Number(rep.aligned_tokens as f64),
+                    ),
+                    ("tokens_saved", JsonValue::Number(rep.tokens_saved as f64)),
+                    ("tools_sorted", JsonValue::Number(rep.tools_sorted as f64)),
+                    (
+                        "volatile_tokens_stabilized",
+                        JsonValue::Number(rep.volatile_tokens_stabilized as f64),
+                    ),
+                    (
+                        "prefix_messages_untouched",
+                        JsonValue::Number(rep.prefix_messages_untouched as f64),
+                    ),
+                    (
+                        "live_zone_messages_compressed",
+                        JsonValue::Number(rep.live_zone_messages_compressed as f64),
+                    ),
+                    ("canonical_body", JsonValue::String(rep.canonical_body)),
+                ])
+                .to_json_string()
+            } else {
+                "wiki_align_context requires `request` JSON object/string".to_string()
+            }
+        }
+        "wiki_okf_attest" => {
+            let action = args
+                .and_then(|a| a.field("action"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("audit");
+            match action {
+                "downgrade" => {
+                    if let Some(nid) = args
+                        .and_then(|a| a.field("node_id"))
+                        .and_then(parse_node_id)
+                    {
+                        let editor = args
+                            .and_then(|a| a.field("agent_id"))
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("agent:mcp");
+                        match apply_okf_agent_edit_downgrade(store, nid, editor, now) {
+                            Ok(tier) => format!("okf trust tier for `{nid}` -> {}", tier.as_str()),
+                            Err(e) => format!("wiki_okf_attest downgrade error: {e}"),
+                        }
+                    } else {
+                        "wiki_okf_attest downgrade requires `node_id`".to_string()
+                    }
+                }
+                "attest" => {
+                    if let Some(nid) = args
+                        .and_then(|a| a.field("node_id"))
+                        .and_then(parse_node_id)
+                    {
+                        let output = args
+                            .and_then(|a| a.field("actual_output"))
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("");
+                        let attester = args
+                            .and_then(|a| a.field("attester"))
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("process:mcp-verifier");
+                        let key = args
+                            .and_then(|a| a.field("key"))
+                            .and_then(JsonValue::as_str)
+                            .map(|k| Ed25519Keypair::from_passphrase(k.as_bytes()));
+                        match attest_node_computation(
+                            store,
+                            nid,
+                            output,
+                            attester,
+                            key.as_ref(),
+                            now,
+                        ) {
+                            Ok(rec) => JsonValue::object(vec![
+                                ("name", JsonValue::String(rec.name)),
+                                ("receipt_sha256", JsonValue::String(rec.receipt_sha256)),
+                                ("matched_expected", JsonValue::Bool(rec.matched_expected)),
+                                ("attested_by", JsonValue::String(rec.attested_by)),
+                                (
+                                    "ed25519_signature_hex",
+                                    rec.ed25519_signature_hex
+                                        .map_or(JsonValue::Null, JsonValue::String),
+                                ),
+                            ])
+                            .to_json_string(),
+                            Err(e) => format!("wiki_okf_attest error: {e}"),
+                        }
+                    } else {
+                        "wiki_okf_attest attest requires `node_id`".to_string()
+                    }
+                }
+                "export_viz" => {
+                    let out_dir = args
+                        .and_then(|a| a.field("out_dir"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("./okf_bundle");
+                    let name = args
+                        .and_then(|a| a.field("name"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("AgentWiki");
+                    match export_okf_bundle_with_viz(store, out_dir, name, now) {
+                        Ok(rep) => format!(
+                            "exported OKF v0.3 + viz.html to `{out_dir}` (concepts={}, links={}, viz={})",
+                            rep.concept_files_written,
+                            rep.graph_links_emitted,
+                            rep.viz_html_written
+                        ),
+                        Err(e) => format!("wiki_okf_attest export_viz error: {e}"),
+                    }
+                }
+                _ => {
+                    let entries: Vec<JsonValue> = audit_okf_trust(store, now)
+                        .into_iter()
+                        .take(50)
+                        .map(|e| {
+                            JsonValue::object(vec![
+                                ("node_id", JsonValue::String(e.node_id.to_string())),
+                                ("title", JsonValue::String(e.title)),
+                                (
+                                    "trust_tier",
+                                    JsonValue::String(e.trust_tier.as_str().to_string()),
+                                ),
+                                ("is_stale", JsonValue::Bool(e.is_stale)),
+                                ("freshness_factor", JsonValue::Number(e.freshness_factor)),
+                            ])
+                        })
+                        .collect();
+                    JsonValue::object(vec![
+                        ("count", JsonValue::Number(entries.len() as f64)),
+                        ("entries", JsonValue::Array(entries)),
+                    ])
+                    .to_json_string()
+                }
+            }
+        }
+        "wiki_lifecycle" => {
+            let pin = args
+                .and_then(|a| a.field("pin_l3_block"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(true);
+            let cfg = LifecycleConfig {
+                pin_l3_core_block: pin,
+                ..LifecycleConfig::default()
+            };
+            let rep = run_memory_lifecycle(store, cfg, now);
+            if let Some(p) = snapshot_path {
+                let _ = save_full_snapshot(store, manifest, p);
+            }
+            rep.rendered
+        }
+        "wiki_schedule_tick" => {
+            if let Some(task_str) = args
+                .and_then(|a| a.field("enqueue"))
+                .and_then(JsonValue::as_str)
+            {
+                let prio = match args
+                    .and_then(|a| a.field("priority"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("normal")
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "critical" => TaskPriority::Critical,
+                    "high" => TaskPriority::High,
+                    "background" => TaskPriority::Background,
+                    _ => TaskPriority::Normal,
+                };
+                let kind = match task_str {
+                    "shield_audit" => ScheduledTaskKind::ShieldAudit,
+                    "sweep_expired" => ScheduledTaskKind::SweepExpired,
+                    "promote_co_access" => ScheduledTaskKind::PromoteCoAccess,
+                    "drain_consolidation" => ScheduledTaskKind::DrainConsolidation,
+                    "decay_instincts" => ScheduledTaskKind::DecayInstincts,
+                    _ => ScheduledTaskKind::RunLifecycle,
+                };
+                let _ = task_scheduler.enqueue(prio, kind, now);
+            }
+            let budget_us = args
+                .and_then(|a| a.field("max_budget_us"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(2_000);
+            let rep = task_scheduler.drain_budgeted(store, budget_us, now);
+            rep.rendered
+        }
+        "wiki_mem_read" => {
+            let mut cfg = MemReadConfig::default();
+            if let Some(ps) = args
+                .and_then(|a| a.field("project_scope"))
+                .and_then(JsonValue::as_str)
+            {
+                cfg.project_scope = Some(ps.to_string());
+            }
+            if let Some(tier) = args
+                .and_then(|a| a.field("initial_tier"))
+                .and_then(JsonValue::as_str)
+            {
+                cfg.initial_tier = crate::model::MemoryTier::parse_str(tier);
+            }
+            let res = if let Some(path) = args
+                .and_then(|a| a.field("path"))
+                .and_then(JsonValue::as_str)
+            {
+                read_and_ingest_file(store, ccr, path, &cfg, now)
+            } else {
+                let title = args
+                    .and_then(|a| a.field("title"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("MemReader Note");
+                let text = args
+                    .and_then(|a| a.field("text"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("");
+                read_and_ingest_text(store, ccr, title, text, &cfg, now)
+            };
+            match res {
+                Ok(rep) => {
+                    if let Some(p) = snapshot_path {
+                        let _ = save_full_snapshot(store, manifest, p);
+                    }
+                    rep.rendered
+                }
+                Err(e) => format!("wiki_mem_read error: {e}"),
+            }
+        }
+        "wiki_proxy_stats" => proxy_stats.to_json().to_json_string(),
         _ => format!("unknown tool: {tool}"),
     };
 
@@ -4046,6 +4396,38 @@ fn tool_manifest(store: &HypergraphStore) -> JsonValue {
         (
             "wiki_events",
             "Inspect recent reactive MemoryEventBus lifecycle events or attach an append-only events.jsonl NDJSON audit sink.",
+        ),
+        (
+            "wiki_chart",
+            "Pin a navigational codebase discovery (question + file paths + details + optional CST symbol anchors) to exact repo-relative SHA-256 hashes for Git-worktree-portable instant recall.",
+        ),
+        (
+            "wiki_chart_ask",
+            "Query hash-pinned navigational codebase charts with automatic stale invalidation on file edits and automatic restoration when hashes match again (or prune stale charts).",
+        ),
+        (
+            "wiki_align_context",
+            "Apply headroom-style Tool-Schema CacheAligner (canonical tool sorting + RFC 8785 JCS + system-prefix timestamp/UUID stabilization) and live-zone-only SmartCrusher tool-result compression.",
+        ),
+        (
+            "wiki_okf_attest",
+            "Audit OKF v0.3 trust tiers & soft stale_after freshness, apply automatic agent-edit trust downgrade, verify Attested Computation SHA-256/Ed25519 receipts, or export interactive viz.html.",
+        ),
+        (
+            "wiki_lifecycle",
+            "Execute a 3-tier MemLifecycle sweep (WorkingL1 <-> LongTermL2 <-> ActivationL3), promoting hot verified memories into a pinned KV-prefix Core Memory Block and archiving cold unverified noise while honoring immutable locks.",
+        ),
+        (
+            "wiki_schedule_tick",
+            "Enqueue priority maintenance/prefetch tasks (Critical/High/Normal/Background) and drain MemTaskScheduler within a strict microsecond latency budget.",
+        ),
+        (
+            "wiki_mem_read",
+            "Unified multi-modal MemReader front door: auto-detects transcripts, Office/PDF docs, code, or noisy tool dumps, runs privacy redaction + SmartCrusher + idempotent mem_upsert + consolidation queueing.",
+        ),
+        (
+            "wiki_proxy_stats",
+            "Inspect cumulative headroom context-proxy alignment, tool-canonicalization, token-savings, and reversible CCR cache telemetry.",
         ),
     ];
     let tools: Vec<JsonValue> = base_tools

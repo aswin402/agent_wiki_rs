@@ -1096,6 +1096,7 @@ fn node_to_draft(n: &Node, now: Timestamp) -> NodeDraft {
     d.expires_at = n.expires_at;
     d.memory_category = n.memory_category;
     d.custom_category.clone_from(&n.custom_category);
+    d.memory_tier = n.memory_tier;
     d
 }
 

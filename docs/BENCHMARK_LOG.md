@@ -1,6 +1,6 @@
-# Iterative Benchmark Log (`v1` → `v27`)
+# Iterative Benchmark Log (`v1` → `v28`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 36-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 37-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
@@ -35,6 +35,19 @@ Every architectural decision in `agent_wiki_rs` was verified through a repeatabl
 | **T34: `v0.11.0` `Signet` Crypto Governance + `Skill-Distill` + Write-Time Privacy Redaction + Diversity Cap + Chronological `timeline`** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact (`3/3`) / Exact / Exact / Exact** |
 | **T35: `v0.12.0` Production Closure (`RFC 8032 Ed25519`+PubKey, v8+WAL Persist+Pack/Cube, Auto-Privacy Hooks/Sess/Tr, 3-Step Batch `L2`+ACL, Live Subprocess Distill+JSONL/Ep)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact (`3/3`)** |
 | **T36: `v0.13.0` `mem0` + `sediment` + `axonio-sdk` Frontier (Branch+AGM Merge+Pick, PMI `CoAccessed`+Queue, `SoftPenalty`+RBAC, `immutable`+History+Upsert, Criteria+Categories+Export, EventBus+v9)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
+| **T37: `v0.14.0` `capn-hook` + `headroom` + `OKF` v0.3 + `MemOS` Frontier (Charts+Worktree+v10, Align+Diff+Proxy, OKF Trust+Attest+Viz, 3-Tier Lifecycle+Pin, Priority-Budgeted Scheduler, Multi-Modal `MemReader`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
+
+## v27 → v28 (`v0.13.0` → `v0.14.0`): `capn-hook` Hash-Pinned Charts, `headroom` KV-Aligned Proxy, `OKF` v0.3 Attestation & `viz.html`, `MemOS` 3-Tier Lifecycle, Priority Scheduler & `MemReader` (Track 37)
+
+Synthesized 6 zero-dependency, pure-`std` codebase-navigation, KV-cache-preserving compression proxy, verifiable-knowledge, and memory-OS capabilities from `CyrusNuevoDia/capn-hook`, `headroomlabs-ai/headroom`, `GoogleCloudPlatform/knowledge-catalog/okf`, and `MemTensor/MemOS`, verified across **37/37 tracks** (`25K`-node search p50 **`1.00 ms`**, `Int8` HNSW `27.0 µs` / `12.3×`, `RaBitQ-4bit` HNSW `37.0 µs`, `.rq4` cold load `67.0 µs`, `130/130` unit & integration tests, 0 warnings) and live CLI + 80-tool MCP self-audit across `137` files / `1,907` repo nodes (`AgentShield PASS (clean, 0 findings)`):
+
+- **Diagnosed & Fixed During Track 37 Verification:**
+  1. `MemReader` initially constructed `StreamInfo` with a leading-dot extension (`".csv"`), whereas `MarkItDown`'s converters expect normalized dotless extensions via `StreamInfo::from_path(p)`; switching to `StreamInfo::from_path` fixed rich document ingestion cleanly across all 11+ formats.
+- **Verified Track 37 Results:**
+  - **`capn-hook` Hash-Pinned Navigational Charts (`src/graph/charts.rs`):** Pins repo-relative SHA-256 file hashes + optional `ast-grep` CST symbol hashes, survives Git worktree path changes, auto-hides stale charts on edit (with optional `SymbolIntactFileDrifted` tolerance), auto-restores on revert, and persists cleanly via Schema `v10` & `WalOp::SyncCharts`.
+  - **`headroom` Tool-Schema `CacheAligner` + Diff/CST `SmartCrusher` + Local Proxy (`src/retrieval/compressor.rs`, `src/io/proxy.rs`):** Sorts `tools[]` alphabetically + RFC 8785 JCS, stabilizes volatile ISO timestamps/UUIDs in system prompts, compresses live-zone tool outputs only (`1,171t → 157t`, **`86.6%`** reduction in live audit) while keeping prefix turns byte-identical, and serves `/health`, `/stats`, and `/ccr/<key>` over pure-`std` HTTP/1.1.
+  - **`OKF` v0.3 Trust Tiers + Ed25519 `Attested Computation` + `viz.html` (`src/io/okf.rs`):** Enforces agent-edit downgrade (`HumanReviewed → AgentModifiedDowngraded`), soft `stale_after` decay, SHA-256 + RFC 8032 Ed25519 computation proofs (detecting tampered outputs), `superseded_by` edge import, and standalone `viz.html` export (`59,341 B` on live repo).
+  - **`MemOS` 3-Tier `MemLifecycle` + Priority `MemTaskScheduler` + Unified `MemReader` (`src/evolve/lifecycle.rs`, `src/evolve/scheduler.rs`, `src/ingest/mem_reader.rs`):** Promotes `WorkingL1 → LongTermL2 → ActivationL3`, pins hot `L3` invariants into Core Memory Block `"lifecycle/activation_l3"`, shields `immutable`/`Event` nodes on cold demotion, dispatches `Critical > High > Normal > Background` tasks under strict `max_budget_us`, and routes transcripts, docs, code, tool dumps, and notes through privacy redaction + `SmartCrusher` + idempotent `mem_upsert`.
 
 ## v26 → v27 (`v0.12.0` → `v0.13.0`): Git Memory Branching, PMI `CO_ACCESSED` & Queue, `SoftPenalty`, `immutable`/History/Upsert, `RetrievalCriteria` & EventBus (Track 36)
 

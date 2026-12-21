@@ -33,7 +33,9 @@ pub use auto_router::{
 };
 pub use cognitive::{QueryRequest, RetrievalEngine, RetrievalResult, RetrievalWeights, ScoredNode};
 pub use compressor::{
-    CcrCache, CompressConfig, CompressedOutput, CompressionStats, ContentType, detect_content_type,
+    AlignContextConfig, AlignedRequestReport, CcrCache, CompressConfig, CompressedOutput,
+    CompressionStats, ContentType, align_and_compress_llm_request, detect_content_type,
+    stabilize_volatile_tokens,
 };
 pub use criteria::{
     CriterionKind, CustomCategoryRegistry, CustomCategorySpec, ProjectScopeMode, RetrievalCriteria,

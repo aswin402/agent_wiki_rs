@@ -14,10 +14,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::AgentWiki;
 use crate::error::Result;
 use crate::evolve::{
-    AutoTuneConfig, DriftConfig, GraphShapePolicy, LintConfig, PrivacyConfig, TestsetGenConfig,
+    AutoTuneConfig, DriftConfig, GraphShapePolicy, LifecycleConfig, LintConfig, PrivacyConfig,
+    TestsetGenConfig,
 };
 use crate::graph::{CommunityConfig, StackGraphIndex};
-use crate::ingest::CstKind;
+use crate::ingest::{CstKind, MemReadConfig};
 use crate::io::crypto_log::hash_to_hex;
 use crate::io::dox::lint_store_dox_contracts;
 use crate::io::json::JsonValue;
@@ -1497,6 +1498,128 @@ pub fn handle_http_request(
                 ("count", JsonValue::Number(rows.len() as f64)),
                 ("events", JsonValue::Array(rows)),
             ]))
+        }
+        "/api/charts" => {
+            let ws = query_param(query_str, "workspace").unwrap_or_else(|| ".".to_string());
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let allow_sym = query_param(query_str, "allow_symbol_intact")
+                .is_some_and(|v| v == "1" || v == "true");
+            if q.trim().is_empty() {
+                let rows: Vec<JsonValue> = wiki
+                    .store
+                    .charts()
+                    .charts
+                    .values()
+                    .map(|c| {
+                        JsonValue::object(vec![
+                            ("id", JsonValue::String(c.id.clone())),
+                            ("question", JsonValue::String(c.question.clone())),
+                            ("files", JsonValue::Number(c.backing_files.len() as f64)),
+                            ("hits", JsonValue::Number(c.hits as f64)),
+                        ])
+                    })
+                    .collect();
+                HttpResponse::json(&JsonValue::object(vec![
+                    ("count", JsonValue::Number(rows.len() as f64)),
+                    ("charts", JsonValue::Array(rows)),
+                ]))
+            } else {
+                let res = wiki.ask_charts(&ws, &q, 10, allow_sym);
+                let hits: Vec<JsonValue> = res
+                    .hits
+                    .iter()
+                    .map(|h| {
+                        h.chart
+                            .to_hit_json(std::path::Path::new(&ws), h.score, &h.integrity)
+                    })
+                    .collect();
+                HttpResponse::json(&JsonValue::object(vec![
+                    ("query", JsonValue::String(q)),
+                    ("count", JsonValue::Number(hits.len() as f64)),
+                    ("stale_hidden", JsonValue::Number(res.stale_hidden as f64)),
+                    ("hits", JsonValue::Array(hits)),
+                ]))
+            }
+        }
+        "/api/align-context" => HttpResponse::json(&wiki.proxy_stats.to_json()),
+        "/api/okf-trust" => {
+            let entries: Vec<JsonValue> = wiki
+                .audit_okf_trust(now)
+                .into_iter()
+                .take(100)
+                .map(|e| {
+                    JsonValue::object(vec![
+                        ("node_id", JsonValue::String(e.node_id.to_string())),
+                        ("title", JsonValue::String(e.title)),
+                        (
+                            "trust_tier",
+                            JsonValue::String(e.trust_tier.as_str().to_string()),
+                        ),
+                        ("is_stale", JsonValue::Bool(e.is_stale)),
+                        ("freshness_factor", JsonValue::Number(e.freshness_factor)),
+                    ])
+                })
+                .collect();
+            HttpResponse::json(&JsonValue::object(vec![
+                ("count", JsonValue::Number(entries.len() as f64)),
+                ("entries", JsonValue::Array(entries)),
+            ]))
+        }
+        "/api/lifecycle" => {
+            let rep = wiki.run_lifecycle(LifecycleConfig::default(), now);
+            HttpResponse::json(&JsonValue::object(vec![
+                ("working_l1", JsonValue::Number(rep.tier_counts.0 as f64)),
+                ("long_term_l2", JsonValue::Number(rep.tier_counts.1 as f64)),
+                ("activation_l3", JsonValue::Number(rep.tier_counts.2 as f64)),
+                (
+                    "promoted_l1_to_l2",
+                    JsonValue::Number(rep.promoted_l1_to_l2 as f64),
+                ),
+                (
+                    "promoted_l2_to_l3",
+                    JsonValue::Number(rep.promoted_l2_to_l3 as f64),
+                ),
+                (
+                    "demoted_cold_archived",
+                    JsonValue::Number(rep.demoted_cold_archived as f64),
+                ),
+                (
+                    "l3_pinned_block_updated",
+                    JsonValue::Bool(rep.l3_pinned_block_updated),
+                ),
+                ("rendered", JsonValue::String(rep.rendered)),
+            ]))
+        }
+        "/api/mem-read" => {
+            let title = query_param(query_str, "title").unwrap_or_else(|| "API Input".to_string());
+            let text = query_param(query_str, "text").unwrap_or_default();
+            match wiki.mem_read_text(&title, &text, &MemReadConfig::default(), now) {
+                Ok(rep) => HttpResponse::json(&JsonValue::object(vec![
+                    (
+                        "modality",
+                        JsonValue::String(
+                            rep.modality
+                                .map_or("unknown", crate::ingest::MemReadModality::as_str)
+                                .to_string(),
+                        ),
+                    ),
+                    ("nodes_added", JsonValue::Number(rep.nodes_added as f64)),
+                    ("nodes_noop", JsonValue::Number(rep.nodes_noop as f64)),
+                    (
+                        "secrets_redacted",
+                        JsonValue::Number(rep.secrets_redacted as f64),
+                    ),
+                    (
+                        "compression_savings_ratio",
+                        JsonValue::Number(rep.compression_savings_ratio),
+                    ),
+                    ("rendered", JsonValue::String(rep.rendered)),
+                ])),
+                Err(e) => HttpResponse::json(&JsonValue::object(vec![(
+                    "error",
+                    JsonValue::String(e.to_string()),
+                )])),
+            }
         }
         "/api/graph" => {
             let mermaid = render_architecture_mermaid(&wiki.store, 32);

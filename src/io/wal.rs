@@ -977,6 +977,12 @@ fn encode_node_draft(d: &NodeDraft) -> JsonValue {
     if let Some(ref cc) = d.custom_category {
         fields.push(("custom_category", JsonValue::String(cc.clone())));
     }
+    if d.memory_tier != crate::model::MemoryTier::LongTermL2 {
+        fields.push((
+            "memory_tier",
+            JsonValue::String(d.memory_tier.as_str().to_string()),
+        ));
+    }
     JsonValue::object(fields)
 }
 
@@ -1111,6 +1117,9 @@ fn decode_node_draft(item: &JsonValue) -> Result<NodeDraft> {
     }
     if let Some(cc) = item.field("custom_category").and_then(JsonValue::as_str) {
         draft = draft.with_custom_category(cc);
+    }
+    if let Some(mt) = item.field("memory_tier").and_then(JsonValue::as_str) {
+        draft = draft.with_memory_tier(crate::model::MemoryTier::parse_str(mt));
     }
     Ok(draft)
 }

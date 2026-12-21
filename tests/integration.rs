@@ -616,6 +616,15 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert!(t36.immutable_lock_memory_history_upsert_noop_and_restore_ok);
     assert!(t36.dynamic_criteria_custom_categories_and_schema_export_ok);
     assert!(t36.reactive_event_bus_and_v9_persistence_ok);
+
+    // Track 37: v0.14.0 capn-hook + headroom + OKF v0.3 + MemOS Frontier.
+    let t37 = &summary.track37_v0140_capn_headroom_okf_memos;
+    assert!(t37.capn_hash_pinned_charts_worktree_invalidate_restore_ok);
+    assert!(t37.headroom_cache_aligner_live_zone_diff_and_proxy_ok);
+    assert!(t37.okf_v03_trust_tiers_downgrade_stale_attested_and_viz_ok);
+    assert!(t37.mem_lifecycle_three_tier_pin_and_immutable_guard_ok);
+    assert!(t37.priority_budgeted_mem_scheduler_preemption_ok);
+    assert!(t37.unified_mem_reader_multimodal_redact_crush_and_noop_ok);
 }
 
 #[test]
@@ -2741,6 +2750,93 @@ fn v0130_end_to_end_branch_merge_coaccess_immutable_criteria_and_web_api() {
             .store
             .node(add.node_id)
             .is_some_and(|n| n.immutable)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v0140_end_to_end_charts_proxy_okf_v03_lifecycle_mem_reader_and_web_api() {
+    use agent_wiki_rs::io::handle_http_request;
+    use agent_wiki_rs::model::MemoryTier;
+
+    let dir = temp_dir("v0140_e2e");
+    let snap = dir.join("store_v10.json");
+    let src_dir = dir.join("src");
+    fs::create_dir_all(&src_dir).expect("mkdir src");
+    fs::write(
+        src_dir.join("hooks.rs"),
+        "pub fn verify_token(t: &str) -> bool { !t.is_empty() }\n",
+    )
+    .expect("write hooks.rs");
+
+    let now = Timestamp(1_800_000_000);
+    let mut wiki = AgentWiki::new();
+    let _ = wiki
+        .chart_discovery(
+            &dir,
+            "where are tokens verified?",
+            &["src/hooks.rs".to_string()],
+            "verify_token in src/hooks.rs:1",
+            &["verify_token".to_string()],
+            vec!["auth".to_string()],
+            now,
+        )
+        .expect("chart");
+    let _ = wiki.store.insert_raw_node(
+        NodeDraft::new(
+            NodeKind::Skill,
+            "Zero-Dep Core Invariant",
+            "Always stay 100% pure-std.",
+            now,
+        )
+        .with_trust(SourceTrust::VerifiedTest, 0.97)
+        .with_immutable(true)
+        .with_memory_tier(MemoryTier::LongTermL2),
+    );
+
+    // Web API checks for all 5 new v0.14.0 endpoints!
+    let ch_resp = handle_http_request(
+        &mut wiki,
+        "GET",
+        &format!("/api/charts?workspace={}&q=tokens+verified", dir.display()),
+        now,
+    );
+    assert_eq!(ch_resp.status, 200);
+    assert!(ch_resp.body.contains("src/hooks.rs"));
+
+    let okf_resp = handle_http_request(&mut wiki, "GET", "/api/okf-trust", now);
+    assert_eq!(okf_resp.status, 200);
+    assert!(okf_resp.body.contains("machine_confirmed"));
+
+    let lc_resp = handle_http_request(&mut wiki, "GET", "/api/lifecycle", now);
+    assert_eq!(lc_resp.status, 200);
+    assert!(lc_resp.body.contains("\"promoted_l2_to_l3\":1"));
+    assert!(lc_resp.body.contains("\"l3_pinned_block_updated\":true"));
+
+    let mr_resp = handle_http_request(
+        &mut wiki,
+        "GET",
+        "/api/mem-read?title=WebRule&text=Always+verify+checksums",
+        now,
+    );
+    assert_eq!(mr_resp.status, 200);
+    assert!(mr_resp.body.contains("\"nodes_added\":1"));
+
+    let al_resp = handle_http_request(&mut wiki, "GET", "/api/align-context", now);
+    assert_eq!(al_resp.status, 200);
+    assert!(al_resp.body.contains("\"requests_total\":0"));
+
+    // v10 persistence round-trip check (charts + memory_tier)!
+    wiki.save(&snap).expect("save v10");
+    let reloaded = AgentWiki::load(&snap).expect("load v10");
+    assert_eq!(reloaded.store.charts().len(), 1);
+    assert!(
+        reloaded
+            .store
+            .nodes()
+            .any(|n| n.title == "Zero-Dep Core Invariant"
+                && n.memory_tier == MemoryTier::ActivationL3)
     );
 
     let _ = fs::remove_dir_all(&dir);

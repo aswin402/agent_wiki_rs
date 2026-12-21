@@ -3,6 +3,7 @@
 pub mod algo;
 pub mod belief_revision;
 pub mod branch;
+pub mod charts;
 pub mod co_access;
 pub mod communities;
 pub mod entity_resolution;
@@ -26,6 +27,10 @@ pub use branch::{
     BranchDiffReport, BranchInfo, BranchMergeReport, BranchRegistry, BranchSnapshot,
     CherryPickReport, MergeStrategy, checkout_branch, cherry_pick_nodes, delete_branch,
     diff_branches, fork_branch, list_branches, merge_branch, node_branch_fingerprint,
+};
+pub use charts::{
+    BackingFileHash, ChartAskResult, ChartHit, ChartIntegrity, ChartRegistry, NavChart,
+    chart_codebase_discovery, verify_chart_integrity,
 };
 pub use co_access::{
     CoAccessConfig, CoAccessPromoteReport, CoAccessTracker, ConsolidationCandidate,
