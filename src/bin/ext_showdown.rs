@@ -554,13 +554,12 @@ fn run_longmemeval_showdown(path: &Path, m2v_models: &[Model2VecModel], diagnose
         let dates: Vec<String> = rec
             .field("haystack_dates")
             .and_then(JsonValue::as_array)
-            .map(|a| {
+            .map_or_default(|a| {
                 a.iter()
                     .filter_map(JsonValue::as_str)
                     .map(ToString::to_string)
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         if let Some(sessions) = rec.field("haystack_sessions").and_then(JsonValue::as_array) {
             for (s_idx, s_val) in sessions.iter().enumerate() {
                 let Some(arr) = s_val.as_array() else {
@@ -856,8 +855,7 @@ fn run_swebench_and_real_repo_showdown(swe_path: &Path) {
     let rows_val: Vec<JsonValue> = root
         .field("rows")
         .and_then(JsonValue::as_array)
-        .map(|arr| arr.iter().filter_map(|r| r.field("row").cloned()).collect())
-        .unwrap_or_default();
+        .map_or_default(|arr| arr.iter().filter_map(|r| r.field("row").cloned()).collect());
     let wrapped = JsonValue::Array(rows_val).to_json_string();
     let instances = parse_swebench_tasks_json(&wrapped).expect("parse swebench instances");
     let with_gold = instances

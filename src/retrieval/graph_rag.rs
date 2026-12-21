@@ -346,6 +346,55 @@ fn split_trailing_clause(raw: &str) -> (&str, Option<String>) {
     (raw.trim().trim_end_matches(['?', '.']), None)
 }
 
+/// Runs unified Hybrid **Graph+RAG** retrieval through `engine.graph_rag_cache` (revision-,
+/// ACL-, and TTL-safe LRU semantic cache), serving repeated or paraphrased queries in microseconds.
+#[must_use]
+pub fn run_graph_rag_cached(
+    store: &HypergraphStore,
+    engine: &mut RetrievalEngine,
+    query: &str,
+    now: Timestamp,
+    cfg: &GraphRagConfig,
+) -> GraphRagResult {
+    let mut tags = cfg.context_tags.clone();
+    tags.sort();
+    let scope = crate::retrieval::QueryCacheScope {
+        store_revision: store.revision(),
+        agent_id: cfg.agent_id.clone(),
+        project_scope: cfg.project_scope.clone(),
+        temporal_tag: "current".to_string(),
+        kind_tag: String::new(),
+        tags_key: tags.join(","),
+        budget_or_top_k: cfg.token_budget,
+        mode_tag: format!(
+            "graph_rag:{}:q={}:dyn={}",
+            cfg.mode.as_str(),
+            cfg.relevance_budget_q,
+            cfg.dynamic_community_selection
+        ),
+    };
+    let q_emb = engine
+        .local_embedder
+        .as_ref()
+        .and_then(|m| crate::retrieval::Embedder::embed(m.as_ref(), query));
+    if let Some((cached, _sim)) = engine
+        .graph_rag_cache
+        .get(query, &scope, q_emb.as_deref(), now)
+    {
+        return cached;
+    }
+    let fresh = run_graph_rag(store, engine, query, now, cfg);
+    let next_expiry = store
+        .nodes()
+        .filter_map(|n| n.expires_at)
+        .filter(|exp| exp.raw() > now.raw())
+        .min();
+    engine
+        .graph_rag_cache
+        .insert(query, scope, q_emb, next_expiry, fresh.clone());
+    fresh
+}
+
 /// Executes unified Hybrid **Graph+RAG** retrieval (`Local` / `Global` / `Dual` / `Drift`) over
 /// `store` and `engine` within a hard `cfg.token_budget`.
 #[must_use]
@@ -1021,13 +1070,27 @@ fn get_or_build_community_hierarchy<'a>(
             .filter_map(|n| n.expires_at)
             .filter(|exp| exp.raw() > now.raw())
             .min();
-        let hierarchy = build_attributed_community_hierarchy(store, agent_id, now, cfg);
-        engine.community_cache = Some(crate::retrieval::cognitive::CachedCommunityHierarchy {
-            revision: rev,
-            agent_id: agent_key,
-            next_expiry,
-            hierarchy,
+        // Fast incremental delta community patching (`graphrag-rs` `delta_computation`):
+        // if an existing cache matches the same RBAC agent view, patch ONLY added/removed nodes
+        // in O(k * deg) instead of running a full Louvain rebuild!
+        let can_patch = engine.community_cache.as_ref().is_some_and(|c| {
+            c.agent_id == agent_key && c.next_expiry.is_none_or(|exp| now.raw() < exp.raw())
         });
+        if can_patch && let Some(ref mut cached) = engine.community_cache {
+            let _ = cached
+                .hierarchy
+                .apply_incremental_delta(store, agent_id, now, cfg);
+            cached.revision = rev;
+            cached.next_expiry = next_expiry;
+        } else {
+            let hierarchy = build_attributed_community_hierarchy(store, agent_id, now, cfg);
+            engine.community_cache = Some(crate::retrieval::cognitive::CachedCommunityHierarchy {
+                revision: rev,
+                agent_id: agent_key,
+                next_expiry,
+                hierarchy,
+            });
+        }
     }
     &engine
         .community_cache

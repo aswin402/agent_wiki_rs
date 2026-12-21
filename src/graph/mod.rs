@@ -10,8 +10,8 @@ pub use belief_revision::{
     ConflictAlert, RetainAction, RetainOutcome, active_conflicts, contract_node, retain_node,
 };
 pub use communities::{
-    CommunityConfig, CommunityHierarchy, CommunityReport, DynamicCommunitySelection,
-    build_attributed_community_hierarchy,
+    CommunityConfig, CommunityDeltaReport, CommunityHierarchy, CommunityReport,
+    DynamicCommunitySelection, build_attributed_community_hierarchy,
 };
 pub use entity_resolution::{
     EntityMergeRecord, EntityResolutionConfig, EntityResolutionReport, jaro_winkler,

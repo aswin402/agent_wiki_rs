@@ -641,13 +641,12 @@ fn read_manifest(path: &Path, run_dir: &Path) -> Result<StagedProposalManifest> 
     let get_vec = |key: &str| -> Vec<String> {
         obj.field(key)
             .and_then(JsonValue::as_array)
-            .map(|arr| {
+            .map_or_default(|arr| {
                 arr.iter()
                     .filter_map(JsonValue::as_str)
                     .map(ToString::to_string)
                     .collect()
             })
-            .unwrap_or_default()
     };
 
     Ok(StagedProposalManifest {

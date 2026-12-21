@@ -8,10 +8,11 @@
 use std::fmt::Write as _;
 
 use crate::error::Result;
+use crate::evolve::ragas_metrics::faithfulness_critic;
 use crate::graph::HypergraphStore;
 use crate::model::{
-    BiTemporal, EdgeKind, NodeDraft, NodeId, NodeKind, Opinion, Participant, ParticipantRole,
-    SourceTrust, Timestamp,
+    BiTemporal, EdgeKind, NodeDraft, NodeId, NodeKind, NodeStatus, Opinion, Participant,
+    ParticipantRole, SourceTrust, Timestamp,
 };
 
 /// Input payload for filing a synthesized answer or research dossier back into the wiki.
@@ -34,12 +35,19 @@ pub struct FileBackRequest {
 }
 
 /// Result returned by [`file_back_synthesis`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FileBackOutcome {
     /// Newly created `WikiPage` node ID.
     pub wiki_node_id: NodeId,
     /// Number of `Evidence` provenance links wired.
     pub evidence_links: usize,
+    /// Atomic-claim faithfulness score against cited evidence in `[0.0, 1.0]`.
+    pub faithfulness_score: f64,
+    /// Atomic claims not supported by cited evidence (or actively contradicting it).
+    pub unsupported_claims: Vec<String>,
+    /// `true` when the Faithfulness Critic Gate quarantined the filed node as `Disputed`
+    /// to prevent hallucinated or contradictory memory poisoning.
+    pub critic_quarantined: bool,
 }
 
 /// Files a synthesized answer back into `store` as a grounded `WikiPage` linked to its cited evidence.
@@ -56,12 +64,17 @@ pub fn file_back_synthesis(
     triggers.retain(|t| !t.trim().is_empty());
 
     let mut cited_valid = Vec::new();
+    let mut cited_texts = Vec::new();
     let mut citations_md = String::new();
     for &cid in &req.cited_nodes {
         if let Some(node) = store.node(cid)
             && !cited_valid.contains(&cid)
         {
             cited_valid.push(cid);
+            cited_texts.push(format!(
+                "{}. {} {}",
+                node.title, node.content.digest, node.content.full
+            ));
             let loc = node
                 .source_loc
                 .as_deref()
@@ -72,6 +85,34 @@ pub fn file_back_synthesis(
                 node.kind, node.title
             );
         }
+    }
+
+    // Faithfulness Critic Gate: verify every atomic claim in the synthesis against cited evidence
+    // + active ClaimKeys in the store before promoting it as trusted Active memory.
+    let critic = if cited_texts.is_empty() {
+        None
+    } else {
+        Some(faithfulness_critic(
+            &req.synthesis,
+            &cited_texts,
+            Some(store),
+            None,
+        ))
+    };
+    let (faithfulness_score, mut unsupported_claims, critic_quarantined) = match critic {
+        Some(rep) => {
+            let mut flagged = rep.contradicted_claims.clone();
+            flagged.extend(rep.unsupported_claims.clone());
+            let should_quarantine =
+                !rep.contradicted_claims.is_empty() || (rep.total_claims >= 2 && rep.score < 0.30);
+            (rep.score, flagged, should_quarantine)
+        }
+        None => (1.0, Vec::new(), false),
+    };
+    unsupported_claims.dedup();
+
+    if critic_quarantined && !tags.iter().any(|t| t == "critic-quarantined") {
+        tags.push("critic-quarantined".to_string());
     }
 
     let full_body = if citations_md.is_empty() {
@@ -93,9 +134,15 @@ pub fn file_back_synthesis(
     .with_digest(req.digest)
     .with_tags(tags)
     .with_triggers(triggers)
-    .with_trust(SourceTrust::CuratedWiki, 0.90);
+    .with_trust(
+        SourceTrust::CuratedWiki,
+        if critic_quarantined { 0.35 } else { 0.90 },
+    );
 
     let wiki_id = store.insert_raw_node(draft);
+    if critic_quarantined && let Some(node) = store.node_mut(wiki_id) {
+        node.status = NodeStatus::Disputed;
+    }
 
     let mut evidence_links = 0_usize;
     if !cited_valid.is_empty() {
@@ -127,13 +174,83 @@ pub fn file_back_synthesis(
         "file-back",
         req.title,
         format!(
-            "Filed synthesis for '{}' as {} grounded in {} evidence nodes",
-            req.query, wiki_id, evidence_links
+            "Filed synthesis for '{}' as {} grounded in {} evidence nodes (faithfulness={:.2}, quarantined={})",
+            req.query, wiki_id, evidence_links, faithfulness_score, critic_quarantined
         ),
     );
 
     Ok(FileBackOutcome {
         wiki_node_id: wiki_id,
         evidence_links,
+        faithfulness_score,
+        unsupported_claims,
+        critic_quarantined,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::retain_node;
+    use crate::model::ClaimKey;
+
+    #[test]
+    fn faithfulness_critic_gate_accepts_grounded_and_quarantines_contradicting_synthesis() {
+        let mut store = HypergraphStore::new();
+        let f1 = retain_node(
+            &mut store,
+            NodeDraft::new(
+                NodeKind::Fact,
+                "WAL Port Config",
+                "Storage replication server listens on port 7443 with CRC32C checksums.",
+                Timestamp(10),
+            )
+            .with_claim(ClaimKey::new("storage", "replication_port", "prod", "7443"))
+            .with_trust(SourceTrust::HumanSpec, 0.95),
+        )
+        .expect("retain f1")
+        .node_id;
+
+        let ok = file_back_synthesis(
+            &mut store,
+            FileBackRequest {
+                title: "Grounded Replication Summary".to_string(),
+                query: "replication port".to_string(),
+                digest: "Replication uses port 7443.".to_string(),
+                synthesis: "Storage replication server listens on port 7443 with CRC32C checksums."
+                    .to_string(),
+                cited_nodes: vec![f1],
+                tags: vec!["storage".to_string()],
+                timestamp: Timestamp(20),
+            },
+        )
+        .expect("grounded file_back");
+        assert!(!ok.critic_quarantined);
+        assert!(ok.faithfulness_score >= 0.95);
+        assert_eq!(
+            store.node(ok.wiki_node_id).unwrap().status,
+            NodeStatus::Active
+        );
+
+        let bad = file_back_synthesis(
+            &mut store,
+            FileBackRequest {
+                title: "Hallucinated Replication Summary".to_string(),
+                query: "replication port".to_string(),
+                digest: "Hallucinated port 9999.".to_string(),
+                synthesis: "Storage replication server listens on port 9999 with CRC32C checksums."
+                    .to_string(),
+                cited_nodes: vec![f1],
+                tags: vec!["storage".to_string()],
+                timestamp: Timestamp(30),
+            },
+        )
+        .expect("quarantined file_back");
+        assert!(bad.critic_quarantined);
+        assert_ne!(bad.unsupported_claims.len(), 0);
+        assert_eq!(
+            store.node(bad.wiki_node_id).unwrap().status,
+            NodeStatus::Disputed
+        );
+    }
 }

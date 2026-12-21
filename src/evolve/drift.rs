@@ -382,8 +382,7 @@ pub fn detect_doc_code_drift(store: &HypergraphStore, cfg: DriftConfig) -> Drift
             let loc_low = doc
                 .source_loc
                 .as_deref()
-                .map(str::to_ascii_lowercase)
-                .unwrap_or_default();
+                .map_or_default(str::to_ascii_lowercase);
             if title_low.contains("changelog")
                 || loc_low.contains("changelog")
                 || title_low.contains("drift")

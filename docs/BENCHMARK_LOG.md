@@ -1,6 +1,6 @@
-# Iterative Benchmark Log (`v1` → `v21`)
+# Iterative Benchmark Log (`v1` → `v22`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 30-track Rust benchmark suite (`cargo run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 31-track Rust benchmark suite (`cargo run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
@@ -29,6 +29,17 @@ Every architectural decision in `agent_wiki_rs` was verified through a repeatabl
 | **T28: `v0.5.0` Production Frontier (4-Bit `MaxSim`, `MemR³` SPO, Rich Code Bodies, `.rq4` Cache, Parallel Sync, Hot WAND)** | — | — | — | — | — | — | — | — | — | **Exact / 100.0% / Exact / Exact (`42µs` load) / Deterministic / Exact (`25K` p50 `1.14ms`)** |
 | **T29: `v0.6.0` `OpenViking` + `Microsoft GraphRAG` Frontier (ER, `LazyGraphRAG`+`q`, DynComm Prune, Covariates+Citations, Auto-Tune, 6-Cat+Event, `dedup_turns`, `session commit`, `TypedQuery`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / `6` Pruned / Exact / Exact / Exact / `-80.0%` tok / Exact / 3-Scope Exact** |
 | **T30: `v0.7.0` Algorithmic Purification & Non-Dev Generalization (Closed-Loop `CorpusProfile`, Graph Entropy + Structural Risks, Non-Dev Corpus-Affinity, Ontology+IDF Slots, Z-Score + German Drain Anomaly, Token DOX + Onto Semantic)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
+| **T31: `v0.8.0` `Ragas` + `graphrag-rs` Frontier (Incremental Delta Communities, LRU `SemanticQueryCache`, `ROGRAG` Symbolic+Fallback, Pure-`std` `Ragas` Triad+Agentic, `FileBack` Faithfulness Critic Gate, Synthetic KG Eval Gen)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / 100% Pass** |
+
+## v21 → v22 (`v0.7.0` → `v0.8.0`): `Ragas` + `graphrag-rs` Frontier (Track 31)
+
+Synthesized 6 zero-LLM, pure-`std` capabilities from `vibrantlabsai/ragas` and `automataIA/graphrag-rs` and verified all **31/31 tracks** (`25K`-node search p50 **`0.96 ms`**, `93/93` unit & integration tests, 0 warnings):
+
+- **Incremental Delta Community Patching (`src/graph/communities.rs`, `src/retrieval/graph_rag.rs`):** `CommunityHierarchy::apply_incremental_delta` patches added/removed nodes via local modularity + attribute affinity ($\Delta Q$) with `full_rebuild = false` (auto-rebuilding only when cumulative drift exceeds `15%`), accurately placing newly linked storage nodes into their parent community without re-running full Louvain.
+- **Revision-, ACL-, TTL-, and Numeric-Guarded LRU `SemanticQueryCache` (`src/retrieval/query_cache.rs`, `src/retrieval/cognitive.rs`, `src/retrieval/graph_rag.rs`):** Hits paraphrases via trigram/4-bit-dense cosine while blocking numeric collisions (`8080` ≠ `8081`), isolating RBAC `agent_id`s (`0.0%` leakage), honoring TTLs, and auto-invalidating on store revision bump; wired into `search_cached`, `graph_rag_cached`, MCP, and Web HTTP API (leaving raw Track 6 / Track 25 benchmark paths uncached).
+- **`ROGRAG` Symbolic `LogicForm` Hypergraph Algebra + Dual Fuzzy Fallback (`src/retrieval/logic_form.rs`):** Executes exact set algebra (`Intersect`, `Difference`/`WITHOUT`, `Traverse`, `ByKind`, `ByTag`, `TemporalSlice`) with 100% set precision and witness traces, automatically falling back to cached Hybrid `Graph+RAG` on open-ended prompts.
+- **Pure-`std` Deterministic `Ragas` RAG Triad + Agentic Metrics + Faithfulness `Critic` Gate (`src/evolve/ragas_metrics.rs`, `src/evolve/file_back.rs`):** Implements exact `ContextPrecision` (`AP@K`), `ContextRecall`, `Faithfulness` (numeric + polarity + `ClaimKey` contradiction guards), `NoiseSensitivity`, `FactualCorrectness` (`F1`), DP-aligned & unordered `ToolCallAccuracy`/`F1`, and ontology-aware `TopicAdherence`; wired into `file_back_synthesis` so contradicting syntheses are quarantined as `Disputed`.
+- **Zero-LLM Knowledge-Graph Synthetic Eval Testset Generator (`src/evolve/testset_gen.rs`):** `OverlapScoreBuilder` (`build_overlap_bridges`) + 4-archetype synthesis (`SingleHopSpecific`, `MultiHopSpecific`, `MultiHopAbstract`, strictly zero-overlap `CounterfactualAbstain`) round-tripping through `wiki_eval.json` and `run_eval_suite` with **100% pass rate** (and **`96.4%` AP@5 / `99.9%` Faithfulness** on live `agent_wiki_rs` self-audit).
 
 ## v20 → v21 (`v0.6.0` → `v0.7.0`): Algorithmic Purification & Closed-Loop Self-Tuning (Track 30)
 

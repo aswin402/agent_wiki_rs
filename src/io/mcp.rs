@@ -12,13 +12,14 @@ use crate::error::Result;
 use crate::evolve::{
     AutoTuneConfig, DreamConfig, DriftConfig, EpisodeFeedback, EvolutionEvalCase, EvolutionTarget,
     FileBackRequest, GepaConfig, InstinctConfig, LintConfig, NudgeConfig, PlaybookDelta,
-    SchedulerConfig, SkillEvalCase, SkillOptConfig, SleepCycleConfig, ToolCallTrace,
-    TurnObservation, active_instincts_for_project, approve_pending_mutation, attach_drift_edges,
-    auto_tune_corpus, curate_node_playbook, detect_doc_code_drift, enforce_shield_quarantine,
-    evolve_instincts_to_skills, evolve_target_gepa, file_back_synthesis, observe_instinct,
-    optimize_skill_text, predict_next_turn, prefetch_and_pin_hot_block, record_episode_feedback,
-    reject_pending_mutation, review_turn_and_nudge, rollback_mutation, run_dream_cycle,
-    run_sleep_cycle, run_structural_lint, scan_store_security,
+    RagasEvalInput, SchedulerConfig, SkillEvalCase, SkillOptConfig, SleepCycleConfig,
+    TestsetGenConfig, ToolCallSpec, ToolCallTrace, TurnObservation, active_instincts_for_project,
+    approve_pending_mutation, attach_drift_edges, auto_tune_corpus, curate_node_playbook,
+    detect_doc_code_drift, enforce_shield_quarantine, evaluate_ragas, evolve_instincts_to_skills,
+    evolve_target_gepa, faithfulness_critic, file_back_synthesis, generate_eval_testset,
+    observe_instinct, optimize_skill_text, predict_next_turn, prefetch_and_pin_hot_block,
+    record_episode_feedback, reject_pending_mutation, review_turn_and_nudge, rollback_mutation,
+    run_dream_cycle, run_sleep_cycle, run_structural_lint, scan_store_security,
 };
 use crate::graph::{
     DEFAULT_COMPLEXITY_THRESHOLD, EntityResolutionConfig, EpisodeOutcome, HypergraphStore,
@@ -41,11 +42,11 @@ use crate::model::{
     DEFAULT_BLOCK_CHAR_LIMIT, NodeDraft, ResolutionTier, Timestamp,
 };
 use crate::retrieval::{
-    CcrCache, CompressConfig, DeepResearchConfig, GraphRagConfig, GraphRagMode, MemR3Config,
-    PackerConfig, PageIndexTree, QueryRequest, RetrievalEngine, SessionContextWindow,
+    CcrCache, CompressConfig, DeepResearchConfig, Embedder, GraphRagConfig, GraphRagMode,
+    MemR3Config, PackerConfig, PageIndexTree, QueryRequest, RetrievalEngine, SessionContextWindow,
     SessionSearchConfig, VfsSearchConfig, auto_ask, pack_context_dedup,
-    render_session_hits_markdown, run_deep_research, run_graph_rag, run_memr3, run_planned_ask,
-    vfs_cat, vfs_grep, vfs_ls, vfs_tree,
+    render_session_hits_markdown, run_deep_research, run_graph_rag_cached, run_memr3,
+    run_planned_ask, run_rograg, vfs_cat, vfs_grep, vfs_ls, vfs_tree,
 };
 
 /// `CodeWiki v2.0`-inspired MCP file side-channel spillover: if `content` exceeds `max_inline_tokens`,
@@ -181,7 +182,7 @@ pub fn run_mcp_stdio(
                         "serverInfo",
                         JsonValue::object(vec![
                             ("name", JsonValue::String("agent-wiki-rs".to_string())),
-                            ("version", JsonValue::String("0.7.0".to_string())),
+                            ("version", JsonValue::String("0.8.0".to_string())),
                         ]),
                     ),
                 ]),
@@ -290,7 +291,7 @@ fn handle_tool_call(
             let req = QueryRequest::current(query, now)
                 .with_tags(tags)
                 .with_top_k(top_k);
-            let res = engine.search(store, &req);
+            let res = engine.search_cached(store, &req);
             let rows: Vec<JsonValue> = res
                 .ranked
                 .iter()
@@ -524,8 +525,12 @@ fn handle_tool_call(
                         let _ = save_full_snapshot(store, manifest, p);
                     }
                     format!(
-                        "filed back {} grounded in {} evidence links",
-                        out.wiki_node_id, out.evidence_links
+                        "filed back {} grounded in {} evidence links (faithfulness={:.2}, critic_quarantined={}, unsupported={})",
+                        out.wiki_node_id,
+                        out.evidence_links,
+                        out.faithfulness_score,
+                        out.critic_quarantined,
+                        out.unsupported_claims.len()
                     )
                 }
                 Err(e) => format!("error: {e}"),
@@ -1852,7 +1857,7 @@ fn handle_tool_call(
                 .and_then(|a| a.field("project_scope"))
                 .and_then(JsonValue::as_str)
                 .map(ToString::to_string);
-            let res = run_graph_rag(
+            let res = run_graph_rag_cached(
                 store,
                 engine,
                 query,
@@ -2112,6 +2117,180 @@ fn handle_tool_call(
                 Err(err) => format!("wiki_plan_ask error: {err}"),
             }
         }
+        "wiki_generate_eval" => {
+            let max_cases = args
+                .and_then(|a| a.field("max_cases"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(16) as usize;
+            let top_k = args
+                .and_then(|a| a.field("top_k"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(5) as usize;
+            let as_json = args
+                .and_then(|a| a.field("format"))
+                .and_then(JsonValue::as_str)
+                .is_some_and(|f| f.eq_ignore_ascii_case("json"));
+            let testset = generate_eval_testset(
+                store,
+                now,
+                TestsetGenConfig {
+                    max_cases: max_cases.max(1),
+                    top_k: top_k.max(1),
+                    ..TestsetGenConfig::default()
+                },
+            );
+            if as_json {
+                testset.to_json_string(top_k)
+            } else {
+                format!(
+                    "{}\n```json\n{}\n```",
+                    testset.to_markdown(),
+                    testset.to_json_string(top_k)
+                )
+            }
+        }
+        "wiki_critic" => {
+            let response = args
+                .and_then(|a| a.field("response"))
+                .or_else(|| args.and_then(|a| a.field("text")))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let cited_ids = id_list(args.and_then(|a| a.field("cited_nodes")));
+            let mut contexts = str_list(args.and_then(|a| a.field("contexts")));
+            for cid in cited_ids {
+                if let Some(node) = store.node(cid) {
+                    contexts.push(format!(
+                        "{}. {} {}",
+                        node.title, node.content.digest, node.content.full
+                    ));
+                }
+            }
+            let rep = faithfulness_critic(
+                response,
+                &contexts,
+                Some(store),
+                engine.local_embedder.as_deref().map(|m| m as &dyn Embedder),
+            );
+            JsonValue::object(vec![
+                ("score", JsonValue::Number(rep.score)),
+                ("verdict", JsonValue::String(rep.verdict.to_string())),
+                ("total_claims", JsonValue::Number(rep.total_claims as f64)),
+                (
+                    "supported_claims",
+                    JsonValue::Number(rep.supported_claims as f64),
+                ),
+                (
+                    "unsupported_claims",
+                    JsonValue::Array(
+                        rep.unsupported_claims
+                            .into_iter()
+                            .map(JsonValue::String)
+                            .collect(),
+                    ),
+                ),
+                (
+                    "contradicted_claims",
+                    JsonValue::Array(
+                        rep.contradicted_claims
+                            .into_iter()
+                            .map(JsonValue::String)
+                            .collect(),
+                    ),
+                ),
+            ])
+            .to_json_string()
+        }
+        "wiki_logic_query" => {
+            let query = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let budget = args
+                .and_then(|a| a.field("token_budget"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(900) as usize;
+            let agent = args
+                .and_then(|a| a.field("agent_id"))
+                .and_then(JsonValue::as_str);
+            let project = args
+                .and_then(|a| a.field("project_scope"))
+                .and_then(JsonValue::as_str);
+            let mut tmp_wiki = crate::AgentWiki {
+                store: std::mem::take(store),
+                engine: std::mem::take(engine),
+                sync_manifest: std::mem::take(manifest),
+                ccr: std::mem::take(ccr),
+            };
+            let res = run_rograg(&mut tmp_wiki, query, None, agent, project, budget, now);
+            *store = tmp_wiki.store;
+            *engine = tmp_wiki.engine;
+            *manifest = tmp_wiki.sync_manifest;
+            *ccr = tmp_wiki.ccr;
+            res.rendered
+        }
+        "wiki_eval_ragas" => {
+            let response = args
+                .and_then(|a| a.field("response"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string();
+            let reference_answer = args
+                .and_then(|a| a.field("reference_answer"))
+                .and_then(JsonValue::as_str)
+                .map(ToString::to_string);
+            let retrieved_contexts = str_list(args.and_then(|a| a.field("retrieved_contexts")));
+            let noisy_contexts = str_list(args.and_then(|a| a.field("noisy_contexts")));
+            let retrieved_node_ids = id_list(args.and_then(|a| a.field("retrieved_node_ids")));
+            let relevant_node_ids = id_list(args.and_then(|a| a.field("relevant_node_ids")))
+                .into_iter()
+                .collect();
+            let conversation_turns = str_list(args.and_then(|a| a.field("conversation_turns")));
+            let approved_topics = str_list(args.and_then(|a| a.field("approved_topics")));
+            let strict_tool_order = args
+                .and_then(|a| a.field("strict_tool_order"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(true);
+            let parse_calls = |v: Option<&JsonValue>| -> Vec<ToolCallSpec> {
+                v.and_then(JsonValue::as_array).map_or_default(|arr| {
+                    arr.iter()
+                        .filter_map(|item| {
+                            let name = item.field("name").and_then(JsonValue::as_str)?;
+                            let mut spec = ToolCallSpec::new(name);
+                            if let Some(JsonValue::Object(map)) = item.field("args") {
+                                for (k, val) in map {
+                                    let s = val
+                                        .as_str()
+                                        .map_or_else(|| val.to_json_string(), ToString::to_string);
+                                    spec.args.insert(k.clone(), s);
+                                }
+                            }
+                            Some(spec)
+                        })
+                        .collect()
+                })
+            };
+            let input = RagasEvalInput {
+                response,
+                reference_answer,
+                retrieved_contexts,
+                noisy_contexts,
+                retrieved_node_ids,
+                relevant_node_ids,
+                actual_tool_calls: parse_calls(args.and_then(|a| a.field("actual_tool_calls"))),
+                reference_tool_calls: parse_calls(
+                    args.and_then(|a| a.field("reference_tool_calls")),
+                ),
+                strict_tool_order,
+                conversation_turns,
+                approved_topics,
+            };
+            let rep = evaluate_ragas(
+                &input,
+                Some(store),
+                engine.local_embedder.as_deref().map(|m| m as &dyn Embedder),
+            );
+            rep.to_markdown()
+        }
         _ => format!("unknown tool: {tool}"),
     };
 
@@ -2294,6 +2473,22 @@ fn tool_manifest(store: &HypergraphStore) -> JsonValue {
             "wiki_plan_ask",
             "Composite multi-scope TypedQuery intent planner (OpenViking): decomposes multi-faceted queries across Resource, Memory, and Skill VFS scopes and fuses hits under a strict token budget.",
         ),
+        (
+            "wiki_generate_eval",
+            "Synthesize an executable zero-LLM wiki_eval.json testset directly from the hypergraph (SingleHop, MultiHopSpecific via OverlapScoreBuilder, MultiHopAbstract communities, and CounterfactualAbstain probes).",
+        ),
+        (
+            "wiki_critic",
+            "Run deterministic atomic-claim Faithfulness Critic verification against cited nodes/contexts and active ClaimKey beliefs to catch hallucinations, numeric drift, and negation flips.",
+        ),
+        (
+            "wiki_logic_query",
+            "Execute ROGRAG symbolic LogicForm hypergraph queries (exact set intersection, difference/WITHOUT, typed traversals, temporal slices) with automatic cached Hybrid Graph+RAG fallback.",
+        ),
+        (
+            "wiki_eval_ragas",
+            "Run the pure-std deterministic Ragas evaluation scorecard (Faithfulness, ContextPrecision AP@K, ContextRecall, NoiseSensitivity, FactualCorrectness F1, ToolCallAccuracy/F1, and ontology-aware TopicAdherence).",
+        ),
     ];
     let tools: Vec<JsonValue> = base_tools
         .into_iter()
@@ -2339,19 +2534,16 @@ fn rpc_error(id: JsonValue, code: i64, msg: &str) -> JsonValue {
 }
 
 fn str_list(v: Option<&JsonValue>) -> Vec<String> {
-    v.and_then(JsonValue::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| x.as_str().map(ToString::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
+    v.and_then(JsonValue::as_array).map_or_default(|arr| {
+        arr.iter()
+            .filter_map(|x| x.as_str().map(ToString::to_string))
+            .collect()
+    })
 }
 
 fn id_list(v: Option<&JsonValue>) -> Vec<crate::model::NodeId> {
     v.and_then(JsonValue::as_array)
-        .map(|arr| arr.iter().filter_map(parse_node_id).collect())
-        .unwrap_or_default()
+        .map_or_default(|arr| arr.iter().filter_map(parse_node_id).collect())
 }
 
 fn current_timestamp() -> Timestamp {

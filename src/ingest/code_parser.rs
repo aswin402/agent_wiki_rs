@@ -90,8 +90,7 @@ pub fn parse_code_file(rel_path: &str, raw: &str) -> Option<ParsedCodeFile> {
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
+        .map_or_default(str::to_ascii_lowercase);
 
     let language = match fname {
         "Cargo.toml" | "package.json" | "pyproject.toml" | "go.mod" | "pom.xml" => "manifest",

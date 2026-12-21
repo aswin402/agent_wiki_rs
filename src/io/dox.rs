@@ -202,8 +202,7 @@ pub fn parse_dox_contract(rel_path: &str, raw: &str) -> DoxContract {
     let norm = normalize_rel(rel_path);
     let scope_dir = Path::new(&norm)
         .parent()
-        .map(|p| normalize_rel(&p.to_string_lossy()))
-        .unwrap_or_default();
+        .map_or_default(|p| normalize_rel(&p.to_string_lossy()));
 
     let mut hard_constraints = Vec::new();
     let mut local_rules = Vec::new();
@@ -467,8 +466,7 @@ pub fn resolve_dox_chain(
     } else {
         Path::new(&norm_target)
             .parent()
-            .map(|p| normalize_rel(&p.to_string_lossy()))
-            .unwrap_or_default()
+            .map_or_default(|p| normalize_rel(&p.to_string_lossy()))
     };
 
     // Walk ancestor directories from "" -> "src" -> "src/retrieval" -> ...
@@ -510,8 +508,7 @@ pub fn resolve_dox_chain(
         let norm_idx = normalize_rel(&idx_rel);
         let scope = Path::new(&norm_idx)
             .parent()
-            .map(|p| normalize_rel(&p.to_string_lossy()))
-            .unwrap_or_default();
+            .map_or_default(|p| normalize_rel(&p.to_string_lossy()));
         if !scope.is_empty()
             && (target_dir == scope || target_dir.starts_with(&format!("{scope}/")))
             && visited.insert(norm_idx.clone())

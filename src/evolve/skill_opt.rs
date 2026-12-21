@@ -681,18 +681,14 @@ pub fn optimize_skill_text(
 
             let before_body = store
                 .node(skill_id)
-                .map(|n| n.content.full.clone())
-                .unwrap_or_default();
+                .map_or_default(|n| n.content.full.clone());
             let candidate_body = patch.op.apply(&before_body);
             if candidate_body == before_body {
                 continue;
             }
 
             let before_eval = evaluate_skill_cases(store, engine, skill_id, held_out);
-            let before_triggers = store
-                .node(skill_id)
-                .map(|n| n.triggers.clone())
-                .unwrap_or_default();
+            let before_triggers = store.node(skill_id).map_or_default(|n| n.triggers.clone());
 
             apply_body_to_skill(
                 store,
@@ -738,15 +734,11 @@ pub fn optimize_skill_text(
         if cfg.slow_consolidate_on_epoch_end {
             let before_body = store
                 .node(skill_id)
-                .map(|n| n.content.full.clone())
-                .unwrap_or_default();
+                .map_or_default(|n| n.content.full.clone());
             let compacted = SkillEditOp::CompactDuplicates.apply(&before_body);
             if compacted != before_body && compacted.len() < before_body.len() {
                 let before_eval = evaluate_skill_cases(store, engine, skill_id, held_out);
-                let before_triggers = store
-                    .node(skill_id)
-                    .map(|n| n.triggers.clone())
-                    .unwrap_or_default();
+                let before_triggers = store.node(skill_id).map_or_default(|n| n.triggers.clone());
                 apply_body_to_skill(store, skill_id, &compacted, None);
                 let after_eval = evaluate_skill_cases(store, engine, skill_id, held_out);
                 let obs = zip_eval_observations(&before_eval, &after_eval);

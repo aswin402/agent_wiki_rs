@@ -6,6 +6,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.8.0] - 2026-12-21
+
+Major **`Ragas` + `graphrag-rs` Synthesis Release** — bringing **6 zero-LLM, pure-`std` algorithmic capabilities** inspired by [`vibrantlabsai/ragas`](https://github.com/vibrantlabsai/ragas) and [`automataIA/graphrag-rs`](https://github.com/automataIA/graphrag-rs) into `agent_wiki_rs`, expanding the MCP server to **46 tools**, adding **4 new CLI commands** (`generate-eval`, `eval-ragas`, `critic`, `logic-query`) and **3 new Web API endpoints** (`/api/generate-eval`, `/api/critic`, `/api/logic-query` + cache stats in `/api/stats`), and shipping **Track 31** across **93 unit & integration tests** (`31/31` tracks green, 0 external crates, `#![forbid(unsafe_code)]`, **0.96 ms** p50 search at 25,000 nodes).
+
+### ✨ New `Ragas` + `graphrag-rs` Capabilities
+
+- **Incremental Local-Modularity Community Delta Patching (`src/graph/communities.rs`, `src/retrieval/graph_rag.rs`)**
+  - Added `CommunityDeltaReport` and `CommunityHierarchy::apply_incremental_delta`, assigning newly added nodes via local modularity + attribute affinity ($\Delta Q$) and pruning removed/expired nodes in place without running a full Louvain rebuild (automatically falling back to a clean full rebuild only when cumulative drift exceeds `15%`).
+  - Wired transparently into `get_or_build_community_hierarchy` so incremental writes during live agent sessions stay sub-millisecond.
+- **Revision-, ACL-, TTL-, and Numeric-Guarded LRU `SemanticQueryCache` (`src/retrieval/query_cache.rs`, `src/retrieval/cognitive.rs`, `src/retrieval/graph_rag.rs`)**
+  - Bounded pure-`std` LRU cache storing query trigrams, optional 4-bit `Model2Vec` dense vectors, and a strict **numeric-token guard** so paraphrases hit in microseconds (`"gateway ingress port 8080"` ↔ `"port 8080 gateway ingress"`) while distinct numeric targets (`8080` ≠ `8081`), different RBAC `agent_id`s, expired TTLs, or bumped store revisions NEVER falsely collide.
+  - Wired into `AgentWiki::search_cached`, `AgentWiki::graph_rag_cached`, MCP (`wiki_search`, `wiki_graph_rag`), and HTTP (`/api/search`, `/api/graph-rag`, with live hit-rate telemetry in `/api/stats`) while keeping raw `engine.search` uncached for honest latency benchmarking.
+- **`ROGRAG` Symbolic `LogicForm` Hypergraph Query Engine + Dual Fuzzy Fallback (`src/retrieval/logic_form.rs`, CLI `logic-query`, MCP `wiki_logic_query`, Web `/api/logic-query`)**
+  - Composable relational set algebra (`MatchEntity`, `ByKind`, `ByTag`, `FilterStatus`, `Traverse`, `Intersect`, `Union`, `Difference`, `TemporalSlice`) with natural-language compilation (`compile_logic_form`) and `run_rograg` dual-path execution: resolves exact structured queries (e.g., `"entities calling DbPool without tests"`) with **100% set precision** and explicit hyperedge witness traces, falling back automatically to cached Hybrid `Graph+RAG` on open-ended queries.
+- **Pure-`std` Deterministic `Ragas` RAG Triad + Agentic Trajectory Metrics & Faithfulness `Critic` Gate (`src/evolve/ragas_metrics.rs`, `src/evolve/file_back.rs`, CLI `critic` & `eval-ragas`, MCP `wiki_critic` & `wiki_eval_ragas`, Web `/api/critic`)**
+  - Implemented zero-LLM deterministic `faithfulness_critic` (atomic claim extraction + IDF/trigram/4-bit-dense entailment + numeric-drift guard + sentence-level polarity-flip guard + active vs superseded `ClaimKey` contradiction check), exact `context_precision` (`AP@K`), `context_recall`, `noise_sensitivity`, `factual_correctness` (`F1`), DP order-aligned & unordered `tool_call_accuracy` (`ToolCallF1`), and ontology-aware `topic_adherence`.
+  - Wired the **Faithfulness Critic Gate** directly into `file_back_synthesis`: grounded syntheses stay `Active` with `faithfulness_score`, while contradicting or hallucinated syntheses are automatically quarantined as `NodeStatus::Disputed` (`critic_quarantined = true`) to prevent memory poisoning.
+- **Zero-LLM Knowledge-Graph Synthetic Eval Testset Generator (`src/evolve/testset_gen.rs`, CLI `generate-eval`, MCP `wiki_generate_eval`, Web `/api/generate-eval`)**
+  - Implements `Ragas`-style `OverlapScoreBuilder` (`build_overlap_bridges` via top-IDF Jaccard similarity) and synthesizes 4 balanced query archetypes directly from the live hypergraph: `SingleHopSpecific`, `MultiHopSpecific` (spanning explicit hyperedges + `OverlapBridge`s), `MultiHopAbstract` (from attributed communities), and strictly zero-overlap `CounterfactualAbstain` probes (`expect_abstain = true`).
+  - Exports directly to executable `wiki_eval.json` compatible with `parse_eval_suite_json` and `run_eval_suite` (100% pass rate on live self-dogfooding across 1,348 nodes / 46 overlap bridges).
+
+### 📊 Verification & 31-Track Benchmark Results (`v0.8.0`)
+
+- **Track 31 (`v0.8.0` `Ragas` + `graphrag-rs` Frontier):** Incremental Delta Communities `true` | `SemanticQueryCache` (Paraphrase/Num/ACL/Rev) `true` | `ROGRAG` Symbolic + Fallback `true` | Pure-`std` `Ragas` Triad + Agentic `true` | `FileBack` Faithfulness Critic Gate `true` | Synthetic KG Eval Gen (100% Pass) `true`.
+- **93 unit & integration tests** (`76` unit + `17` integration) and **all 31 benchmark tracks** passing (`25K`-node search p50 **`0.96 ms`**, 0 regressions), zero `clippy::pedantic` or `rustdoc` warnings, and live self-audit (`sync .` → `1,348` nodes, `AgentShield` `PASS (clean)`, `eval-ragas` `AP@5` **`96.4%`**, Faithfulness **`99.9%`**).
+
+---
+
 ## [0.7.0] - 2026-12-21
 
 Major **Algorithmic Purification & Closed-Loop Self-Tuning Release** — auditing all 73,000+ lines of `src/` and replacing hardcoded English substring `if/else` ladders and static dev-stack word tables with **domain-agnostic statistical, information-theoretic, corpus-IDF, ontology-driven, and graph-structural algorithms**, while closing the live `auto-tune` `CorpusProfile` feedback loop end-to-end across storage, chunking, and retrieval — verified on unseen non-dev domains (Cardiology, Zig, German crash logs, numeric latency spikes) in **Track 30** (`30/30` tracks green, `84/84` tests passing, 0 external crates).

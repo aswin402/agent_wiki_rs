@@ -673,8 +673,7 @@ pub fn analyze_impact(
             let loc_l = node
                 .source_loc
                 .as_deref()
-                .map(str::to_ascii_lowercase)
-                .unwrap_or_default();
+                .map_or_default(str::to_ascii_lowercase);
             let loc_file = loc_l.split(':').next().unwrap_or("");
 
             if title_l == needle

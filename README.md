@@ -27,9 +27,9 @@
     <br />
     <a href="docs/EXTERNAL_BENCHMARK_SHOWDOWN.md">External Showdown</a>
     &middot;
-    <a href="docs/BENCHMARK_LOG.md">30-Track Benchmarks</a>
+    <a href="docs/BENCHMARK_LOG.md">31-Track Benchmarks</a>
     &middot;
-    <a href="CHANGELOG.md">Changelog (v0.7.0)</a>
+    <a href="CHANGELOG.md">Changelog (v0.8.0)</a>
     &middot;
     <a href="https://github.com/aswin402/agent_wiki_rs/issues/new">Report Bug</a>
     &middot;
@@ -160,7 +160,7 @@ flowchart TD
 
 Measured deterministically across **30 adversarial evaluation tracks** (`cargo run --release --bin agent-wiki-bench`) against standard harness baselines (`FlatBM25`, `HybridRRF`, `BinaryGraphPPR`). See the full `v1 → v21` iteration log in [docs/BENCHMARK_LOG.md](docs/BENCHMARK_LOG.md).
 
-| Track & Metric | FlatBM25 (FTS5-like) | HybridRRF (QMD-like) | BinaryGraphPPR (GraphRAG-like) | **`agent_wiki_rs` v0.7.0** |
+| Track & Metric | FlatBM25 (FTS5-like) | HybridRRF (QMD-like) | BinaryGraphPPR (GraphRAG-like) | **`agent_wiki_rs` v0.8.0** |
 |---|---:|---:|---:|---:|
 | **T1 — Multi-Hop Recall@5 / MRR / NDCG@10** | 44.4% / 0.173 / 0.275 | 47.2% / 0.179 / 0.272 | 80.6% / 0.319 / 0.516 | **100.0% / 0.944 / 0.961** |
 | **T1 — 3-Hop Hit@5 / Hub-Clean%** | 50.0% / 77.8% | 60.0% / 77.8% | 40.0% / 44.4% | **100.0% / 100.0%** |
@@ -199,6 +199,7 @@ Measured deterministically across **30 adversarial evaluation tracks** (`cargo r
 | **T28 — `v0.5.0` Production Frontier (4-Bit `MaxSim` / `MemR³` SPO / Rich Code Bodies / `.rq4` Cache / Parallel Sync / Hot WAND)** | — | — | — | **Exact / 100.0% / Exact / Exact (`41µs` load) / Deterministic / Exact** |
 | **T29 — `v0.6.0` `OpenViking` + `Microsoft GraphRAG` Frontier (ER / `LazyGraphRAG`+`q` / DynComm Prune / Covariates+Citations / Auto-Tune / 6-Cat+Event / `dedup_turns` / `session commit` / `TypedQuery`)** | — | — | — | **Exact / Exact / `6` Pruned / Exact / Exact / Exact / `-80.0%` tok / Exact / 3-Scope Exact** |
 | **T30 — `v0.7.0` Algorithmic Purification & Non-Dev Generalization (Closed-Loop `CorpusProfile` / Shannon Entropy + Graph Risks / Non-Dev Corpus-Affinity / Ontology+IDF Slots / Z-Score + German Drain Anomaly / Token DOX + Onto Semantic)** | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
+| **T31 — `v0.8.0` `Ragas` + `graphrag-rs` Frontier (Incremental Delta Communities / LRU `SemanticQueryCache` / `ROGRAG` Symbolic+Fallback / Pure-`std` `Ragas` Triad+Agentic / `FileBack` Faithfulness Critic Gate / Synthetic KG Eval Gen)** | — | — | — | **Exact / Exact / Exact / Exact / Exact / 100% Pass** |
 
 ### Real-World External Datasets, 4-Bit `Model2Vec` (`4.51 MB` RAM) & Live OpenAI Codex CLI A/B (`v0.5.0`)
 
@@ -254,7 +255,7 @@ bash benchmarks/run_live_codex_ab.sh /tmp/agent_wiki_ext_datasets /tmp/agent_wik
    ```sh
    cargo test
    ```
-4. Reproduce the full 30-track benchmark suite
+4. Reproduce the full 31-track benchmark suite
    ```sh
    cargo run --release --bin agent-wiki-bench
    ```
@@ -350,11 +351,17 @@ bash benchmarks/run_live_codex_ab.sh /tmp/agent_wiki_ext_datasets /tmp/agent_wik
 ./target/release/agent-wiki export-wiki ./wiki_export
 ./target/release/agent-wiki serve 7878
 ./target/release/agent-wiki eval wiki_eval.json
+
+# 12. Ragas Deterministic Eval, Synthetic KG Testset Gen, Faithfulness Critic & ROGRAG Symbolic Queries
+./target/release/agent-wiki generate-eval --count 16 --out wiki_eval.json
+./target/release/agent-wiki eval-ragas --count 12
+./target/release/agent-wiki critic "WAL replication server listens on port 7443 with CRC32C checksums."
+./target/release/agent-wiki logic-query "entities calling run_graph_rag without tests"
 ```
 
 ### MCP Server Integration
 
-`agent-wiki mcp` runs a built-in JSON-RPC 2.0 **Model Context Protocol (MCP)** stdio server exposing **42 tools** (`wiki_pack` with automatic cross-turn `dedup_turns` via `session_id`, `wiki_search`, `wiki_retain`, `wiki_feedback`, `wiki_reflect`, `wiki_inspect`, `wiki_sync`, `wiki_ingest_transcript`, `wiki_lint`, `wiki_file_back`, `wiki_research`, `wiki_compile_wiki`, `wiki_topology`, `wiki_impact`, `wiki_shield`, `wiki_instinct`, `wiki_drift`, `wiki_skill_opt`, `wiki_package_skills`, `wiki_compress`, `wiki_retrieve_cached`, `wiki_dox_resolve`, `wiki_okf_export`, `wiki_wal_compact`, `wiki_watch_tick`, `wiki_block_edit`, `wiki_vfs`, `wiki_ask`, `wiki_cube`, `wiki_prefetch`, `wiki_turn_review`, `wiki_curate`, `wiki_evolve`, `wiki_self_improve`, `wiki_session_search`, `wiki_graph_rag`, `wiki_memr3`, `wiki_pageindex`, `wiki_resolve_entities`, `wiki_auto_tune`, `wiki_session_commit`, `wiki_plan_ask`) with live evolved tool descriptions, transparent 4-bit `Model2Vec`/`.rq4` auto-attach, $O(1)$ WAL durability, automatic file side-channel spillover, and reversible CCR cache.
+`agent-wiki mcp` runs a built-in JSON-RPC 2.0 **Model Context Protocol (MCP)** stdio server exposing **46 tools** (`wiki_pack` with automatic cross-turn `dedup_turns` via `session_id`, `wiki_search` and `wiki_graph_rag` backed by revision/ACL/numeric-safe LRU `SemanticQueryCache`, `wiki_retain`, `wiki_feedback`, `wiki_reflect`, `wiki_inspect`, `wiki_sync`, `wiki_ingest_transcript`, `wiki_lint`, `wiki_file_back` with Faithfulness Critic quarantine gate, `wiki_research`, `wiki_compile_wiki`, `wiki_topology`, `wiki_impact`, `wiki_shield`, `wiki_instinct`, `wiki_drift`, `wiki_skill_opt`, `wiki_package_skills`, `wiki_compress`, `wiki_retrieve_cached`, `wiki_dox_resolve`, `wiki_okf_export`, `wiki_wal_compact`, `wiki_watch_tick`, `wiki_block_edit`, `wiki_vfs`, `wiki_ask`, `wiki_cube`, `wiki_prefetch`, `wiki_turn_review`, `wiki_curate`, `wiki_evolve`, `wiki_self_improve`, `wiki_session_search`, `wiki_memr3`, `wiki_pageindex`, `wiki_resolve_entities`, `wiki_auto_tune`, `wiki_session_commit`, `wiki_plan_ask`, `wiki_generate_eval`, `wiki_critic`, `wiki_logic_query`, `wiki_eval_ragas`) with live evolved tool descriptions, transparent 4-bit `Model2Vec`/`.rq4` auto-attach, $O(1)$ WAL durability, automatic file side-channel spillover, and reversible CCR cache.
 
 Drop it into **Claude Code**, **Codex CLI**, **OpenCode**, **Hermes Agent**, or **Oh My Pi**:
 
@@ -441,7 +448,8 @@ _For architectural specifications and mathematical derivations, see [docs/RESEAR
 - [x] Hybrid Graph+RAG Fusion: structural contextual document chunker + zero-LLM `Passages <-> Entities` bipartite Tri-Graph, pure-`std` `Int8`-quantized HNSW vector index (`100%` R@10 @ `25 µs`, `9.9×` vs exact), 2-phase `ArchRAG` attributed hierarchical communities + MMR Global/Dual/DRIFT search (`100%` vs `40%` local-only), `G-Retriever` `PCST` bridge recovery, `PathRAG` ascending-reliability flow pruning, and `KAG` compound sub-question decomposition
 - [x] `v0.6.0` `OpenViking` + `Microsoft GraphRAG` Synthesis: Cross-turn `dedup_turns` (`-80%` repeat-turn tokens), Two-Phase `session commit` (`ov_wm_v2` + `memory_diff.json`), 6-Category `User`/`Agent` Memory Taxonomy + Event time-decay protection, Composite 3-Scope `TypedQuery` Planner, Deterministic Entity Resolution (`WAL` ↔ `Write-Ahead Log`), `LazyGraphRAG` lowercase noun-phrase extraction + relevance budget `q`, Top-Down Dynamic Community Selection subtree pruning, Structured Bi-Temporal Covariate Claims + verifiable `[Data: Nodes (...); ...]` citations, and Zero-LLM Corpus Auto-Tuning (`auto-tune`)
 - [x] `v0.7.0` Algorithmic Purification & Closed-Loop Self-Tuning: Persisted `CorpusProfile` (`hub_stopwords` wired into live `chunker`, tuned `relevance_budget_q` & HNSW `ef_search` wired into `graph_rag`), normalized Shannon dispersion entropy + graph-structural risks (`SkillFailsUnder`/`DocDriftsFrom`/`Contradicts`/`Disputed`), live corpus-affinity multi-scope & procedural routing, Ontology+IDF domain-agnostic slot extraction, JSON numeric Z-score + Drain masked log-template rarity anomaly detection, graph-structural design patterns, token-boundary DOX deontic checks, and live ontology semantic cliques
-- [x] 30-track comparative benchmark suite scaling to 25,000+ nodes & 42-tool MCP server (schema v7)
+- [x] `v0.8.0` `Ragas` + `graphrag-rs` Frontier: Incremental local-modularity Delta Community Patching, revision/ACL/TTL/numeric-guarded LRU `SemanticQueryCache`, `ROGRAG` symbolic `LogicForm` hypergraph algebra + dual fuzzy fallback, pure-`std` deterministic `Ragas` RAG Triad + Agentic metrics (`Faithfulness`, `ContextPrecision` AP@K, `ContextRecall`, `NoiseSensitivity`, `FactualCorrectness`, `ToolCallAccuracy`/`F1`, ontology `TopicAdherence`), Faithfulness `Critic` quarantine gate inside `file_back_synthesis`, and zero-LLM Knowledge-Graph synthetic eval generator (`OverlapScoreBuilder` + 4 archetypes)
+- [x] 31-track comparative benchmark suite scaling to 25,000+ nodes & 46-tool MCP server (schema v7)
 - [ ] Optional TLS (`https://`) feature flag for remote OpenAI/Anthropic embedding & extraction APIs
 - [ ] Published crates.io release & Homebrew tap formula for one-line global installs
 
@@ -493,14 +501,14 @@ Project Link: [https://github.com/aswin402/agent_wiki_rs](https://github.com/asw
 Design ideas and algorithmic inspirations synthesized from across the AI agent & IR research community:
 
 * **Agent Harnesses**: [Everything Claude Code (`affaan-m/ecc`)](https://github.com/affaan-m/everything-claude-code), [Hermes Agent (Nous Research)](https://github.com/NousResearch), [OpenCode](https://opencode.ai), [Mercury Agent](https://github.com), [Oh My Pi](https://github.com), [Prime Agent (Prime Intellect)](https://primeintellect.ai), [OpenAI Codex CLI](https://github.com/openai/codex), [Anthropic Claude Code](https://claude.com)
-* **Knowledge, Compression, Contracts & Standards**: [Letta (`letta-ai/letta`)](https://github.com/letta-ai/letta), [OpenViking (`volcengine/OpenViking`)](https://github.com/volcengine/OpenViking), [Cognee (`topoteretes/cognee`)](https://github.com/topoteretes/cognee), [MemOS (`MemTensor/MemOS`)](https://github.com/MemTensor/MemOS), [Headroom (`headroomlabs-ai/headroom`)](https://github.com/headroomlabs-ai/headroom), [DOX (`agent0ai/dox`)](https://github.com/agent0ai/dox), [Google Cloud Open Knowledge Format (`OKF`)](https://github.com/GoogleCloudPlatform/open-knowledge-format), [Microsoft Research *SkillOpt*](https://github.com/microsoft/SkillOpt) *(arXiv:2605.23904)*, [*Skill_Seekers*](https://github.com/yusufkaraaslan/Skill_Seekers), Andrej Karpathy's *LLM Wiki*, *DeepWiki-Open* (AsyncFuncAI), *deepwiki-rs / Litho* (sopaco), *CodeWiki & CodeWikiBench* (FSoft-AI4Code), *Hindsight* (Vectorize), *HippoRAG 2* (ICML 2025), *HyperGraphRAG*, *Graphiti / Zep*, *A-MEM* (NeurIPS 2025), *ACE* (ICLR 2025), *Agent Workflow Memory (AWM)*, *SkillWeaver*, *GEPA* (ICLR 2026), *MemEvolve*, *SimpleMem*, *QMD*, and *Graphify*
+* **Knowledge, Compression, Contracts & Standards**: [Ragas (`vibrantlabsai/ragas`)](https://github.com/vibrantlabsai/ragas), [`graphrag-rs` (`automataIA/graphrag-rs`)](https://github.com/automataIA/graphrag-rs), [Letta (`letta-ai/letta`)](https://github.com/letta-ai/letta), [OpenViking (`volcengine/OpenViking`)](https://github.com/volcengine/OpenViking), [Cognee (`topoteretes/cognee`)](https://github.com/topoteretes/cognee), [MemOS (`MemTensor/MemOS`)](https://github.com/MemTensor/MemOS), [Headroom (`headroomlabs-ai/headroom`)](https://github.com/headroomlabs-ai/headroom), [DOX (`agent0ai/dox`)](https://github.com/agent0ai/dox), [Google Cloud Open Knowledge Format (`OKF`)](https://github.com/GoogleCloudPlatform/open-knowledge-format), [Microsoft Research *SkillOpt*](https://github.com/microsoft/SkillOpt) *(arXiv:2605.23904)*, [*Skill_Seekers*](https://github.com/yusufkaraaslan/Skill_Seekers), Andrej Karpathy's *LLM Wiki*, *DeepWiki-Open* (AsyncFuncAI), *deepwiki-rs / Litho* (sopaco), *CodeWiki & CodeWikiBench* (FSoft-AI4Code), *Hindsight* (Vectorize), *HippoRAG 2* (ICML 2025), *HyperGraphRAG*, *Graphiti / Zep*, *A-MEM* (NeurIPS 2025), *ACE* (ICLR 2025), *Agent Workflow Memory (AWM)*, *SkillWeaver*, *GEPA* (ICLR 2026), *MemEvolve*, *SimpleMem*, *QMD*, and *Graphify*
 * **Mathematical Foundations**: Jøsang's *Subjective Logic*, Alchourrón–Gärdenfors–Makinson (*AGM Belief Revision*), Chung's *Heat Kernel PageRank*, Anderson's *ACT-R*, Leskovec's *CELF Submodular Optimization*, Khattab & Zaharia's *ColBERT MaxSim*, and Rissanen's *Minimum Description Length (MDL)*
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- MARKDOWN LINKS & IMAGES -->
-[release-shield]: https://img.shields.io/badge/version-v0.7.0-F97316?style=for-the-badge
-[release-url]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.7.0
+[release-shield]: https://img.shields.io/badge/version-v0.8.0-F97316?style=for-the-badge
+[release-url]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.8.0
 [repo-url]: https://github.com/aswin402/agent_wiki_rs
 [zero-deps-shield]: https://img.shields.io/badge/dependencies-0_crates-10B981?style=for-the-badge
 [contributors-shield]: https://img.shields.io/github/contributors/aswin402/agent_wiki_rs.svg?style=for-the-badge

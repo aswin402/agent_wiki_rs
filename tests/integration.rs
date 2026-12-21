@@ -563,6 +563,15 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert!(t30.idf_and_ontology_slots_non_dev_ok);
     assert!(t30.statistical_anomaly_non_english_and_zscore_ok);
     assert!(t30.dox_token_boundary_and_ontology_semantic_ok);
+
+    // Track 31: v0.8.0 Ragas + graphrag-rs Frontier.
+    let t31 = &summary.track31_v080_ragas_graphrag_rs;
+    assert!(t31.incremental_community_delta_ok);
+    assert!(t31.semantic_cache_paraphrase_and_guards_ok);
+    assert!(t31.rograg_logic_form_exact_and_fallback_ok);
+    assert!(t31.ragas_metrics_exact_ok);
+    assert!(t31.file_back_critic_gate_ok);
+    assert!(t31.synthetic_testset_gen_and_eval_ok);
 }
 
 #[test]
@@ -2017,4 +2026,107 @@ fn v060_end_to_end_snapshot_taxonomy_session_commit_web_api_and_plan_ask() {
     assert!(cov_resp.body.contains("covariates"));
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v080_end_to_end_semantic_cache_rograg_critic_synthetic_eval_and_web_api() {
+    use agent_wiki_rs::evolve::{TestsetGenConfig, parse_eval_suite_json, run_eval_suite};
+    use agent_wiki_rs::io::handle_http_request;
+    use agent_wiki_rs::model::{BiTemporal, EdgeKind, Opinion, Participant, ParticipantRole};
+
+    let now = Timestamp(3_000);
+    let mut wiki = AgentWiki::new();
+    let wal = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Entity,
+                "WalStorage",
+                "Write-ahead log persists CRC32C checksummed records on port 7443.",
+                now,
+            )
+            .with_tags(["storage", "wal"])
+            .with_trust(SourceTrust::HumanSpec, 0.95),
+        )
+        .expect("wal")
+        .node_id;
+    let rep = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Entity,
+                "ReplicaSync",
+                "Streams CRC32C checksummed frames from WalStorage to standby nodes.",
+                now,
+            )
+            .with_tags(["storage", "wal"])
+            .with_trust(SourceTrust::HumanSpec, 0.95),
+        )
+        .expect("rep")
+        .node_id;
+    let _ = wiki.store.add_hyperedge(
+        EdgeKind::CodeCalls,
+        "reads_from".to_string(),
+        vec![
+            Participant::new(rep, ParticipantRole::Subject),
+            Participant::new(wal, ParticipantRole::Object),
+        ],
+        1.3,
+        Opinion::from_source(SourceTrust::HumanSpec, 0.95),
+        BiTemporal::at(now),
+    );
+
+    // 1. Cached search & HTTP /api/stats cache telemetry.
+    let s1 = handle_http_request(&mut wiki, "GET", "/api/search?q=WalStorage+CRC32C", now);
+    assert_eq!(s1.status, 200);
+    let s2 = handle_http_request(&mut wiki, "GET", "/api/search?q=CRC32C+WalStorage", now);
+    assert_eq!(s2.status, 200);
+    let stats = handle_http_request(&mut wiki, "GET", "/api/stats", now);
+    assert_eq!(stats.status, 200);
+    assert!(stats.body.contains("cache_hit_rate"));
+    assert!(wiki.cache_stats().hits >= 1);
+
+    // 2. HTTP /api/logic-query symbolic ROGRAG route.
+    let logic_resp = handle_http_request(
+        &mut wiki,
+        "GET",
+        "/api/logic-query?q=entities+calling+WalStorage",
+        now,
+    );
+    assert_eq!(logic_resp.status, 200);
+    assert!(logic_resp.body.contains(&rep.to_string()));
+    assert!(logic_resp.body.contains("\"used_fuzzy_fallback\":false"));
+
+    // 3. HTTP /api/critic route catches numeric hallucination vs grounded statement.
+    let crit_ok = handle_http_request(
+        &mut wiki,
+        "GET",
+        &format!(
+            "/api/critic?text=Write-ahead+log+persists+CRC32C+records+on+port+7443&cited=N{}",
+            wal.raw()
+        ),
+        now,
+    );
+    assert_eq!(crit_ok.status, 200);
+    assert!(crit_ok.body.contains("\"verdict\":\"grounded\""));
+
+    let crit_bad = handle_http_request(
+        &mut wiki,
+        "GET",
+        &format!(
+            "/api/critic?text=Write-ahead+log+persists+CRC32C+records+on+port+9999&cited=N{}",
+            wal.raw()
+        ),
+        now,
+    );
+    assert_eq!(crit_bad.status, 200);
+    assert!(crit_bad.body.contains("\"verdict\":\"hallucinated\""));
+
+    // 4. HTTP /api/generate-eval + executable `run_eval_suite` round-trip.
+    let gen_resp = handle_http_request(&mut wiki, "GET", "/api/generate-eval?count=6", now);
+    assert_eq!(gen_resp.status, 200);
+    assert!(gen_resp.body.contains("total_cases"));
+
+    let testset = wiki.generate_eval_testset(now, TestsetGenConfig::default());
+    let cases = parse_eval_suite_json(&testset.to_json_string(5)).expect("parse");
+    let eval_rep = run_eval_suite(&mut wiki, &cases, Timestamp(3_010));
+    assert_eq!(eval_rep.failed, 0, "{}", eval_rep.to_markdown());
 }

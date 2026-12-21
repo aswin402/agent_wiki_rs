@@ -16,6 +16,7 @@ use crate::retrieval::hypergraph_ppr::{
 use crate::retrieval::lexical::{Embedder, LexicalIndex, NoopEmbedder};
 use crate::retrieval::model2vec::Model2VecModel;
 use crate::retrieval::packer::{ContextPacket, PackerConfig, pack_context_for_agent};
+use crate::retrieval::query_cache::{QueryCacheScope, SemanticCacheStats, SemanticQueryCache};
 use crate::retrieval::semantic::{LocalSemanticIndex, expand_dev_synonym_terms_with_coverage};
 use crate::retrieval::session_search::SessionIndex;
 use crate::retrieval::vector_index::{HnswIndex, Rabitq4BitHnswIndex};
@@ -233,6 +234,10 @@ pub struct RetrievalEngine {
     pub local_embedder: Option<Arc<Model2VecModel>>,
     /// Revision-, ACL-, and TTL-synced Attributed Community Hierarchy cache for Global/DRIFT `GraphRAG`.
     pub community_cache: Option<CachedCommunityHierarchy>,
+    /// Bounded LRU semantic query cache for repeated/paraphrased 5-stage retrieval queries.
+    pub search_cache: SemanticQueryCache<RetrievalResult>,
+    /// Bounded LRU semantic query cache for repeated/paraphrased Hybrid `Graph+RAG` queries.
+    pub graph_rag_cache: SemanticQueryCache<crate::retrieval::GraphRagResult>,
 }
 
 impl Default for RetrievalEngine {
@@ -256,6 +261,73 @@ impl RetrievalEngine {
             rabitq_index: Rabitq4BitHnswIndex::default(),
             local_embedder: None,
             community_cache: None,
+            search_cache: SemanticQueryCache::default(),
+            graph_rag_cache: SemanticQueryCache::default(),
+        }
+    }
+
+    /// Runs the 5-stage retrieval pipeline through the revision-, ACL-, and TTL-safe LRU
+    /// [`SemanticQueryCache`], serving repeated or paraphrased queries in microseconds.
+    pub fn search_cached(
+        &mut self,
+        store: &HypergraphStore,
+        req: &QueryRequest,
+    ) -> RetrievalResult {
+        let now = req.temporal.reference_time();
+        let temporal_tag = match req.temporal {
+            TemporalQuery::Current(_) => "current".to_string(),
+            TemporalQuery::PointInTime { valid_at, known_at } => {
+                format!("pit:{}:{}", valid_at.raw(), known_at.raw())
+            }
+            TemporalQuery::AllHistory => "all".to_string(),
+        };
+        let mut kinds: Vec<&str> = req.kind_filter.iter().map(|k| k.as_str()).collect();
+        kinds.sort_unstable();
+        let mut tags = req.context_tags.clone();
+        tags.sort();
+        let scope = QueryCacheScope {
+            store_revision: store.revision(),
+            agent_id: req.agent_id.clone(),
+            project_scope: req.project_scope.clone(),
+            temporal_tag,
+            kind_tag: kinds.join(","),
+            tags_key: tags.join(","),
+            budget_or_top_k: req.top_k,
+            mode_tag: format!("search:cand={}", req.include_candidates),
+        };
+        let q_emb = self
+            .local_embedder
+            .as_ref()
+            .and_then(|m| Embedder::embed(m.as_ref(), &req.query));
+        if let Some((cached, _sim)) =
+            self.search_cache
+                .get(&req.query, &scope, q_emb.as_deref(), now)
+        {
+            return cached;
+        }
+        let fresh = self.search(store, req);
+        let next_expiry = store
+            .nodes()
+            .filter_map(|n| n.expires_at)
+            .filter(|exp| exp.raw() > now.raw())
+            .min();
+        self.search_cache
+            .insert(&req.query, scope, q_emb, next_expiry, fresh.clone());
+        fresh
+    }
+
+    /// Returns combined semantic query cache telemetry across `search_cache` & `graph_rag_cache`.
+    #[must_use]
+    pub fn cache_stats(&self) -> SemanticCacheStats {
+        let a = self.search_cache.stats();
+        let b = self.graph_rag_cache.stats();
+        SemanticCacheStats {
+            hits: a.hits + b.hits,
+            semantic_hits: a.semantic_hits + b.semantic_hits,
+            misses: a.misses + b.misses,
+            evictions: a.evictions + b.evictions,
+            invalidations: a.invalidations + b.invalidations,
+            entries: a.entries + b.entries,
         }
     }
 

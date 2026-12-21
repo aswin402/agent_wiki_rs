@@ -723,8 +723,7 @@ pub fn ingest_locomo_json(
                 let answer = qa
                     .field("answer")
                     .or_else(|| qa.field("adversarial_answer"))
-                    .map(json_value_to_plain_string)
-                    .unwrap_or_default();
+                    .map_or_default(json_value_to_plain_string);
                 let cat_num = qa.field("category").and_then(JsonValue::as_u64);
                 let cat_str = qa.field("category").and_then(JsonValue::as_str);
                 let (category, expect_abstain) = match (cat_num, cat_str) {
@@ -828,8 +827,7 @@ pub fn ingest_longmemeval_jsonl(
         if let Some(question) = rec.field("question").and_then(JsonValue::as_str) {
             let answer = rec
                 .field("answer")
-                .map(json_value_to_plain_string)
-                .unwrap_or_default();
+                .map_or_default(json_value_to_plain_string);
             let expect_abstain = qid.ends_with("_abs")
                 || qtype.to_ascii_lowercase().contains("abstain")
                 || is_abstention_answer(&answer);
@@ -1102,13 +1100,11 @@ fn is_abstention_answer(answer: &str) -> bool {
 }
 
 fn str_array(val: Option<&JsonValue>) -> Vec<String> {
-    val.and_then(JsonValue::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(ToString::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
+    val.and_then(JsonValue::as_array).map_or_default(|arr| {
+        arr.iter()
+            .filter_map(|v| v.as_str().map(ToString::to_string))
+            .collect()
+    })
 }
 
 #[cfg(test)]

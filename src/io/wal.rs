@@ -791,8 +791,7 @@ fn decode_wal_record(line: &str) -> Result<WalOp> {
             let triggering_episodes = payload
                 .field("triggering_episodes")
                 .and_then(JsonValue::as_array)
-                .map(|a| a.iter().filter_map(JsonValue::as_u64).collect())
-                .unwrap_or_default();
+                .map_or_default(|a| a.iter().filter_map(JsonValue::as_u64).collect());
             Ok(WalOp::RecordMutation(Box::new(MutationRecord {
                 id: payload.field("id").and_then(JsonValue::as_u64).unwrap_or(1),
                 timestamp: Timestamp(
@@ -1201,8 +1200,7 @@ fn decode_feedback(item: &JsonValue) -> EpisodeFeedback {
 
 fn extract_node_id_array(val: Option<&JsonValue>) -> Vec<NodeId> {
     val.and_then(JsonValue::as_array)
-        .map(|arr| arr.iter().filter_map(parse_node_id).collect())
-        .unwrap_or_default()
+        .map_or_default(|arr| arr.iter().filter_map(parse_node_id).collect())
 }
 
 fn fnv1a_64_pair(a: &[u8], b: &[u8]) -> u64 {

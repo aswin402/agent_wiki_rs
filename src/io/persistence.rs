@@ -1083,8 +1083,7 @@ pub fn load_full_snapshot(path: impl AsRef<Path>) -> Result<(HypergraphStore, Sy
             let triggering_episodes = item
                 .field("triggering_episodes")
                 .and_then(JsonValue::as_array)
-                .map(|a| a.iter().filter_map(JsonValue::as_u64).collect())
-                .unwrap_or_default();
+                .map_or_default(|a| a.iter().filter_map(JsonValue::as_u64).collect());
             store.evolution_ledger_mut().push_restored(MutationRecord {
                 id,
                 timestamp: Timestamp(
@@ -1255,24 +1254,20 @@ pub fn load_full_snapshot(path: impl AsRef<Path>) -> Result<(HypergraphStore, Sy
 }
 
 fn map_id_array(val: Option<&JsonValue>, id_map: &BTreeMap<u64, NodeId>) -> Vec<NodeId> {
-    val.and_then(JsonValue::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(JsonValue::as_u64)
-                .filter_map(|old| id_map.get(&old).copied())
-                .collect()
-        })
-        .unwrap_or_default()
+    val.and_then(JsonValue::as_array).map_or_default(|arr| {
+        arr.iter()
+            .filter_map(JsonValue::as_u64)
+            .filter_map(|old| id_map.get(&old).copied())
+            .collect()
+    })
 }
 
 pub(crate) fn extract_str_array(val: Option<&JsonValue>) -> Vec<String> {
-    val.and_then(JsonValue::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(ToString::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
+    val.and_then(JsonValue::as_array).map_or_default(|arr| {
+        arr.iter()
+            .filter_map(|v| v.as_str().map(ToString::to_string))
+            .collect()
+    })
 }
 
 pub(crate) fn parse_kind(s: &str) -> NodeKind {

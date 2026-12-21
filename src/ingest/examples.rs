@@ -256,8 +256,7 @@ pub fn is_openapi_file(path: &Path) -> bool {
     let fname = path
         .file_name()
         .and_then(|s| s.to_str())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
+        .map_or_default(str::to_ascii_lowercase);
     let has_valid_ext = path.extension().and_then(|s| s.to_str()).is_some_and(|e| {
         e.eq_ignore_ascii_case("json")
             || e.eq_ignore_ascii_case("yaml")

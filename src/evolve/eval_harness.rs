@@ -223,13 +223,11 @@ pub fn run_eval_suite(wiki: &mut AgentWiki, cases: &[EvalCase], now: Timestamp) 
 }
 
 fn str_arr(val: Option<&JsonValue>) -> Vec<String> {
-    val.and_then(JsonValue::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(ToString::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
+    val.and_then(JsonValue::as_array).map_or_default(|arr| {
+        arr.iter()
+            .filter_map(|v| v.as_str().map(ToString::to_string))
+            .collect()
+    })
 }
 
 #[cfg(test)]

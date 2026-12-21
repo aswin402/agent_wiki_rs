@@ -419,12 +419,11 @@ impl OntologySchema {
                 let aliases: Vec<String> = item
                     .field("aliases")
                     .and_then(JsonValue::as_array)
-                    .map(|a| {
+                    .map_or_default(|a| {
                         a.iter()
                             .filter_map(|v| v.as_str().map(ToString::to_string))
                             .collect()
-                    })
-                    .unwrap_or_default();
+                    });
                 schema.add_type(OntologyType {
                     name: tname.to_string(),
                     parent,

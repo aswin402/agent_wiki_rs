@@ -1,4 +1,4 @@
-//! CLI runner for the 30-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 31-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v0.7.0 (Algorithmic Purification)",
+        "AgentWiki v0.8.0 (Ragas + graphrag-rs)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 30-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 31-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -608,5 +608,23 @@ fn main() {
         t30.idf_and_ontology_slots_non_dev_ok,
         t30.statistical_anomaly_non_english_and_zscore_ok,
         t30.dox_token_boundary_and_ontology_semantic_ok
+    );
+
+    let t31 = &summary.track31_v080_ragas_graphrag_rs;
+    println!(
+        "\nTRACK 31: v0.8.0 Ragas + graphrag-rs Frontier (Delta Communities, SemanticCache, ROGRAG, Ragas Triad, Critic Gate, KG Eval Gen)"
+    );
+    println!("{}", "-".repeat(84));
+    println!(
+        "  Incremental Delta Communities: {} | SemanticCache (Paraphrase/Num/ACL/Rev): {} | ROGRAG Symbolic + Fallback: {}",
+        t31.incremental_community_delta_ok,
+        t31.semantic_cache_paraphrase_and_guards_ok,
+        t31.rograg_logic_form_exact_and_fallback_ok
+    );
+    println!(
+        "  Pure-Std Ragas Triad + Agentic: {} | FileBack Faithfulness Critic Gate: {} | Synthetic KG Eval Gen (100% Pass): {}",
+        t31.ragas_metrics_exact_ok,
+        t31.file_back_critic_gate_ok,
+        t31.synthetic_testset_gen_and_eval_ok
     );
 }

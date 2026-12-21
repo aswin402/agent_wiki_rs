@@ -8,10 +8,12 @@ pub mod deep_research;
 pub mod graph_rag;
 pub mod hypergraph_ppr;
 pub mod lexical;
+pub mod logic_form;
 pub mod memr3;
 pub mod model2vec;
 pub mod packer;
 pub mod pageindex;
+pub mod query_cache;
 pub mod semantic;
 pub mod session_search;
 pub mod subgraph;
@@ -31,9 +33,12 @@ pub use compressor::{
 pub use deep_research::{DeepResearchConfig, DeepResearchDossier, run_deep_research};
 pub use graph_rag::{
     CovariateClaim, GraphRagConfig, GraphRagMode, GraphRagResult, decompose_compound_query,
-    run_graph_rag, select_graph_rag_mode,
+    run_graph_rag, run_graph_rag_cached, select_graph_rag_mode,
 };
 pub use lexical::{Embedder, LexicalIndex, NoopEmbedder};
+pub use logic_form::{
+    LogicExpr, LogicFormResult, TraverseDir, compile_logic_form, execute_logic_form, run_rograg,
+};
 pub use memr3::{
     AbstentionVerdict, MemR3Action, MemR3Config, MemR3Result, MemR3RoundTrace,
     assess_evidence_abstention, run_memr3, run_memr3_with_embedder,
@@ -44,6 +49,7 @@ pub use packer::{
     pack_context_dedup, pack_context_for_agent,
 };
 pub use pageindex::{PageIndexHit, PageIndexSearchResult, PageIndexTree, PageSectionNode};
+pub use query_cache::{QueryCacheScope, SemanticCacheStats, SemanticQueryCache};
 pub use semantic::{LocalSemanticIndex, SEMANTIC_DIM};
 pub use session_search::{
     SessionHit, SessionIndex, SessionSearchConfig, render_session_hits_markdown, search_sessions,

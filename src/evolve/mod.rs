@@ -16,11 +16,13 @@ pub mod ledger;
 pub mod lint;
 pub mod live_ab;
 pub mod nudge;
+pub mod ragas_metrics;
 pub mod scheduler;
 pub mod shield;
 pub mod skill_opt;
 pub mod sleep_cycle;
 pub mod stats;
+pub mod testset_gen;
 pub mod user_model;
 pub mod workflow_miner;
 
@@ -74,6 +76,13 @@ pub use nudge::{
     NudgeConfig, NudgeKind, ProposedNudge, SkillLifecycleReport, ToolCallTrace, TurnObservation,
     TurnReviewReport, review_turn_and_nudge, sweep_stale_skills,
 };
+pub use ragas_metrics::{
+    ClaimVerification, FactualCorrectnessReport, FaithfulnessReport, FaithfulnessVerdict,
+    NoiseSensitivityReport, RagasEvalInput, RagasEvalReport, ToolCallEvalReport, ToolCallSpec,
+    TopicAdherenceReport, context_precision, context_recall, evaluate_ragas, extract_atomic_claims,
+    factual_correctness, faithfulness_critic, noise_sensitivity, tool_call_accuracy,
+    topic_adherence,
+};
 pub use scheduler::{
     PrefetchCandidate, PrefetchPlan, SchedulerConfig, predict_next_turn, prefetch_and_pin_hot_block,
 };
@@ -89,6 +98,10 @@ pub use sleep_cycle::{SleepCycleConfig, SleepCycleReport, SleepEvolutionJob, run
 pub use stats::{
     AbEvalConfig, AbEvalReport, BootstrapCi, McNemarResult, PairedObservation, evaluate_paired_ab,
     exact_mcnemar, paired_bootstrap_ci, parse_paired_observations_json,
+};
+pub use testset_gen::{
+    GeneratedTestset, OverlapBridge, SyntheticEvalCase, SyntheticQueryKind, TestsetGenConfig,
+    build_overlap_bridges, generate_eval_testset,
 };
 pub use user_model::{
     DialecticModel, DialecticSyncReport, ENV_MODEL_CHAR_LIMIT, PreferenceEntry, PreferenceOutcome,

@@ -87,6 +87,20 @@ pub struct DynamicCommunitySelection {
     pub communities_expanded: usize,
 }
 
+/// Diagnostic report from [`CommunityHierarchy::apply_incremental_delta`] (`graphrag-rs`
+/// `delta_computation`-inspired incremental Louvain/Leiden community patching).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CommunityDeltaReport {
+    /// Newly added visible active nodes assigned via local modularity delta.
+    pub nodes_added: usize,
+    /// Removed, archived, or expired nodes pruned from communities.
+    pub nodes_removed: usize,
+    /// Number of Level-0 / Level-1 community reports patched incrementally.
+    pub communities_patched: usize,
+    /// Whether cumulative drift exceeded the threshold (`> 15%`) and triggered a full rebuild.
+    pub full_rebuild: bool,
+}
+
 /// Two-level attributed community hierarchy ready for Global Search & DRIFT priming.
 #[derive(Debug, Clone, Default)]
 pub struct CommunityHierarchy {
@@ -96,6 +110,8 @@ pub struct CommunityHierarchy {
     pub node_to_community: BTreeMap<NodeId, u64>,
     /// Store revision at which this hierarchy was computed.
     pub revision: u64,
+    /// Cumulative node mutations patched incrementally since the last full Louvain rebuild.
+    pub delta_mutations: usize,
 }
 
 impl CommunityHierarchy {
@@ -583,6 +599,375 @@ impl CommunityHierarchy {
         }
     }
 
+    /// Incrementally patches this [`CommunityHierarchy`] when a small delta of nodes is added,
+    /// archived, or expired (`graphrag-rs` `delta_computation`-inspired local-modularity update).
+    ///
+    /// Computes local attributed affinity (`topology + tag/keyword overlap`) ONLY for added/removed
+    /// nodes and re-synthesizes only the touched Level-0 and parent Level-1 reports — avoiding an
+    /// $O(|V| + |E|)$ full Louvain rebuild until cumulative drift exceeds `15%` of active nodes.
+    pub fn apply_incremental_delta(
+        &mut self,
+        store: &HypergraphStore,
+        agent_id: Option<&str>,
+        now: Timestamp,
+        cfg: CommunityConfig,
+    ) -> CommunityDeltaReport {
+        let current_rev = store.revision();
+        if self.revision == current_rev && !self.reports.is_empty() {
+            return CommunityDeltaReport::default();
+        }
+
+        let visible_active: BTreeSet<NodeId> = store
+            .nodes()
+            .filter(|n| {
+                n.status == NodeStatus::Active
+                    && !n.is_expired_at(now)
+                    && n.access.can_read(agent_id)
+            })
+            .map(|n| n.id)
+            .collect();
+
+        if self.reports.is_empty() || visible_active.is_empty() {
+            *self = build_attributed_community_hierarchy(store, agent_id, now, cfg);
+            return CommunityDeltaReport {
+                nodes_added: visible_active.len(),
+                nodes_removed: 0,
+                communities_patched: self.reports.len(),
+                full_rebuild: true,
+            };
+        }
+
+        let added: Vec<NodeId> = visible_active
+            .iter()
+            .copied()
+            .filter(|id| !self.node_to_community.contains_key(id))
+            .collect();
+        let removed: Vec<NodeId> = self
+            .node_to_community
+            .keys()
+            .copied()
+            .filter(|id| !visible_active.contains(id))
+            .collect();
+
+        let total_delta = added.len() + removed.len();
+        if total_delta == 0 {
+            self.revision = current_rev;
+            return CommunityDeltaReport::default();
+        }
+
+        // Fall back to full attributed Louvain rebuild when cumulative drift exceeds 15%.
+        let drift_budget = (visible_active.len() * 15 / 100).max(4);
+        if self.delta_mutations + total_delta > drift_budget {
+            *self = build_attributed_community_hierarchy(store, agent_id, now, cfg);
+            return CommunityDeltaReport {
+                nodes_added: added.len(),
+                nodes_removed: removed.len(),
+                communities_patched: self.reports.len(),
+                full_rebuild: true,
+            };
+        }
+
+        let mut touched_l0: BTreeSet<u64> = BTreeSet::new();
+        let mut touched_l1: BTreeSet<u64> = BTreeSet::new();
+
+        // 1. Prune removed / expired / archived nodes from their Level-0 & Level-1 reports.
+        for &rid in &removed {
+            if let Some(cid) = self.node_to_community.remove(&rid) {
+                touched_l0.insert(cid);
+                if let Some(rep) = self.reports.get_mut(&cid) {
+                    rep.member_ids.retain(|&m| m != rid);
+                    if let Some(pid) = rep.parent_id {
+                        touched_l1.insert(pid);
+                    }
+                }
+            }
+        }
+
+        // 2. Assign each newly added node via local attributed delta-modularity affinity
+        //    over existing Level-0 communities (1-hop neighbor communities + tag/keyword overlap).
+        let mut unassigned_new: Vec<NodeId> = Vec::new();
+        let l0_ids: Vec<u64> = self
+            .reports
+            .values()
+            .filter(|r| r.level == 0)
+            .map(|r| r.id)
+            .collect();
+
+        for &nid in &added {
+            let Some(node) = store.node(nid) else {
+                continue;
+            };
+            let mut n_toks: BTreeSet<String> = BTreeSet::new();
+            for_each_token(&node.title, |t| {
+                n_toks.insert(t.to_string());
+            });
+            for_each_token(&node.content.digest, |t| {
+                n_toks.insert(t.to_string());
+            });
+            let n_tags: BTreeSet<String> = node
+                .tags
+                .iter()
+                .map(|t| t.to_ascii_lowercase())
+                .filter(|t| !matches!(t.as_str(), "passage" | "graph_rag" | "auto_entity"))
+                .collect();
+
+            // Count direct hypergraph edge weights into existing communities.
+            let mut topo_comm_w: BTreeMap<u64, f64> = BTreeMap::new();
+            let mut total_incident_w = 0.0_f64;
+            for &eid in store.incident_edges(nid) {
+                let Some(edge) = store.edge(eid) else {
+                    continue;
+                };
+                if matches!(
+                    edge.kind,
+                    EdgeKind::Contradicts | EdgeKind::Community | EdgeKind::Supersedes
+                ) {
+                    continue;
+                }
+                let ew = edge.effective_weight()
+                    / (edge.participants.len().saturating_sub(1).max(1) as f64);
+                for p in &edge.participants {
+                    if p.node != nid
+                        && let Some(&target_c) = self.node_to_community.get(&p.node)
+                    {
+                        *topo_comm_w.entry(target_c).or_insert(0.0) += ew;
+                        total_incident_w += ew;
+                    }
+                }
+            }
+
+            let mut best_comm: Option<(u64, f64)> = None;
+            for &cid in &l0_ids {
+                let Some(rep) = self.reports.get(&cid) else {
+                    continue;
+                };
+                let topo_aff = if total_incident_w > 0.0 {
+                    topo_comm_w.get(&cid).copied().unwrap_or(0.0) / total_incident_w
+                } else {
+                    0.0
+                };
+                let kw_set: BTreeSet<&str> = rep.top_keywords.iter().map(String::as_str).collect();
+                let kw_overlap = n_toks
+                    .iter()
+                    .filter(|t| kw_set.contains(t.as_str()))
+                    .count() as f64
+                    / n_toks.len().max(1) as f64;
+                let tag_hits = n_tags
+                    .iter()
+                    .filter(|t| {
+                        kw_set.contains(t.as_str())
+                            || rep.title.to_ascii_lowercase().contains(t.as_str())
+                    })
+                    .count() as f64
+                    / n_tags.len().max(1) as f64;
+                let attr_aff = (0.55 * kw_overlap + 0.45 * tag_hits).min(1.0);
+                let delta_score =
+                    cfg.topology_weight * topo_aff + (1.0 - cfg.topology_weight) * attr_aff;
+                if delta_score >= 0.08
+                    && best_comm.is_none_or(|(bc, bs)| {
+                        delta_score > bs + 1e-12 || ((delta_score - bs).abs() <= 1e-12 && cid < bc)
+                    })
+                {
+                    best_comm = Some((cid, delta_score));
+                }
+            }
+
+            if let Some((cid, _)) = best_comm {
+                self.node_to_community.insert(nid, cid);
+                if let Some(rep) = self.reports.get_mut(&cid) {
+                    if !rep.member_ids.contains(&nid) {
+                        rep.member_ids.push(nid);
+                        rep.member_ids.sort();
+                    }
+                    if let Some(pid) = rep.parent_id {
+                        touched_l1.insert(pid);
+                    }
+                }
+                touched_l0.insert(cid);
+            } else {
+                unassigned_new.push(nid);
+            }
+        }
+
+        // Spawn a fresh Level-0 cluster if enough unrelated new nodes arrived together.
+        if unassigned_new.len() >= cfg.min_community_size.max(1) {
+            let next_l0_id = self
+                .reports
+                .values()
+                .filter(|r| r.level == 0)
+                .map(|r| r.id)
+                .max()
+                .unwrap_or(0)
+                + 1;
+            unassigned_new.sort();
+            for &uid in &unassigned_new {
+                self.node_to_community.insert(uid, next_l0_id);
+            }
+            self.reports.insert(
+                next_l0_id,
+                CommunityReport {
+                    id: next_l0_id,
+                    level: 0,
+                    parent_id: None,
+                    child_ids: Vec::new(),
+                    title: format!("Community L0 #{next_l0_id}"),
+                    member_ids: unassigned_new,
+                    key_entities: Vec::new(),
+                    key_claims: Vec::new(),
+                    key_risks: Vec::new(),
+                    top_keywords: Vec::new(),
+                    summary: String::new(),
+                    cohesion: 0.0,
+                },
+            );
+            touched_l0.insert(next_l0_id);
+        }
+
+        // 3. Re-synthesize ONLY touched Level-0 reports (and their parent Level-1 macro reports!).
+        let mut touched_nodes: BTreeSet<NodeId> = BTreeSet::new();
+        for &cid in &touched_l0 {
+            if let Some(rep) = self.reports.get(&cid) {
+                touched_nodes.extend(rep.member_ids.iter().copied());
+            }
+        }
+        for &pid in &touched_l1 {
+            if let Some(rep) = self.reports.get(&pid) {
+                for &ch in &rep.child_ids {
+                    if let Some(ch_rep) = self.reports.get(&ch) {
+                        touched_nodes.extend(ch_rep.member_ids.iter().copied());
+                    }
+                }
+            }
+        }
+
+        let mut local_adj: BTreeMap<NodeId, BTreeMap<NodeId, f64>> = BTreeMap::new();
+        let mut local_terms: BTreeMap<NodeId, BTreeSet<String>> = BTreeMap::new();
+        let mut local_tags: BTreeMap<NodeId, BTreeSet<String>> = BTreeMap::new();
+        let mut local_df: BTreeMap<String, usize> = BTreeMap::new();
+
+        for &nid in &touched_nodes {
+            let Some(node) = store.node(nid) else {
+                continue;
+            };
+            let mut toks = BTreeSet::new();
+            for_each_token(&node.title, |t| {
+                toks.insert(t.to_string());
+            });
+            for_each_token(&node.content.digest, |t| {
+                toks.insert(t.to_string());
+            });
+            for t in &toks {
+                *local_df.entry(t.clone()).or_insert(0) += 1;
+            }
+            local_terms.insert(nid, toks);
+            local_tags.insert(
+                nid,
+                node.tags
+                    .iter()
+                    .map(|t| t.to_ascii_lowercase())
+                    .filter(|t| !matches!(t.as_str(), "passage" | "graph_rag" | "auto_entity"))
+                    .collect(),
+            );
+            for &eid in store.incident_edges(nid) {
+                let Some(edge) = store.edge(eid) else {
+                    continue;
+                };
+                if matches!(
+                    edge.kind,
+                    EdgeKind::Contradicts | EdgeKind::Community | EdgeKind::Supersedes
+                ) {
+                    continue;
+                }
+                let ew = edge.effective_weight()
+                    / (edge.participants.len().saturating_sub(1).max(1) as f64);
+                for p in &edge.participants {
+                    if p.node != nid && touched_nodes.contains(&p.node) {
+                        *local_adj
+                            .entry(nid)
+                            .or_default()
+                            .entry(p.node)
+                            .or_insert(0.0) += ew;
+                    }
+                }
+            }
+        }
+        let n_local = touched_nodes.len().max(1) as f64;
+        let mut patched = 0_usize;
+
+        for &cid in &touched_l0 {
+            let Some(old_rep) = self.reports.get(&cid).cloned() else {
+                continue;
+            };
+            if old_rep.member_ids.len() < cfg.min_community_size.max(1) {
+                self.reports.remove(&cid);
+                patched += 1;
+                continue;
+            }
+            let mut new_rep = synthesize_community_report(
+                store,
+                cid,
+                0,
+                Vec::new(),
+                old_rep.member_ids,
+                &local_adj,
+                &local_df,
+                n_local,
+                &local_terms,
+                &local_tags,
+            );
+            new_rep.parent_id = old_rep.parent_id;
+            self.reports.insert(cid, new_rep);
+            patched += 1;
+        }
+
+        for &pid in &touched_l1 {
+            let Some(old_macro) = self.reports.get(&pid).cloned() else {
+                continue;
+            };
+            let live_children: Vec<u64> = old_macro
+                .child_ids
+                .into_iter()
+                .filter(|ch| self.reports.contains_key(ch))
+                .collect();
+            let mut combined: Vec<NodeId> = Vec::new();
+            for &ch in &live_children {
+                if let Some(ch_rep) = self.reports.get(&ch) {
+                    combined.extend(ch_rep.member_ids.iter().copied());
+                }
+            }
+            combined.sort();
+            combined.dedup();
+            if live_children.is_empty() || combined.is_empty() {
+                self.reports.remove(&pid);
+            } else {
+                let new_macro = synthesize_community_report(
+                    store,
+                    pid,
+                    1,
+                    live_children,
+                    combined,
+                    &local_adj,
+                    &local_df,
+                    n_local,
+                    &local_terms,
+                    &local_tags,
+                );
+                self.reports.insert(pid, new_macro);
+            }
+            patched += 1;
+        }
+
+        self.revision = current_rev;
+        self.delta_mutations += total_delta;
+
+        CommunityDeltaReport {
+            nodes_added: added.len(),
+            nodes_removed: removed.len(),
+            communities_patched: patched,
+            full_rebuild: false,
+        }
+    }
+
     /// Renders a compact Markdown overview of the hierarchy.
     #[must_use]
     pub fn render_markdown(&self, max_reports: usize) -> String {
@@ -978,6 +1363,7 @@ pub fn build_attributed_community_hierarchy(
         reports,
         node_to_community,
         revision: store.revision(),
+        delta_mutations: 0,
     }
 }
 
@@ -1372,6 +1758,35 @@ mod tests {
         assert!(
             dyn_sel.communities_pruned >= 2,
             "expected unrelated domain subtrees to be pruned, got {dyn_sel:?}"
+        );
+
+        // Verify incremental delta patching assigns a newly added payments node into the payments
+        // community WITHOUT triggering a full Louvain rebuild!
+        let mut hier_inc = hier;
+        let new_pay_id = store.insert_raw_node(
+            crate::model::NodeDraft::new(
+                NodeKind::Fact,
+                "Stripe Webhook Backpressure Limit",
+                "PaymentGateway caps Stripe Webhook retries at 5 attempts with jitter.",
+                Timestamp(120),
+            )
+            .with_tags(["payments"]),
+        );
+        let delta = hier_inc.apply_incremental_delta(
+            &store,
+            None,
+            Timestamp(120),
+            CommunityConfig::default(),
+        );
+        assert!(
+            !delta.full_rebuild,
+            "small delta should patch incrementally"
+        );
+        assert_eq!(delta.nodes_added, 1);
+        assert!(delta.communities_patched >= 1);
+        assert!(
+            hier_inc.node_to_community.contains_key(&new_pay_id),
+            "new node must be assigned into a community"
         );
     }
 }

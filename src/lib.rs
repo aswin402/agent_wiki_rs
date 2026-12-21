@@ -32,22 +32,24 @@ use crate::evolve::{
     AbEvalConfig, AbEvalReport, AutoTuneConfig, AutoTuneReport, CurationReport,
     DialecticSyncReport, DreamConfig, DreamReport, DriftConfig, DriftReport, EpisodeFeedback,
     EvalCase, EvalSuiteReport, EvolutionEvalCase, EvolutionTarget, ExternalDatasetReport,
-    ExternalQaCase, ExternalQaEvalReport, FeedbackSummary, FileBackOutcome, FileBackRequest,
-    FrozenSessionSnapshot, GateDecision, GepaConfig, GepaEvolutionReport, InstinctConfig,
-    InstinctDecayReport, InstinctEvolveReport, InstinctObservationOutcome, LedgerActionOutcome,
-    LintConfig, LintReport, LiveAbConfig, LiveAbReport, LiveAbTask, MetaTuneReport, NudgeConfig,
-    PairedObservation, PlaybookDelta, PreferenceOutcome, PrefetchPlan, ReplayCase, SchedulerConfig,
+    ExternalQaCase, ExternalQaEvalReport, FaithfulnessReport, FeedbackSummary, FileBackOutcome,
+    FileBackRequest, FrozenSessionSnapshot, GateDecision, GeneratedTestset, GepaConfig,
+    GepaEvolutionReport, InstinctConfig, InstinctDecayReport, InstinctEvolveReport,
+    InstinctObservationOutcome, LedgerActionOutcome, LintConfig, LintReport, LiveAbConfig,
+    LiveAbReport, LiveAbTask, MetaTuneReport, NudgeConfig, PairedObservation, PlaybookDelta,
+    PreferenceOutcome, PrefetchPlan, RagasEvalInput, RagasEvalReport, ReplayCase, SchedulerConfig,
     ShieldReport, SkillEvalCase, SkillLifecycleReport, SkillOptConfig, SkillOptReport, SkillPatch,
-    SleepCycleConfig, SleepCycleReport, TurnObservation, TurnReviewReport,
+    SleepCycleConfig, SleepCycleReport, TestsetGenConfig, TurnObservation, TurnReviewReport,
     approve_pending_mutation, attach_drift_edges, auto_tune_corpus, curate_node_playbook,
     decay_and_prune_instincts, detect_doc_code_drift, enforce_shield_quarantine,
-    evaluate_external_qa, evaluate_paired_ab, evolve_instincts_to_skills, evolve_skill_from_traces,
-    evolve_target_gepa, file_back_synthesis, ingest_locomo_json, ingest_longmemeval_jsonl,
-    meta_tune_weights, mine_eval_cases_from_episodes, observe_instinct, optimize_skill_text,
-    predict_next_turn, prefetch_and_pin_hot_block, record_episode_feedback,
-    reject_pending_mutation, review_turn_and_nudge, rollback_mutation, run_dream_cycle,
-    run_eval_suite, run_live_ab_suite, run_sleep_cycle, run_structural_lint, scan_store_security,
-    sweep_stale_skills, sync_dialectic_blocks, validate_and_promote_candidates,
+    evaluate_external_qa, evaluate_paired_ab, evaluate_ragas, evolve_instincts_to_skills,
+    evolve_skill_from_traces, evolve_target_gepa, faithfulness_critic, file_back_synthesis,
+    generate_eval_testset, ingest_locomo_json, ingest_longmemeval_jsonl, meta_tune_weights,
+    mine_eval_cases_from_episodes, observe_instinct, optimize_skill_text, predict_next_turn,
+    prefetch_and_pin_hot_block, record_episode_feedback, reject_pending_mutation,
+    review_turn_and_nudge, rollback_mutation, run_dream_cycle, run_eval_suite, run_live_ab_suite,
+    run_sleep_cycle, run_structural_lint, scan_store_security, sweep_stale_skills,
+    sync_dialectic_blocks, validate_and_promote_candidates,
 };
 use crate::graph::{
     ArchitectureTopology, CommunityConfig, CommunityHierarchy, DEFAULT_COMPLEXITY_THRESHOLD,
@@ -74,12 +76,13 @@ use crate::model::{
 };
 use crate::retrieval::{
     AutoAskReport, CcrCache, CompressConfig, CompressedOutput, ContextPacket, DeepResearchConfig,
-    DeepResearchDossier, Embedder, GraphRagConfig, GraphRagResult, MemR3Config, MemR3Result,
-    PackerConfig, PageIndexTree, PlannedQueryResult, QueryRequest, RetrievalEngine,
-    RetrievalResult, RetrievalWeights, SessionContextWindow, SessionHit, SessionSearchConfig,
-    SubgraphConfig, SubgraphExtraction, VfsEntry, VfsGrepHit, VfsSearchConfig, VfsSearchResult,
-    auto_ask, extract_pcst_and_paths, local_dense_embed, pack_context_dedup, run_deep_research,
-    run_graph_rag, run_memr3, run_memr3_with_embedder, run_planned_ask, vfs_cat, vfs_grep, vfs_ls,
+    DeepResearchDossier, Embedder, GraphRagConfig, GraphRagResult, LogicExpr, LogicFormResult,
+    MemR3Config, MemR3Result, PackerConfig, PageIndexTree, PlannedQueryResult, QueryRequest,
+    RetrievalEngine, RetrievalResult, RetrievalWeights, SemanticCacheStats, SessionContextWindow,
+    SessionHit, SessionSearchConfig, SubgraphConfig, SubgraphExtraction, VfsEntry, VfsGrepHit,
+    VfsSearchConfig, VfsSearchResult, auto_ask, execute_logic_form, extract_pcst_and_paths,
+    local_dense_embed, pack_context_dedup, run_deep_research, run_graph_rag, run_graph_rag_cached,
+    run_memr3, run_memr3_with_embedder, run_planned_ask, run_rograg, vfs_cat, vfs_grep, vfs_ls,
     vfs_recursive_search, vfs_tree,
 };
 
@@ -1149,6 +1152,107 @@ impl AgentWiki {
     #[must_use]
     pub fn pageindex_markdown(title: impl Into<String>, markdown: &str) -> PageIndexTree {
         PageIndexTree::from_markdown(title, markdown)
+    }
+
+    /// Runs 5-stage retrieval backed by the revision-, ACL-, TTL-, and numeric-guarded LRU
+    /// `SemanticQueryCache` (serving exact & paraphrase hits in microseconds).
+    pub fn search_cached(&mut self, req: &QueryRequest) -> RetrievalResult {
+        self.engine.search_cached(&self.store, req)
+    }
+
+    /// Runs Hybrid `Graph+RAG` backed by the revision-, ACL-, TTL-, and numeric-guarded LRU
+    /// `SemanticQueryCache`.
+    pub fn graph_rag_cached(
+        &mut self,
+        query: &str,
+        now: Timestamp,
+        cfg: &GraphRagConfig,
+    ) -> GraphRagResult {
+        run_graph_rag_cached(&self.store, &mut self.engine, query, now, cfg)
+    }
+
+    /// Returns aggregate hit/miss/eviction telemetry across search and `Graph+RAG` semantic caches.
+    #[must_use]
+    pub fn cache_stats(&self) -> SemanticCacheStats {
+        self.engine.cache_stats()
+    }
+
+    /// Evaluates an exact symbolic [`LogicExpr`] over the hypergraph (zero hallucination).
+    #[must_use]
+    pub fn logic_query(
+        &self,
+        expr: &LogicExpr,
+        agent_id: Option<&str>,
+        project_scope: Option<&str>,
+        now: Timestamp,
+    ) -> LogicFormResult {
+        execute_logic_form(&self.store, expr, agent_id, project_scope, now)
+    }
+
+    /// Runs `ROGRAG` dual-path querying: exact symbolic [`LogicExpr`] first, automatically falling
+    /// back to cached Hybrid `Graph+RAG` whenever symbolic bindings are empty.
+    pub fn rograg_ask(
+        &mut self,
+        query: &str,
+        explicit_expr: Option<&LogicExpr>,
+        agent_id: Option<&str>,
+        project_scope: Option<&str>,
+        token_budget: usize,
+        now: Timestamp,
+    ) -> LogicFormResult {
+        run_rograg(
+            self,
+            query,
+            explicit_expr,
+            agent_id,
+            project_scope,
+            token_budget,
+            now,
+        )
+    }
+
+    /// Runs the deterministic atomic-claim Faithfulness Critic against `cited_nodes` and active
+    /// `ClaimKey` beliefs in the hypergraph.
+    #[must_use]
+    pub fn critic_verify(&self, response: &str, cited_nodes: &[NodeId]) -> FaithfulnessReport {
+        let contexts: Vec<String> = cited_nodes
+            .iter()
+            .filter_map(|&id| {
+                self.store
+                    .node(id)
+                    .map(|n| format!("{}. {} {}", n.title, n.content.digest, n.content.full))
+            })
+            .collect();
+        faithfulness_critic(
+            response,
+            &contexts,
+            Some(&self.store),
+            self.engine
+                .local_embedder
+                .as_deref()
+                .map(|m| m as &dyn Embedder),
+        )
+    }
+
+    /// Evaluates a full pure-`std` `Ragas` RAG Triad + Agentic Trajectory scorecard.
+    #[must_use]
+    pub fn evaluate_ragas(&self, input: &RagasEvalInput) -> RagasEvalReport {
+        evaluate_ragas(
+            input,
+            Some(&self.store),
+            self.engine
+                .local_embedder
+                .as_deref()
+                .map(|m| m as &dyn Embedder),
+        )
+    }
+
+    /// Synthesizes a zero-LLM multi-category evaluation suite (`SingleHopSpecific`,
+    /// `MultiHopSpecific`, `MultiHopAbstract`, `CounterfactualAbstain`) directly from the live
+    /// hypergraph using `OverlapScoreBuilder` bridges and attributed communities.
+    #[must_use]
+    pub fn generate_eval_testset(&self, now: Timestamp, cfg: TestsetGenConfig) -> GeneratedTestset {
+        generate_eval_testset(&self.store, now, cfg)
     }
 
     /// Exports a Karpathy-style Markdown wiki + `SKILL.md` tree to `dir`.

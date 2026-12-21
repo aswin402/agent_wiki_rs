@@ -1,11 +1,10 @@
 [package]
 name = "agent_wiki_rs"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/aswin402/agent_wiki_rs"
-homepage = "https://github.com/aswin402/agent_wiki_rs"
 keywords = ["ai-agents", "knowledge-graph", "hypergraph", "mcp", "rust"]
 categories = ["algorithms", "command-line-utilities", "data-structures"]
 description = "Bi-temporal attributed hypergraph knowledge, skill, workflow, and self-improvement engine for AI agents"

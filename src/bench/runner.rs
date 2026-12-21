@@ -655,7 +655,27 @@ pub struct AlgorithmicPurificationV070Summary {
     pub dox_token_boundary_and_ontology_semantic_ok: bool,
 }
 
-/// Complete 30-track benchmark summary.
+/// Track 31 (`v0.8.0`) `Ragas` + `graphrag-rs` Frontier Benchmark:
+/// incremental delta community patching, revision/ACL/numeric-safe LRU `SemanticQueryCache`,
+/// `ROGRAG` symbolic `LogicForm` + fuzzy fallback, deterministic `Ragas` RAG & Agentic metrics,
+/// Faithfulness Critic `file_back` memory-poisoning gate, and zero-LLM synthetic eval generation.
+#[derive(Debug, Clone)]
+pub struct RagasGraphRagRsV080Summary {
+    /// Incremental local-modularity community patching avoids full Louvain rebuild and places new node accurately.
+    pub incremental_community_delta_ok: bool,
+    /// `SemanticQueryCache` hits paraphrases, blocks numeric collisions (`8080 != 8081`), isolates RBAC ACLs, and invalidates on revision.
+    pub semantic_cache_paraphrase_and_guards_ok: bool,
+    /// `ROGRAG` executes exact symbolic `Intersect`+`Difference` (`WITHOUT`) queries with 100% precision and falls back cleanly on open queries.
+    pub rograg_logic_form_exact_and_fallback_ok: bool,
+    /// Pure-`std` `Ragas` metrics (`ContextPrecision` AP@K, `ContextRecall`, `Faithfulness`, `NoiseSensitivity`, `FactualCorrectness`, `ToolCallAccuracy`/`F1`, ontology `TopicAdherence`) match exact definitions.
+    pub ragas_metrics_exact_ok: bool,
+    /// Faithfulness Critic gate keeps grounded `file_back` `Active` while quarantining contradicting syntheses as `Disputed`.
+    pub file_back_critic_gate_ok: bool,
+    /// Zero-LLM Knowledge-Graph synthetic eval generator (`OverlapScoreBuilder` + 4 archetypes) round-trips through `wiki_eval.json` with 100% pass rate.
+    pub synthetic_testset_gen_and_eval_ok: bool,
+}
+
+/// Complete 31-track benchmark summary.
 #[derive(Debug, Clone)]
 pub struct BenchmarkSummary {
     /// Track 1 rows.
@@ -720,9 +740,11 @@ pub struct BenchmarkSummary {
     pub track29_v060_openviking_graphrag: OpenVikingGraphRagV060Summary,
     /// Track 30 `v0.7.0` Algorithmic Purification & Zero-Hardcoding Generalization (Closed-Loop `CorpusProfile`, Graph Dispersion Entropy + Structural Risks, Live Corpus-Affinity Routing, IDF/Ontology Slots, Statistical Z-Score/Drain Anomalies & Token-Boundary DOX).
     pub track30_v070_algorithmic: AlgorithmicPurificationV070Summary,
+    /// Track 31 `v0.8.0` `Ragas` + `graphrag-rs` Frontier (Incremental Delta Communities, LRU `SemanticQueryCache`, `ROGRAG` `LogicForm`, Deterministic `Ragas` Triad + Agentic Metrics, Faithfulness Critic Gate & Synthetic KG Testset Generator).
+    pub track31_v080_ragas_graphrag_rs: RagasGraphRagRsV080Summary,
 }
 
-/// Runs the entire 30-track benchmark suite comparing baselines against `AgentWiki`.
+/// Runs the entire 31-track benchmark suite comparing baselines against `AgentWiki`.
 #[must_use]
 pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSummary {
     let track1_multihop = run_track1_multihop(weights, label);
@@ -756,6 +778,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
     let track28_v050_production = run_track28_v050_production(weights);
     let track29_v060_openviking_graphrag = run_track29_v060_openviking_graphrag(weights);
     let track30_v070_algorithmic = run_track30_v070_algorithmic(weights);
+    let track31_v080_ragas_graphrag_rs = run_track31_v080_ragas_graphrag_rs(weights);
 
     BenchmarkSummary {
         track1_multihop,
@@ -789,6 +812,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         track28_v050_production,
         track29_v060_openviking_graphrag,
         track30_v070_algorithmic,
+        track31_v080_ragas_graphrag_rs,
     }
 }
 
@@ -8324,5 +8348,514 @@ fn run_track30_v070_algorithmic(weights: RetrievalWeights) -> AlgorithmicPurific
         idf_and_ontology_slots_non_dev_ok,
         statistical_anomaly_non_english_and_zscore_ok,
         dox_token_boundary_and_ontology_semantic_ok,
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn run_track31_v080_ragas_graphrag_rs(weights: RetrievalWeights) -> RagasGraphRagRsV080Summary {
+    use crate::AgentWiki;
+    use crate::evolve::{
+        FileBackRequest, TestsetGenConfig, ToolCallSpec, context_precision, context_recall,
+        factual_correctness, faithfulness_critic, noise_sensitivity, parse_eval_suite_json,
+        run_eval_suite, tool_call_accuracy, topic_adherence,
+    };
+    use crate::graph::{CommunityConfig, build_attributed_community_hierarchy};
+    use crate::model::{
+        AccessPolicy, BiTemporal, ClaimKey, EdgeKind, NodeDraft, OntologySchema, OntologyType,
+        Opinion, Participant, ParticipantRole, SourceTrust,
+    };
+    use crate::retrieval::{LogicExpr, TraverseDir};
+
+    const STORAGE_SPECS: [(&str, &str); 7] = [
+        (
+            "WalWriter Engine",
+            "Appends CRC32C checksummed write-ahead log frames to durable storage.",
+        ),
+        (
+            "WalReader Scanner",
+            "Scans CRC32C write-ahead log segments sequentially during startup.",
+        ),
+        (
+            "FrameChecksum Verifier",
+            "Validates CRC32C frame checksums and rejects corrupted tail records.",
+        ),
+        (
+            "SegmentRotator Policy",
+            "Rotates write-ahead log segments once byte threshold triggers compaction.",
+        ),
+        (
+            "SnapshotCompactor Worker",
+            "Compacts write-ahead log segments into atomic v7 JSON snapshots.",
+        ),
+        (
+            "RecoveryReplay Pipeline",
+            "Replays write-ahead log segments into memory state after crash.",
+        ),
+        (
+            "DurabilityFsync Barrier",
+            "Flushes write-ahead log segments with fsync durability guarantees.",
+        ),
+    ];
+    const AUTH_SPECS: [(&str, &str); 7] = [
+        (
+            "OAuthBroker Service",
+            "Coordinates OAuth PKCE authorization flows and JWT session grants.",
+        ),
+        (
+            "PkceVerifier Guard",
+            "Validates OAuth PKCE code verifiers before issuing JWT tokens.",
+        ),
+        (
+            "JwtSigner Authority",
+            "Signs OAuth JWT session tokens with rotating Ed25519 keys.",
+        ),
+        (
+            "KeyRotator Daemon",
+            "Rotates OAuth JWT signing keys on scheduled security epochs.",
+        ),
+        (
+            "SessionRevoker Index",
+            "Invalidates compromised OAuth JWT sessions across edge gateways.",
+        ),
+        (
+            "TokenIntrospect Endpoint",
+            "Verifies OAuth JWT session claims and active scopes.",
+        ),
+        (
+            "ScopePolicy Evaluator",
+            "Enforces RBAC scopes on OAuth JWT session tokens.",
+        ),
+    ];
+
+    let now = Timestamp(5_000);
+
+    // 1. Incremental Delta Community Patching (graphrag-rs): patches new node without full rebuild!
+    let mut comm_wiki = AgentWiki::with_weights(weights);
+    let mut storage_ids = Vec::new();
+    let mut auth_ids = Vec::new();
+    for (title, body) in STORAGE_SPECS {
+        let sid = comm_wiki
+            .retain(
+                NodeDraft::new(NodeKind::Fact, title, body, now)
+                    .with_tags(["storage", "wal"])
+                    .with_trust(SourceTrust::HumanSpec, 0.95),
+            )
+            .expect("storage node")
+            .node_id;
+        storage_ids.push(sid);
+    }
+    for (title, body) in AUTH_SPECS {
+        let aid = comm_wiki
+            .retain(
+                NodeDraft::new(NodeKind::Fact, title, body, now)
+                    .with_tags(["auth", "oauth"])
+                    .with_trust(SourceTrust::HumanSpec, 0.95),
+            )
+            .expect("auth node")
+            .node_id;
+        auth_ids.push(aid);
+    }
+    for win in storage_ids.windows(2) {
+        let _ = comm_wiki.store.add_hyperedge(
+            EdgeKind::FactRelation,
+            "wal_chain".to_string(),
+            vec![
+                Participant::new(win[0], ParticipantRole::Subject),
+                Participant::new(win[1], ParticipantRole::Object),
+            ],
+            1.4,
+            Opinion::from_source(SourceTrust::HumanSpec, 0.95),
+            BiTemporal::at(now),
+        );
+    }
+    for win in auth_ids.windows(2) {
+        let _ = comm_wiki.store.add_hyperedge(
+            EdgeKind::FactRelation,
+            "auth_chain".to_string(),
+            vec![
+                Participant::new(win[0], ParticipantRole::Subject),
+                Participant::new(win[1], ParticipantRole::Object),
+            ],
+            1.4,
+            Opinion::from_source(SourceTrust::HumanSpec, 0.95),
+            BiTemporal::at(now),
+        );
+    }
+    let mut hierarchy = build_attributed_community_hierarchy(
+        &comm_wiki.store,
+        None,
+        now,
+        CommunityConfig::default(),
+    );
+    let anchor_comm = hierarchy.node_to_community.get(&storage_ids[0]).copied();
+    let new_storage = comm_wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Storage Segment Checkpoint",
+                "Checkpoints CRC32C write-ahead log segments atomically to snapshot storage.",
+                Timestamp(5_010),
+            )
+            .with_tags(["storage", "wal"])
+            .with_trust(SourceTrust::HumanSpec, 0.95),
+        )
+        .expect("new storage")
+        .node_id;
+    let _ = comm_wiki.store.add_hyperedge(
+        EdgeKind::FactRelation,
+        "checkpoints".to_string(),
+        vec![
+            Participant::new(new_storage, ParticipantRole::Subject),
+            Participant::new(storage_ids[0], ParticipantRole::Object),
+            Participant::new(storage_ids[1], ParticipantRole::Object),
+        ],
+        1.5,
+        Opinion::from_source(SourceTrust::HumanSpec, 0.95),
+        BiTemporal::at(Timestamp(5_010)),
+    );
+    let delta = hierarchy.apply_incremental_delta(
+        &comm_wiki.store,
+        None,
+        Timestamp(5_010),
+        CommunityConfig::default(),
+    );
+    let placed_comm = hierarchy.node_to_community.get(&new_storage).copied();
+    let incremental_community_delta_ok = !delta.full_rebuild
+        && delta.nodes_added == 1
+        && delta.communities_patched >= 1
+        && anchor_comm.is_some()
+        && placed_comm == anchor_comm;
+
+    // 2. Revision-, ACL-, TTL-, and Numeric-Guarded LRU SemanticQueryCache!
+    let mut cache_wiki = AgentWiki::with_weights(weights);
+    let p8080 = cache_wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Gateway Port 8080",
+                "Primary HTTP ingress listener binds to port 8080.",
+                now,
+            )
+            .with_trust(SourceTrust::HumanSpec, 0.95),
+        )
+        .expect("p8080")
+        .node_id;
+    let p8081 = cache_wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Gateway Port 8081",
+                "Admin metrics ingress listener binds to port 8081.",
+                now,
+            )
+            .with_trust(SourceTrust::HumanSpec, 0.95),
+        )
+        .expect("p8081")
+        .node_id;
+    let secret_id = cache_wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Alpha Secret Key",
+                "Private vault signing seed restricted strictly to alpha_agent.",
+                now,
+            )
+            .with_access(AccessPolicy::private("alpha_agent"))
+            .with_trust(SourceTrust::HumanSpec, 0.95),
+        )
+        .expect("secret")
+        .node_id;
+
+    let r1 = cache_wiki.search_cached(&QueryRequest::current("gateway ingress port 8080", now));
+    let r2 = cache_wiki.search_cached(&QueryRequest::current("port 8080 gateway ingress", now));
+    let st_para = cache_wiki.cache_stats();
+    let r_num = cache_wiki.search_cached(&QueryRequest::current("gateway ingress port 8081", now));
+    let r_alpha = cache_wiki.search_cached(
+        &QueryRequest::current("private vault signing seed", now).with_agent_id("alpha_agent"),
+    );
+    let r_beta = cache_wiki.search_cached(
+        &QueryRequest::current("private vault signing seed", now).with_agent_id("beta_agent"),
+    );
+    let _ = cache_wiki.retain(
+        NodeDraft::new(
+            NodeKind::Fact,
+            "Extra Revision Node",
+            "Bumps store revision to verify cache invalidation.",
+            Timestamp(5_020),
+        )
+        .with_trust(SourceTrust::HumanSpec, 0.9),
+    );
+    let misses_before_inv = cache_wiki.cache_stats().misses;
+    let _ = cache_wiki.search_cached(&QueryRequest::current(
+        "gateway ingress port 8080",
+        Timestamp(5_020),
+    ));
+    let misses_after_inv = cache_wiki.cache_stats().misses;
+
+    let semantic_cache_paraphrase_and_guards_ok = r1.ranked.first().map(|s| s.node_id)
+        == Some(p8080)
+        && r2.ranked.first().map(|s| s.node_id) == Some(p8080)
+        && st_para.semantic_hits >= 1
+        && r_num.ranked.first().map(|s| s.node_id) == Some(p8081)
+        && r_alpha.ranked.iter().any(|s| s.node_id == secret_id)
+        && !r_beta.ranked.iter().any(|s| s.node_id == secret_id)
+        && misses_after_inv > misses_before_inv;
+
+    // 3. ROGRAG Symbolic LogicForm + Dual Fuzzy Fallback!
+    let mut rog_wiki = AgentWiki::with_weights(weights);
+    let db_pool = rog_wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Entity,
+                "DbPool",
+                "Shared PostgreSQL connection pool service.",
+                now,
+            )
+            .with_trust(SourceTrust::HumanSpec, 0.95),
+        )
+        .expect("db_pool")
+        .node_id;
+    let alpha_svc = rog_wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Entity,
+                "AlphaService",
+                "Handles billing mutations through DbPool.",
+                now,
+            )
+            .with_trust(SourceTrust::HumanSpec, 0.95),
+        )
+        .expect("alpha")
+        .node_id;
+    let beta_svc = rog_wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Entity,
+                "BetaService",
+                "Handles ledger reconciliation through DbPool.",
+                now,
+            )
+            .with_trust(SourceTrust::HumanSpec, 0.95),
+        )
+        .expect("beta")
+        .node_id;
+    let alpha_test = rog_wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::WikiPage,
+                "AlphaService Integration Test",
+                "Demonstrates AlphaService query execution.",
+                now,
+            )
+            .with_tags(["test-example"])
+            .with_trust(SourceTrust::VerifiedTest, 0.95),
+        )
+        .expect("alpha_test")
+        .node_id;
+    for svc in [alpha_svc, beta_svc] {
+        let _ = rog_wiki.store.add_hyperedge(
+            EdgeKind::CodeCalls,
+            "calls".to_string(),
+            vec![
+                Participant::new(svc, ParticipantRole::Subject),
+                Participant::new(db_pool, ParticipantRole::Object),
+            ],
+            1.2,
+            Opinion::from_source(SourceTrust::VerifiedTest, 0.95),
+            BiTemporal::at(now),
+        );
+    }
+    let _ = rog_wiki.store.add_hyperedge(
+        EdgeKind::Demonstrates,
+        "demonstrates".to_string(),
+        vec![
+            Participant::new(alpha_test, ParticipantRole::Subject),
+            Participant::new(alpha_svc, ParticipantRole::Object),
+        ],
+        1.1,
+        Opinion::from_source(SourceTrust::VerifiedTest, 0.95),
+        BiTemporal::at(now),
+    );
+    let exact_expr = LogicExpr::Intersect(
+        Box::new(LogicExpr::ByKind(NodeKind::Entity)),
+        Box::new(LogicExpr::Difference(
+            Box::new(LogicExpr::Traverse {
+                from: Box::new(LogicExpr::MatchEntity {
+                    query: "DbPool".to_string(),
+                    min_similarity: 0.80,
+                }),
+                edge_kinds: vec![EdgeKind::CodeCalls],
+                direction: TraverseDir::Incoming,
+                max_hops: 1,
+            }),
+            Box::new(LogicExpr::Traverse {
+                from: Box::new(LogicExpr::ByTag("test-example".to_string())),
+                edge_kinds: vec![EdgeKind::Demonstrates],
+                direction: TraverseDir::Both,
+                max_hops: 1,
+            }),
+        )),
+    );
+    let sym_exact = rog_wiki.logic_query(&exact_expr, None, None, now);
+    let nl_sym = rog_wiki.rograg_ask(
+        "entities calling DbPool without tests",
+        None,
+        None,
+        None,
+        600,
+        now,
+    );
+    let fuzzy = rog_wiki.rograg_ask(
+        "summarize database connection pooling architecture",
+        None,
+        None,
+        None,
+        600,
+        now,
+    );
+    let rograg_logic_form_exact_and_fallback_ok = sym_exact.matched_nodes == vec![beta_svc]
+        && !sym_exact.used_fuzzy_fallback
+        && nl_sym.matched_nodes == vec![beta_svc]
+        && !nl_sym.used_fuzzy_fallback
+        && fuzzy.used_fuzzy_fallback
+        && !fuzzy.matched_nodes.is_empty();
+
+    // 4. Deterministic Pure-Std Ragas RAG Triad + Agentic Trajectory Metrics!
+    let rel_set: BTreeSet<NodeId> = [NodeId(1), NodeId(3)].into_iter().collect();
+    let cp_val = context_precision(&[NodeId(1), NodeId(2), NodeId(3), NodeId(4)], &rel_set);
+    let rel_ctx = vec!["Replication server listens on port 7443 using CRC32C.".to_string()];
+    let noisy_ctx = vec!["Legacy proxy listens on port 11211 with plaintext.".to_string()];
+    let cr_val = context_recall(
+        &rel_ctx,
+        "Replication server listens on port 7443 using CRC32C.",
+        None,
+    );
+    let faith_ok = faithfulness_critic(
+        "Replication server listens on port 7443 using CRC32C.",
+        &rel_ctx,
+        None,
+        None,
+    );
+    let faith_bad = faithfulness_critic(
+        "Replication server listens on port 9999 using CRC32C.",
+        &rel_ctx,
+        None,
+        None,
+    );
+    let ns_clean = noise_sensitivity(
+        "Replication server listens on port 7443 using CRC32C.",
+        &rel_ctx,
+        &noisy_ctx,
+        None,
+    );
+    let ns_fooled = noise_sensitivity(
+        "Replication server listens on port 7443 using CRC32C. Legacy proxy listens on port 11211 with plaintext.",
+        &rel_ctx,
+        &noisy_ctx,
+        None,
+    );
+    let fc = factual_correctness(
+        "Replication server listens on port 7443 using CRC32C.",
+        "Replication server listens on port 7443 using CRC32C.",
+        None,
+    );
+    let ref_calls = vec![
+        ToolCallSpec::new("wiki_search").with_arg("query", "port 7443"),
+        ToolCallSpec::new("wiki_critic").with_arg("text", "replication"),
+    ];
+    let swapped = vec![ref_calls[1].clone(), ref_calls[0].clone()];
+    let tc_strict = tool_call_accuracy(&ref_calls, &ref_calls, true);
+    let tc_swapped_strict = tool_call_accuracy(&swapped, &ref_calls, true);
+    let tc_swapped_unord = tool_call_accuracy(&swapped, &ref_calls, false);
+    let mut ont = OntologySchema::new("ragas_infra");
+    ont.add_type(OntologyType::new("Database", None::<&str>, "Data stores"));
+    ont.add_type(
+        OntologyType::new("PostgreSQL", Some("Database"), "SQL store").with_aliases(["pg"]),
+    );
+    let ta = topic_adherence(
+        &[
+            "Tuning PostgreSQL vacuum thresholds improves latency.".to_string(),
+            "What pastry recipe uses puff dough?".to_string(),
+        ],
+        &["Database".to_string()],
+        Some(&ont),
+    );
+    let ragas_metrics_exact_ok = (cp_val - (5.0 / 6.0)).abs() < 1e-9
+        && cr_val >= 0.99
+        && faith_ok.score >= 0.99
+        && !faith_bad.contradicted_claims.is_empty()
+        && ns_clean.score <= 1e-9
+        && (ns_fooled.score - 0.5).abs() < 1e-9
+        && fc.f1 >= 0.99
+        && tc_strict.strict_order_match
+        && !tc_swapped_strict.strict_order_match
+        && (tc_swapped_unord.f1 - 1.0).abs() < 1e-9
+        && ta.on_topic_turns == 1
+        && (ta.recall - 1.0).abs() < 1e-9;
+
+    // 5. Faithfulness Critic Gate wired into `file_back_synthesis`!
+    let mut fb_wiki = AgentWiki::with_weights(weights);
+    let rep_fact = fb_wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Replication Port Fact",
+                "Replication server listens on port 7443 with CRC32C checksums.",
+                now,
+            )
+            .with_claim(ClaimKey::new("replication", "listen_port", "prod", "7443"))
+            .with_trust(SourceTrust::HumanSpec, 0.95),
+        )
+        .expect("rep_fact")
+        .node_id;
+    let fb_good = fb_wiki
+        .file_back(FileBackRequest {
+            title: "Verified Replication Summary".to_string(),
+            query: "replication port".to_string(),
+            digest: "Replication uses port 7443.".to_string(),
+            synthesis: "Replication server listens on port 7443 with CRC32C checksums.".to_string(),
+            cited_nodes: vec![rep_fact],
+            tags: vec!["replication".to_string()],
+            timestamp: Timestamp(5_030),
+        })
+        .expect("fb_good");
+    let fb_bad = fb_wiki
+        .file_back(FileBackRequest {
+            title: "Hallucinated Replication Summary".to_string(),
+            query: "replication port".to_string(),
+            digest: "Hallucinated port 9999.".to_string(),
+            synthesis: "Replication server listens on port 9999 with CRC32C checksums.".to_string(),
+            cited_nodes: vec![rep_fact],
+            tags: vec!["replication".to_string()],
+            timestamp: Timestamp(5_040),
+        })
+        .expect("fb_bad");
+    let file_back_critic_gate_ok = !fb_good.critic_quarantined
+        && fb_good.faithfulness_score >= 0.95
+        && fb_wiki.store.node(fb_good.wiki_node_id).map(|n| n.status) == Some(NodeStatus::Active)
+        && fb_bad.critic_quarantined
+        && !fb_bad.unsupported_claims.is_empty()
+        && fb_wiki.store.node(fb_bad.wiki_node_id).map(|n| n.status) == Some(NodeStatus::Disputed);
+
+    // 6. Zero-LLM Knowledge-Graph Synthetic Eval Testset Generator + live `run_eval_suite`!
+    let testset = comm_wiki.generate_eval_testset(Timestamp(5_020), TestsetGenConfig::default());
+    let json = testset.to_json_string(5);
+    let parsed = parse_eval_suite_json(&json).expect("parse synthetic eval");
+    let eval_rep = run_eval_suite(&mut comm_wiki, &parsed, Timestamp(5_030));
+    let synthetic_testset_gen_and_eval_ok = testset.overlap_bridges_discovered >= 1
+        && testset.single_hop_count >= 1
+        && testset.multi_hop_specific_count >= 1
+        && testset.multi_hop_abstract_count >= 1
+        && testset.counterfactual_count >= 1
+        && eval_rep.total == testset.cases.len()
+        && eval_rep.failed == 0;
+
+    RagasGraphRagRsV080Summary {
+        incremental_community_delta_ok,
+        semantic_cache_paraphrase_and_guards_ok,
+        rograg_logic_form_exact_and_fallback_ok,
+        ragas_metrics_exact_ok,
+        file_back_critic_gate_ok,
+        synthetic_testset_gen_and_eval_ok,
     }
 }

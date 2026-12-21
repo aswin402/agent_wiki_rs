@@ -9,9 +9,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use agent_wiki_rs::AgentWiki;
 use agent_wiki_rs::evolve::{
     AbEvalConfig, AutoTuneConfig, DreamConfig, DriftConfig, FileBackRequest, InstinctConfig,
-    LintConfig, LiveAbConfig, SchedulerConfig, SkillEvalCase, SkillOptConfig, SleepCycleConfig,
-    active_instincts_for_project, parse_eval_suite_json, parse_live_ab_manifest_json,
-    parse_paired_observations_json, parse_swebench_tasks_json,
+    LintConfig, LiveAbConfig, RagasEvalInput, SchedulerConfig, SkillEvalCase, SkillOptConfig,
+    SleepCycleConfig, TestsetGenConfig, active_instincts_for_project, parse_eval_suite_json,
+    parse_live_ab_manifest_json, parse_paired_observations_json, parse_swebench_tasks_json,
 };
 use agent_wiki_rs::graph::{CommunityConfig, EntityResolutionConfig, git_changed_files};
 use agent_wiki_rs::ingest::ChunkerConfig;
@@ -712,8 +712,12 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             })?;
             wiki.save(&db_path)?;
             println!(
-                "Filed back {} grounded in {} evidence links",
-                out.wiki_node_id, out.evidence_links
+                "Filed back {} grounded in {} evidence links (faithfulness={:.1}%, critic_quarantined={}, unsupported={})",
+                out.wiki_node_id,
+                out.evidence_links,
+                out.faithfulness_score * 100.0,
+                out.critic_quarantined,
+                out.unsupported_claims.len()
             );
         }
         "research" => {
@@ -1900,14 +1904,12 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 },
                 ToString::to_string,
             );
-            let tags: Vec<String> = flag_value(&args, "--tags")
-                .map(|s| {
-                    s.split(',')
-                        .map(|t| t.trim().to_string())
-                        .filter(|t| !t.is_empty())
-                        .collect()
-                })
-                .unwrap_or_default();
+            let tags: Vec<String> = flag_value(&args, "--tags").map_or_default(|s| {
+                s.split(',')
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .collect()
+            });
             let project = flag_value(&args, "--project");
             let mut wiki = load_or_new(&db_path)?;
             let rep = wiki.ingest_document_graph_rag(
@@ -2165,6 +2167,200 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 pkt.rendered
             );
         }
+        "generate-eval" => {
+            let count = flag_value(&args[1..], "--count")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(16)
+                .clamp(1, 128);
+            let top_k = flag_value(&args[1..], "--top-k")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(5)
+                .clamp(1, 20);
+            let out_file = flag_value(&args[1..], "--out");
+            let wiki = load_or_new(&db_path)?;
+            let testset = wiki.generate_eval_testset(
+                now_ts(),
+                TestsetGenConfig {
+                    max_cases: count,
+                    top_k,
+                    ..TestsetGenConfig::default()
+                },
+            );
+            if let Some(out_path) = out_file {
+                fs::write(out_path, testset.to_json_string(top_k))?;
+                println!(
+                    "Wrote {} synthetic eval cases to {} (SingleHop={}, MultiHop={}, Abstract={}, Abstain={}, OverlapBridges={})",
+                    testset.cases.len(),
+                    out_path,
+                    testset.single_hop_count,
+                    testset.multi_hop_specific_count,
+                    testset.multi_hop_abstract_count,
+                    testset.counterfactual_count,
+                    testset.overlap_bridges_discovered
+                );
+            } else {
+                println!("{}", testset.to_markdown());
+            }
+        }
+        "critic" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki critic <text_or_file> [--cited n1,n2,...]");
+                process::exit(2);
+            }
+            let raw_arg = &args[1];
+            let text = if PathBuf::from(raw_arg).is_file() {
+                fs::read_to_string(raw_arg)?
+            } else {
+                raw_arg.clone()
+            };
+            let cited: Vec<NodeId> = flag_value(&args[2..], "--cited").map_or_default(|raw| {
+                raw.split(',')
+                    .filter_map(|tok| {
+                        let clean = tok.trim().trim_start_matches('N').trim_start_matches("n_");
+                        clean.parse::<u64>().ok().map(NodeId)
+                    })
+                    .collect()
+            });
+            let mut wiki = load_with_local_model(&db_path)?;
+            let now = now_ts();
+            let effective_cited = if cited.is_empty() {
+                wiki.search(&QueryRequest::current(&text, now).with_top_k(6))
+                    .ranked
+                    .into_iter()
+                    .map(|s| s.node_id)
+                    .collect()
+            } else {
+                cited
+            };
+            let rep = wiki.critic_verify(&text, &effective_cited);
+            println!(
+                "Faithfulness Critic: score={:.1}% ({}/{} claims grounded, {} contradicted, verdict={})",
+                rep.score * 100.0,
+                rep.supported_claims,
+                rep.total_claims,
+                rep.contradicted_claims.len(),
+                rep.verdict
+            );
+            for d in &rep.details {
+                let tag = if d.contradicted {
+                    "CONTRADICTED"
+                } else if d.supported {
+                    "SUPPORTED"
+                } else {
+                    "UNSUPPORTED"
+                };
+                println!("  [{tag}] {} -- {}", d.claim, d.reason);
+            }
+        }
+        "logic-query" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki logic-query <query> [--budget N] [--agent <id>] [--project <p>]"
+                );
+                process::exit(2);
+            }
+            let query = &args[1];
+            let budget = flag_value(&args[2..], "--budget")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(900);
+            let agent = flag_value(&args[2..], "--agent");
+            let project = flag_value(&args[2..], "--project");
+            let mut wiki = load_with_local_model(&db_path)?;
+            let res = wiki.rograg_ask(query, None, agent, project, budget, now_ts());
+            println!("{}", res.rendered);
+        }
+        "eval-ragas" => {
+            let count = flag_value(&args[1..], "--count")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(8)
+                .clamp(1, 64);
+            let top_k = flag_value(&args[1..], "--top-k")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(5)
+                .clamp(1, 20);
+            let mut wiki = load_with_local_model(&db_path)?;
+            let now = now_ts();
+            let testset = wiki.generate_eval_testset(
+                now,
+                TestsetGenConfig {
+                    max_cases: count,
+                    top_k,
+                    ..TestsetGenConfig::default()
+                },
+            );
+            let mut cp_sum = 0.0_f64;
+            let mut cr_sum = 0.0_f64;
+            let mut faith_sum = 0.0_f64;
+            let mut evaluated = 0_usize;
+            let mut abstain_ok = 0_usize;
+            let mut abstain_total = 0_usize;
+
+            for case in &testset.cases {
+                let mut req = QueryRequest::current(&case.query, now).with_top_k(top_k);
+                if let Some(ref scope) = case.project_scope {
+                    req = req.with_project_scope(scope);
+                }
+                let res = wiki.search_cached(&req);
+                if case.expect_abstain {
+                    abstain_total += 1;
+                    if res.abstained {
+                        abstain_ok += 1;
+                    }
+                    continue;
+                }
+                let retrieved_ids: Vec<NodeId> = res.ranked.iter().map(|s| s.node_id).collect();
+                let retrieved_texts: Vec<String> = retrieved_ids
+                    .iter()
+                    .filter_map(|&id| {
+                        wiki.store.node(id).map(|n| {
+                            format!("{}. {} {}", n.title, n.content.digest, n.content.full)
+                        })
+                    })
+                    .collect();
+                let synth = retrieved_texts.first().cloned().unwrap_or_default();
+                let ragas_in = RagasEvalInput {
+                    response: synth,
+                    reference_answer: Some(case.reference_answer.clone()),
+                    retrieved_contexts: retrieved_texts,
+                    retrieved_node_ids: retrieved_ids,
+                    relevant_node_ids: case.expected_nodes.iter().copied().collect(),
+                    ..RagasEvalInput::default()
+                };
+                let rep = wiki.evaluate_ragas(&ragas_in);
+                cp_sum += rep.context_precision.unwrap_or(0.0);
+                cr_sum += rep.context_recall.unwrap_or(0.0);
+                faith_sum += rep.faithfulness.score;
+                evaluated += 1;
+            }
+            let denom = evaluated.max(1) as f64;
+            let cache_stats = wiki.cache_stats();
+            println!(
+                "# AgentWiki Ragas Live Evaluation ({evaluated} answerable + {abstain_total} abstain cases)"
+            );
+            println!(
+                "- **Mean ContextPrecision (AP@{top_k}):** {:.1}%",
+                (cp_sum / denom) * 100.0
+            );
+            println!("- **Mean ContextRecall:** {:.1}%", (cr_sum / denom) * 100.0);
+            println!(
+                "- **Mean Faithfulness:** {:.1}%",
+                (faith_sum / denom) * 100.0
+            );
+            if abstain_total > 0 {
+                println!(
+                    "- **Counterfactual Abstention Calibration:** {abstain_ok}/{abstain_total} ({:.1}%)",
+                    (abstain_ok as f64 / abstain_total as f64) * 100.0
+                );
+            }
+            println!(
+                "- **OverlapScoreBuilder Bridges Discovered:** {}",
+                testset.overlap_bridges_discovered
+            );
+            println!(
+                "- **SemanticQueryCache:** hits={} (semantic={}) / misses={}",
+                cache_stats.hits, cache_stats.semantic_hits, cache_stats.misses
+            );
+        }
         "mcp" => {
             let mut wiki = load_with_local_model(&db_path)?;
             run_mcp_stdio(
@@ -2270,13 +2466,17 @@ fn print_usage() {
            hook <session-start|observe|pre-compact|session-end>      Run deterministic harness lifecycle hooks\n  \
            install-hooks <claude|codex|opencode> [project_id]        Generate ready-to-use harness hook JSON config\n  \
            eval <wiki_eval.json>                                     Run declarative knowledge & skill CI eval suite\n  \
+           generate-eval [--count N] [--out <wiki_eval.json>]        Synthesize zero-LLM 4-archetype wiki_eval.json via OverlapScoreBuilder & communities\n  \
+           eval-ragas [--count N] [--top-k N]                        Run pure-std Ragas RAG Triad evaluation over synthesized hypergraph testset\n  \
+           critic <text_or_file> [--cited n1,n2,...]                 Verify atomic-claim Faithfulness against cited evidence & active ClaimKey beliefs\n  \
+           logic-query <query> [--budget N] [--agent <id>]           Run ROGRAG symbolic LogicForm hypergraph query with cached Graph+RAG fallback\n  \
            topology                                                  Inspect Tarjan SCC cycles, entry points, C4 layers & design patterns\n  \
            impact [--git [dir] | <file_or_symbol>...]                Compute reverse-dependency blast radius (code + docs + skills)\n  \
            dream                                                     Run offline Dream consolidation & MDL workflow mining\n  \
            compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (drift, how-to guides, llms.txt, static HTML)\n  \
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (42 tools + Graph+RAG + MemR3 + PageIndex + cross-turn dedup + 4-bit auto-attach)\n\n\
-         Run `cargo run --release --bin agent-wiki-bench` for the 30-track benchmark suite."
+           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (46 tools + SemanticCache + ROGRAG + Ragas + Critic + 4-bit auto-attach)\n\n\
+         Run `cargo run --release --bin agent-wiki-bench` for the 31-track benchmark suite."
     );
 }

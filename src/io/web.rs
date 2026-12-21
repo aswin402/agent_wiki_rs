@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::AgentWiki;
 use crate::error::Result;
-use crate::evolve::{AutoTuneConfig, DriftConfig, LintConfig};
+use crate::evolve::{AutoTuneConfig, DriftConfig, LintConfig, TestsetGenConfig};
 use crate::graph::CommunityConfig;
 use crate::io::dox::lint_store_dox_contracts;
 use crate::io::json::JsonValue;
@@ -473,7 +473,7 @@ pub fn handle_http_request(
                 .unwrap_or(900)
                 .clamp(120, 8_000);
             let agent_id = query_param(query_str, "agent");
-            let res = wiki.graph_rag(
+            let res = wiki.graph_rag_cached(
                 &q,
                 now,
                 &GraphRagConfig {
@@ -600,7 +600,7 @@ pub fn handle_http_request(
         "/api/covariates" => {
             let q = query_param(query_str, "q").unwrap_or_default();
             let agent_id = query_param(query_str, "agent");
-            let res = wiki.graph_rag(
+            let res = wiki.graph_rag_cached(
                 &q,
                 now,
                 &GraphRagConfig {
@@ -738,6 +738,126 @@ pub fn handle_http_request(
                 .collect();
             HttpResponse::json(&JsonValue::Object(map))
         }
+        "/api/generate-eval" => {
+            let count = query_param(query_str, "count")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(12)
+                .clamp(1, 64);
+            let top_k = query_param(query_str, "top_k")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(5)
+                .clamp(1, 20);
+            let testset = wiki.generate_eval_testset(
+                now,
+                TestsetGenConfig {
+                    max_cases: count,
+                    top_k,
+                    ..TestsetGenConfig::default()
+                },
+            );
+            HttpResponse::json(&JsonValue::object(vec![
+                ("total_cases", JsonValue::Number(testset.cases.len() as f64)),
+                (
+                    "overlap_bridges_discovered",
+                    JsonValue::Number(testset.overlap_bridges_discovered as f64),
+                ),
+                (
+                    "single_hop_count",
+                    JsonValue::Number(testset.single_hop_count as f64),
+                ),
+                (
+                    "multi_hop_specific_count",
+                    JsonValue::Number(testset.multi_hop_specific_count as f64),
+                ),
+                (
+                    "multi_hop_abstract_count",
+                    JsonValue::Number(testset.multi_hop_abstract_count as f64),
+                ),
+                (
+                    "counterfactual_count",
+                    JsonValue::Number(testset.counterfactual_count as f64),
+                ),
+                (
+                    "eval_json",
+                    JsonValue::String(testset.to_json_string(top_k)),
+                ),
+                ("markdown", JsonValue::String(testset.to_markdown())),
+            ]))
+        }
+        "/api/critic" => {
+            let text = query_param(query_str, "text").unwrap_or_default();
+            let cited_raw = query_param(query_str, "cited").unwrap_or_default();
+            let cited: Vec<NodeId> = cited_raw
+                .split(',')
+                .filter_map(|tok| {
+                    let clean = tok.trim().trim_start_matches('N').trim_start_matches("n_");
+                    clean.parse::<u64>().ok().map(NodeId)
+                })
+                .collect();
+            let rep = wiki.critic_verify(&text, &cited);
+            HttpResponse::json(&JsonValue::object(vec![
+                ("score", JsonValue::Number(rep.score)),
+                ("verdict", JsonValue::String(rep.verdict.to_string())),
+                ("total_claims", JsonValue::Number(rep.total_claims as f64)),
+                (
+                    "supported_claims",
+                    JsonValue::Number(rep.supported_claims as f64),
+                ),
+                (
+                    "unsupported_claims",
+                    JsonValue::Array(
+                        rep.unsupported_claims
+                            .into_iter()
+                            .map(JsonValue::String)
+                            .collect(),
+                    ),
+                ),
+                (
+                    "contradicted_claims",
+                    JsonValue::Array(
+                        rep.contradicted_claims
+                            .into_iter()
+                            .map(JsonValue::String)
+                            .collect(),
+                    ),
+                ),
+            ]))
+        }
+        "/api/logic-query" => {
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let agent = query_param(query_str, "agent");
+            let project = query_param(query_str, "project");
+            let budget = query_param(query_str, "budget")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(900)
+                .clamp(120, 8_000);
+            let res = wiki.rograg_ask(&q, None, agent.as_deref(), project.as_deref(), budget, now);
+            HttpResponse::json(&JsonValue::object(vec![
+                ("query", JsonValue::String(q)),
+                (
+                    "used_fuzzy_fallback",
+                    JsonValue::Bool(res.used_fuzzy_fallback),
+                ),
+                (
+                    "matched_nodes",
+                    JsonValue::Array(
+                        res.matched_nodes
+                            .into_iter()
+                            .map(|id| JsonValue::String(id.to_string()))
+                            .collect(),
+                    ),
+                ),
+                (
+                    "witness_edges",
+                    JsonValue::Number(res.witness_edges.len() as f64),
+                ),
+                (
+                    "trace",
+                    JsonValue::Array(res.trace.into_iter().map(JsonValue::String).collect()),
+                ),
+                ("rendered", JsonValue::String(res.rendered)),
+            ]))
+        }
         "/api/impact" => {
             let target = query_param(query_str, "target").unwrap_or_default();
             let targets: Vec<String> = target
@@ -791,6 +911,7 @@ pub fn handle_http_request(
 
 fn api_stats_json(wiki: &AgentWiki, now: Timestamp) -> JsonValue {
     let lint = wiki.lint(now, LintConfig::default());
+    let cstats = wiki.cache_stats();
     let kinds: Vec<JsonValue> = wiki
         .store
         .kind_counts()
@@ -815,13 +936,20 @@ fn api_stats_json(wiki: &AgentWiki, now: Timestamp) -> JsonValue {
             "log_entries",
             JsonValue::Number(wiki.store.operation_log().len() as f64),
         ),
+        ("cache_hits", JsonValue::Number(cstats.hits as f64)),
+        (
+            "cache_semantic_hits",
+            JsonValue::Number(cstats.semantic_hits as f64),
+        ),
+        ("cache_misses", JsonValue::Number(cstats.misses as f64)),
+        ("cache_hit_rate", JsonValue::Number(cstats.hit_rate())),
         ("breakdown", JsonValue::Array(kinds)),
     ])
 }
 
 fn api_search_json(wiki: &mut AgentWiki, query: &str, top_k: usize, now: Timestamp) -> JsonValue {
     let req = QueryRequest::current(query, now).with_top_k(top_k);
-    let res = wiki.search(&req);
+    let res = wiki.search_cached(&req);
     let rows: Vec<JsonValue> = res
         .ranked
         .iter()
@@ -1354,5 +1482,25 @@ mod tests {
         let cov = handle_http_request(&mut wiki, "GET", "/api/covariates?q=submodular", now);
         assert_eq!(cov.status, 200);
         assert!(cov.body.contains("covariates"));
+
+        let gen_resp = handle_http_request(&mut wiki, "GET", "/api/generate-eval?count=4", now);
+        assert_eq!(gen_resp.status, 200);
+        assert!(gen_resp.body.contains("total_cases"));
+
+        let crit = handle_http_request(
+            &mut wiki,
+            "GET",
+            &format!(
+                "/api/critic?text=CELF+packs+context+without+duplicates&cited=N{}",
+                res.node_id.raw()
+            ),
+            now,
+        );
+        assert_eq!(crit.status, 200);
+        assert!(crit.body.contains("grounded"));
+
+        let logic = handle_http_request(&mut wiki, "GET", "/api/logic-query?q=submodular", now);
+        assert_eq!(logic.status, 200);
+        assert!(logic.body.contains("matched_nodes"));
     }
 }
