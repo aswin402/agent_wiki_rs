@@ -826,7 +826,30 @@ pub struct CocoCogneeLettaV0150Summary {
     pub letta_agent_file_export_tamper_and_import_ok: bool,
 }
 
-/// Complete 38-track benchmark summary.
+/// Track 39 (`v0.16.0`) `iwe` + `TencentDB-Agent-Memory` + `OpenKB` Frontier:
+/// Pure-`std` Wiki LSP 3.17 stdio server, cycle-safe heading-shifted graph `squash` + structural
+/// Markdown refactoring (`extract`/`inline`/`normalize`) + Graphviz `DOT` export, symbolic
+/// Mermaid Working Canvas with CCR offloading & white-box `drill_down`, Enterprise Team RBAC
+/// (`Owner`/`Admin`/`Member`) + Fixed Asset Bindings + 4-layer Progressive Pyramid (`L3->L0`) +
+/// Schema `v12` persistence, corpus-wide multi-document `PageIndexForest`, and incremental
+/// cross-page wiki synthesis with contradiction callouts + zero-episode Knowledge-to-Skill Factory.
+#[derive(Debug, Clone)]
+pub struct IweTencentOpenKbV0160Summary {
+    /// Pure-`std` LSP 3.17 server handles `initialize`, `didOpen`, `definition`, `references`, `hover` (belief + OKF), `completion`, `workspace/symbol`, `codeAction` & `Content-Length` framing.
+    pub iwe_lsp_protocol_def_refs_hover_completion_and_actions_ok: bool,
+    /// Cycle-safe heading-shifted `squash_node_graph`, filesystem `extract`/`normalize`/`inline`, and Graphviz `export_graph_dot` all succeed deterministically.
+    pub iwe_squash_refactor_extract_inline_normalize_and_dot_ok: bool,
+    /// Symbolic Mermaid `WorkingCanvas` compresses noisy tool traces (`>60%` savings), embeds `[ref:ccr_...]`, and recovers verbatim raw payloads via `drill_down`.
+    pub tencent_mermaid_working_canvas_compression_and_drill_down_ok: bool,
+    /// Enterprise `TeamRegistry` RBAC + Fixed Asset Bindings + 4-layer `drill_down_pyramid` (`L3->L2->L1->L0`) + lossless Schema `v12` snapshot round-trip.
+    pub tencent_team_rbac_fixed_bindings_pyramid_and_v12_persist_ok: bool,
+    /// Multi-document `PageIndexForest` prunes unrelated documents at Stage 1 and returns exact `[doc > breadcrumb Lstart-Lend]` hits at Stage 2 with `NodeSet` scoping.
+    pub openkb_multi_doc_pageindex_forest_beam_pruning_ok: bool,
+    /// `compile_source_into_wiki` weaves cross-references & flags contradictions, and `synthesize_domain_skill` compiles a zero-episode `AgentShield`+`SHACL`-clean `SKILL.md`.
+    pub openkb_cross_page_synthesis_contradictions_and_skill_factory_ok: bool,
+}
+
+/// Complete 39-track benchmark summary.
 #[derive(Debug, Clone)]
 pub struct BenchmarkSummary {
     /// Track 1 rows.
@@ -908,9 +931,11 @@ pub struct BenchmarkSummary {
     pub track37_v0140_capn_headroom_okf_memos: CapnHeadroomOkfMemosV0140Summary,
     /// Track 38 `v0.15.0` `CocoIndex` + `Cognee` + `Letta` Frontier.
     pub track38_v0150_coco_cognee_letta: CocoCogneeLettaV0150Summary,
+    /// Track 39 `v0.16.0` `iwe` + `TencentDB-Agent-Memory` + `OpenKB` Frontier.
+    pub track39_v0160_iwe_tencent_openkb: IweTencentOpenKbV0160Summary,
 }
 
-/// Runs the entire 38-track benchmark suite comparing baselines against `AgentWiki`.
+/// Runs the entire 39-track benchmark suite comparing baselines against `AgentWiki`.
 #[must_use]
 pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSummary {
     let track1_multihop = run_track1_multihop(weights, label);
@@ -955,6 +980,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
     let track36_v0130_mem0_sediment_axonio = run_track36_v0130_mem0_sediment_axonio(weights);
     let track37_v0140_capn_headroom_okf_memos = run_track37_v0140_capn_headroom_okf_memos(weights);
     let track38_v0150_coco_cognee_letta = run_track38_v0150_coco_cognee_letta(weights);
+    let track39_v0160_iwe_tencent_openkb = run_track39_v0160_iwe_tencent_openkb(weights);
 
     BenchmarkSummary {
         track1_multihop,
@@ -996,6 +1022,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         track36_v0130_mem0_sediment_axonio,
         track37_v0140_capn_headroom_okf_memos,
         track38_v0150_coco_cognee_letta,
+        track39_v0160_iwe_tencent_openkb,
     }
 }
 
@@ -11914,5 +11941,458 @@ fn run_track38_v0150_coco_cognee_letta(weights: RetrievalWeights) -> CocoCogneeL
         cognee_nodesets_and_datapoint_index_fields_ok,
         letta_memfs_git_push_prompt_and_guarded_pull_ok,
         letta_agent_file_export_tamper_and_import_ok,
+    }
+}
+
+fn run_track39_v0160_iwe_tencent_openkb(weights: RetrievalWeights) -> IweTencentOpenKbV0160Summary {
+    use std::fmt::Write as _;
+    use std::fs;
+    use std::io::Cursor;
+
+    use crate::AgentWiki;
+    use crate::evolve::{CrossPageUpdateKind, SkillFactoryConfig};
+    use crate::io::{JsonValue, LspSession, SquashConfig, read_lsp_message, write_lsp_message};
+    use crate::model::{
+        AccessPolicy, CoreMemoryBlock, EdgeKind, NodeDraft, NodeKind, Participant, ParticipantRole,
+        SourceTrust, TeamRole,
+    };
+    use crate::retrieval::{CanvasNodeKind, CanvasStatus, CompressConfig, PyramidLayer};
+
+    let tmp = std::env::temp_dir().join(format!(
+        "agent_wiki_t39_v0160_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).expect("mkdir t39");
+    let now = Timestamp(1_860_000_000);
+
+    // 1. IWE Pure-std LSP 3.17 Server (init, didOpen, def, refs, hover, completion, symbol, actions, framing).
+    let mut wiki = AgentWiki::with_weights(weights);
+    let wal_id = wiki.store.insert_raw_node(
+        NodeDraft::new(
+            NodeKind::WikiPage,
+            "WAL Durability",
+            "# WAL Durability\nCRC64 frames protect tail writes during crash recovery.",
+            now,
+        )
+        .with_source_loc("docs/wal.md:14")
+        .with_trust(SourceTrust::HumanSpec, 0.96),
+    );
+    let arch_id = wiki.store.insert_raw_node(
+        NodeDraft::new(
+            NodeKind::WikiPage,
+            "Storage Engine",
+            "# Storage Engine\nSee [[WAL Durability]] for recovery invariants.",
+            now,
+        )
+        .with_source_loc("docs/arch.md:4")
+        .with_trust(SourceTrust::HumanSpec, 0.94),
+    );
+    let leaf_id = wiki.store.insert_raw_node(
+        NodeDraft::new(
+            NodeKind::Fact,
+            "Fsync Group Commit",
+            "Group commit batches WAL writes every 5ms.",
+            now,
+        )
+        .with_trust(SourceTrust::VerifiedTest, 0.95),
+    );
+    let _ = wiki.link(
+        EdgeKind::WikiLink,
+        "links",
+        vec![
+            Participant::new(arch_id, ParticipantRole::Subject),
+            Participant::new(wal_id, ParticipantRole::Object),
+        ],
+        1.0,
+        now,
+    );
+    // Intentional cycle (wal -> arch) plus deeper link (wal -> leaf) to verify cycle-safe squash!
+    let _ = wiki.link(
+        EdgeKind::WikiLink,
+        "back",
+        vec![
+            Participant::new(wal_id, ParticipantRole::Subject),
+            Participant::new(arch_id, ParticipantRole::Object),
+        ],
+        0.9,
+        now,
+    );
+    let _ = wiki.link(
+        EdgeKind::Supports,
+        "supports",
+        vec![
+            Participant::new(wal_id, ParticipantRole::Subject),
+            Participant::new(leaf_id, ParticipantRole::Object),
+        ],
+        0.95,
+        now,
+    );
+
+    let mut lsp = LspSession::new("/workspace");
+    let init_r = lsp
+        .handle_message(
+            &wiki.store,
+            &JsonValue::parse(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
+                .expect("init"),
+            now,
+        )
+        .expect("init r");
+    let _ = lsp.handle_message(
+        &wiki.store,
+        &JsonValue::parse(
+            r##"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///workspace/docs/arch.md","text":"# Storage\nSee [[WAL Durability]] here.\n## Details\nBody line."}}}"##,
+        )
+        .expect("open"),
+        now,
+    );
+    let def_r = lsp
+        .handle_message(
+            &wiki.store,
+            &JsonValue::parse(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///workspace/docs/arch.md"},"position":{"line":1,"character":10}}}"#).expect("def"),
+            now,
+        )
+        .expect("def r");
+    let ref_r = lsp
+        .handle_message(
+            &wiki.store,
+            &JsonValue::parse(r#"{"jsonrpc":"2.0","id":3,"method":"textDocument/references","params":{"textDocument":{"uri":"file:///workspace/docs/arch.md"},"position":{"line":1,"character":10}}}"#).expect("ref"),
+            now,
+        )
+        .expect("ref r");
+    let hov_r = lsp
+        .handle_message(
+            &wiki.store,
+            &JsonValue::parse(r#"{"jsonrpc":"2.0","id":4,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///workspace/docs/arch.md"},"position":{"line":1,"character":10}}}"#).expect("hov"),
+            now,
+        )
+        .expect("hov r");
+    let comp_r = lsp
+        .handle_message(
+            &wiki.store,
+            &JsonValue::parse(r#"{"jsonrpc":"2.0","id":5,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///workspace/docs/arch.md"},"position":{"line":1,"character":10}}}"#).expect("comp"),
+            now,
+        )
+        .expect("comp r");
+    let sym_r = lsp
+        .handle_message(
+            &wiki.store,
+            &JsonValue::parse(
+                r#"{"jsonrpc":"2.0","id":6,"method":"workspace/symbol","params":{"query":"WAL"}}"#,
+            )
+            .expect("sym"),
+            now,
+        )
+        .expect("sym r");
+    let act_r = lsp
+        .handle_message(
+            &wiki.store,
+            &JsonValue::parse(r#"{"jsonrpc":"2.0","id":7,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"file:///workspace/docs/arch.md"},"range":{"start":{"line":2,"character":0},"end":{"line":2,"character":6}}}}"#).expect("act"),
+            now,
+        )
+        .expect("act r");
+    let mut wire = Vec::new();
+    write_lsp_message(&mut wire, &def_r).expect("wire");
+    let decoded = read_lsp_message(&mut Cursor::new(wire))
+        .expect("read")
+        .unwrap_or_default();
+    let iwe_lsp_protocol_def_refs_hover_completion_and_actions_ok =
+        init_r.to_json_string().contains("definitionProvider")
+            && def_r.to_json_string().contains("docs/wal.md")
+            && def_r.to_json_string().contains("\"line\":13")
+            && ref_r.to_json_string().contains("docs/arch.md")
+            && hov_r.to_json_string().contains("human_reviewed")
+            && comp_r.to_json_string().contains("WAL Durability")
+            && sym_r.to_json_string().contains("WAL Durability")
+            && act_r.to_json_string().contains("refactor.extract")
+            && decoded.contains("docs/wal.md");
+
+    // 2. IWE Cycle-Safe Heading-Shifted `squash` + `extract`/`normalize`/`inline` + Graphviz `DOT`!
+    let sq = wiki
+        .squash_node(arch_id, &SquashConfig::default())
+        .expect("squash");
+    let ref_dir = tmp.join("md_refactor");
+    fs::create_dir_all(&ref_dir).expect("mkdir ref");
+    let main_md = ref_dir.join("guide.md");
+    fs::write(
+        &main_md,
+        "# Guide\n\n#### Skipped Heading\n\n## Recovery Plan\n### Tail Skip\nDrop corrupted frames.\n\n## Done\n",
+    )
+    .expect("write guide");
+    let ext_r = AgentWiki::extract_markdown_section(&main_md, "Recovery Plan", "recovery.md")
+        .expect("extract");
+    let norm_r = AgentWiki::normalize_markdown_workspace(&ref_dir).expect("normalize");
+    let inl_r = AgentWiki::inline_markdown_link(&main_md, "recovery.md", true).expect("inline");
+    let dot = wiki.export_graph_dot(32);
+    let iwe_squash_refactor_extract_inline_normalize_and_dot_ok = sq.included_nodes.len() == 3
+        && sq.cycles_avoided >= 1
+        && sq.markdown.contains("## WAL Durability")
+        && sq.markdown.contains("### Fsync Group Commit")
+        && ext_r.lines_extracted >= 3
+        && norm_r.headings_normalized >= 1
+        && inl_r.child_removed
+        && dot.contains("digraph AgentWiki")
+        && dot.contains("->");
+
+    // 3. TencentDB Symbolic Mermaid Working Canvas + Lossless CCR Drill-Down!
+    let mut big_log = String::new();
+    for i in 0..90 {
+        let _ = writeln!(big_log, "[INFO] checking raft log entry #{i} term=7 ok");
+    }
+    big_log.push_str("[ERROR] term mismatch on follower-02 at index 91\n");
+    let step_id = wiki.canvas_record_step(
+        "dbg-t39",
+        "Fix raft follower term mismatch",
+        CanvasNodeKind::ToolCall,
+        CanvasStatus::Failed,
+        "forge test raft_replication",
+        Some(&big_log),
+        None,
+        Some("runs"),
+        Some(wal_id),
+        now,
+    );
+    let _ = wiki.canvas_record_step(
+        "dbg-t39",
+        "Fix raft follower term mismatch",
+        CanvasNodeKind::Fix,
+        CanvasStatus::Succeeded,
+        "Truncate divergent suffix before AppendEntries",
+        None,
+        Some(&step_id),
+        Some("fixes"),
+        None,
+        Timestamp(now.raw() + 10),
+    );
+    let (canvas_ok, canvas_ratio) =
+        wiki.working_canvases
+            .get("dbg-t39")
+            .map_or((false, 0.0), |c| {
+                let m = c.render_mermaid();
+                (
+                    m.contains("flowchart TD") && m.contains("[ref:ccr_"),
+                    c.compression_ratio(),
+                )
+            });
+    let dd = wiki
+        .canvas_drill_down("dbg-t39", &step_id, None, None, None)
+        .expect("drill down");
+    let tencent_mermaid_working_canvas_compression_and_drill_down_ok = canvas_ok
+        && canvas_ratio > 0.60
+        && dd.raw_payload.as_deref() == Some(big_log.as_str())
+        && dd.linked_node_title.as_deref() == Some("WAL Durability");
+
+    // 4. TencentDB Enterprise Team RBAC + Fixed Asset Bindings + 4-Layer Pyramid + Schema v12 Persistence!
+    wiki.store.upsert_block(
+        CoreMemoryBlock::new("persona", "SRE Core", "Strict zero-downtime SRE.", 800, now)
+            .expect("blk"),
+    );
+    wiki.store
+        .teams_mut()
+        .create_team("sre-core", "SRE Core", "alice", now)
+        .expect("team");
+    wiki.store
+        .teams_mut()
+        .add_member("sre-core", "alice", "bob", TeamRole::Admin)
+        .expect("admin");
+    wiki.store
+        .teams_mut()
+        .add_member("sre-core", "bob", "charlie", TeamRole::Member)
+        .expect("member");
+    let non_owner_blocked = wiki
+        .store
+        .teams_mut()
+        .add_member("sre-core", "charlie", "mallory", TeamRole::Member)
+        .is_err();
+    wiki.store
+        .teams_mut()
+        .share_node_set("sre-core", "bob", "sre-incidents")
+        .expect("share");
+
+    let raw_incident = "RAW-INCIDENT-LOG: shard-07 quorum lost for 4200ms";
+    let comp = wiki.ccr.compress(raw_incident, &CompressConfig::default());
+    let mut inc_draft = NodeDraft::new(
+        NodeKind::Fact,
+        "Shard-07 Quorum Loss",
+        "Shard-07 lost quorum for 4200ms after BGP flap.",
+        now,
+    )
+    .with_trust(SourceTrust::HumanSpec, 0.95);
+    inc_draft.access = AccessPolicy::shared("alice", ["team:sre-core"]);
+    inc_draft
+        .extra_frontmatter
+        .insert("ccr_key".to_string(), comp.cache_key);
+    let inc_id = wiki.retain(inc_draft).expect("inc").node_id;
+    let _ = wiki.add_to_node_sets(inc_id, &["sre-incidents".to_string()], now);
+    wiki.store
+        .teams_mut()
+        .bind_agent_assets(
+            "oncall-bot",
+            Some("sre-core"),
+            &["sre-incidents".to_string()],
+            &[inc_id],
+            &["infra".to_string()],
+            Some("bob"),
+            now,
+        )
+        .expect("bind");
+
+    let outsider_denied = !wiki.can_agent_read_node(Some("outsider"), inc_id);
+    let member_allowed = wiki.can_agent_read_node(Some("charlie"), inc_id);
+    let equipped_ok = wiki
+        .equipped_nodes_for_agent("oncall-bot")
+        .contains(&inc_id);
+    let pyr = wiki
+        .drill_down_pyramid(inc_id, Some("charlie"), None)
+        .expect("pyramid");
+    let snap_v12 = tmp.join("store_v12.json");
+    wiki.save(&snap_v12).expect("save v12");
+    let reloaded_v12 = AgentWiki::load(&snap_v12).expect("load v12");
+    let tencent_team_rbac_fixed_bindings_pyramid_and_v12_persist_ok = non_owner_blocked
+        && outsider_denied
+        && member_allowed
+        && equipped_ok
+        && pyr.layers.len() == 4
+        && pyr.layers[0].layer == PyramidLayer::L3PersonaCore
+        && pyr.layers[3].layer == PyramidLayer::L0RawEvidence
+        && pyr.raw_ccr_payload.as_deref() == Some(raw_incident)
+        && reloaded_v12.store.teams().agent_role("sre-core", "bob") == Some(TeamRole::Admin)
+        && reloaded_v12
+            .equipped_nodes_for_agent("oncall-bot")
+            .contains(&inc_id);
+
+    // 5. OpenKB Corpus-Wide Multi-Document `PageIndexForest` Beam Pruning!
+    let mut fwiki = AgentWiki::with_weights(weights);
+    let docs = [
+        (
+            "Payments Guide",
+            "# Payments\n## Webhooks\nVerify HMAC-SHA256 headers.\n",
+            "finops",
+        ),
+        (
+            "UI Tokens",
+            "# UI\n## Palette\nSlate neutral CSS custom properties.\n",
+            "frontend",
+        ),
+        (
+            "Consensus Spec",
+            "# Consensus\n## Leader Election\n### PreVote Phase\nPreVote prevents disruptive term inflation during network partitions.\n",
+            "storage",
+        ),
+        (
+            "HR Onboarding",
+            "# Onboarding\n## Equipment\nLaptop provisioning guide.\n",
+            "ops",
+        ),
+        (
+            "Marketing Copy",
+            "# Brand\n## Voice\nClear developer-first copy.\n",
+            "marketing",
+        ),
+    ];
+    for (title, body, ns) in docs {
+        let nid = fwiki
+            .retain(
+                NodeDraft::new(NodeKind::WikiPage, title, body, now)
+                    .with_trust(SourceTrust::HumanSpec, 0.94),
+            )
+            .expect("doc")
+            .node_id;
+        let _ = fwiki.add_to_node_sets(nid, &[ns.to_string()], now);
+    }
+    let f_all = fwiki.search_pageindex_forest(
+        "PreVote disruptive term inflation network partitions",
+        2,
+        3,
+        600,
+        None,
+        None,
+    );
+    let f_scoped =
+        fwiki.search_pageindex_forest("HMAC-SHA256 webhooks", 2, 2, 400, None, Some("finops"));
+    let openkb_multi_doc_pageindex_forest_beam_pruning_ok = f_all.docs_total == 5
+        && f_all.docs_pruned >= 3
+        && f_all.hits.first().is_some_and(|h| {
+            h.doc_title == "Consensus Spec" && h.breadcrumb.contains("PreVote Phase")
+        })
+        && f_scoped.docs_total == 1
+        && f_scoped
+            .hits
+            .first()
+            .is_some_and(|h| h.doc_title == "Payments Guide");
+
+    // 6. OpenKB Incremental Cross-Page Synthesis (with Contradiction Callout) + Zero-Episode Skill Factory!
+    let mut kwiki = AgentWiki::with_weights(weights);
+    let pg = kwiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::WikiPage,
+                "Checkpoint Policy",
+                "# Checkpoint Policy\nCheckpoint flush interval must execute every 30 seconds for crash safety.",
+                now,
+            )
+            .with_trust(SourceTrust::HumanSpec, 0.95),
+        )
+        .expect("pg")
+        .node_id;
+    let _ = kwiki.add_to_node_sets(pg, &["storage-ops".to_string()], now);
+    let comp_rep = kwiki
+        .compile_source_into_wiki(
+            "RFC-16 Checkpoint Revision",
+            "Checkpoint flush interval must execute every 180 seconds to cut SSD wear. Never disable checksum verification on tail frames.",
+            Some("docs/rfc16.md"),
+            None,
+            Timestamp(now.raw() + 20),
+        )
+        .expect("compile source");
+    let _ = kwiki.add_to_node_sets(comp_rep.source_node_id, &["storage-ops".to_string()], now);
+
+    let sf_rep = kwiki
+        .synthesize_domain_skill(
+            "storage-ops",
+            "Storage Checkpoint Operations Skill",
+            &SkillFactoryConfig {
+                node_set: Some("storage-ops".to_string()),
+                ..SkillFactoryConfig::default()
+            },
+            Timestamp(now.raw() + 30),
+        )
+        .expect("skill factory");
+
+    let pg_after = kwiki.store.node(pg).expect("pg after");
+    let openkb_cross_page_synthesis_contradictions_and_skill_factory_ok =
+        comp_rep.contradiction_count == 1
+            && comp_rep
+                .updated_pages
+                .first()
+                .is_some_and(|u| u.kind == CrossPageUpdateKind::ContradictionFlagged)
+            && pg_after
+                .content
+                .full
+                .contains("## Contradictions & Disagreements")
+            && pg_after
+                .content
+                .full
+                .contains("[[RFC-16 Checkpoint Revision]]")
+            && sf_rep.skill_node_id.is_some()
+            && sf_rep.shield_passed
+            && sf_rep.shacl_passed
+            && sf_rep.rules_extracted >= 1
+            && sf_rep.pitfalls_extracted >= 1
+            && sf_rep.rendered_skill_md.contains("## Verification")
+            && kwiki.store.episodes().is_empty();
+
+    let _ = fs::remove_dir_all(&tmp);
+
+    IweTencentOpenKbV0160Summary {
+        iwe_lsp_protocol_def_refs_hover_completion_and_actions_ok,
+        iwe_squash_refactor_extract_inline_normalize_and_dot_ok,
+        tencent_mermaid_working_canvas_compression_and_drill_down_ok,
+        tencent_team_rbac_fixed_bindings_pyramid_and_v12_persist_ok,
+        openkb_multi_doc_pageindex_forest_beam_pruning_ok,
+        openkb_cross_page_synthesis_contradictions_and_skill_factory_ok,
     }
 }

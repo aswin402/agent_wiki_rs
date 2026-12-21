@@ -6,6 +6,7 @@ pub mod edge;
 pub mod id;
 pub mod node;
 pub mod ontology;
+pub mod teams;
 pub mod temporal;
 
 pub use belief::{Opinion, SourceTrust};
@@ -20,4 +21,5 @@ pub use node::{
     Node, NodeDraft, NodeKind, NodeStatus, ResolutionTier, RoutingMode, TierContent,
 };
 pub use ontology::{AllowedRelation, OntologySchema, OntologyType, OntologyViolation};
+pub use teams::{FixedAssetBinding, TeamRecord, TeamRegistry, TeamRole};
 pub use temporal::{BiTemporal, TemporalQuery};

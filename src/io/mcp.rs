@@ -14,18 +14,19 @@ use crate::evolve::{
     EvolutionTarget, FileBackRequest, GepaConfig, GraphShapePolicy, InstinctConfig,
     LifecycleConfig, LintConfig, MemTaskScheduler, NudgeConfig, PlaybookDelta, PrivacyConfig,
     RagasEvalInput, ReferenceSession, ScheduledTaskKind, SchedulerConfig, SkillEvalCase,
-    SkillOptConfig, SleepCycleConfig, StudentTrialTrace, TaskPriority, TestsetGenConfig,
-    ToolCallSpec, ToolCallTrace, TraceStep, TurnObservation, VerificationCheck,
+    SkillFactoryConfig, SkillOptConfig, SleepCycleConfig, StudentTrialTrace, TaskPriority,
+    TestsetGenConfig, ToolCallSpec, ToolCallTrace, TraceStep, TurnObservation, VerificationCheck,
     active_instincts_for_project, apply_pitfall_patch, approve_pending_mutation,
-    attach_drift_edges, auto_tune_corpus, check_answer_leakage, curate_node_playbook,
-    detect_doc_code_drift, draft_skill_from_reference, enforce_shield_quarantine, evaluate_ragas,
-    evolve_instincts_to_skills, evolve_target_gepa, extract_reference_from_episode,
-    extract_reference_from_jsonl, faithfulness_critic, file_back_synthesis,
-    filter_self_validating_checks, find_first_divergence, generate_eval_testset, observe_instinct,
-    optimize_skill_text, predict_next_turn, prefetch_and_pin_hot_block, record_episode_feedback,
-    reject_pending_mutation, review_turn_and_nudge, rollback_mutation, run_dream_cycle,
-    run_memory_lifecycle, run_sleep_cycle, run_structural_lint, sanitize_for_memory,
-    sanitize_node_draft, scan_store_security,
+    attach_drift_edges, auto_tune_corpus, check_answer_leakage, compile_source_into_wiki,
+    curate_node_playbook, detect_doc_code_drift, draft_skill_from_reference,
+    enforce_shield_quarantine, evaluate_ragas, evolve_instincts_to_skills, evolve_target_gepa,
+    extract_reference_from_episode, extract_reference_from_jsonl, faithfulness_critic,
+    file_back_synthesis, filter_self_validating_checks, find_first_divergence,
+    generate_eval_testset, observe_instinct, optimize_skill_text, predict_next_turn,
+    prefetch_and_pin_hot_block, record_episode_feedback, reject_pending_mutation,
+    review_turn_and_nudge, rollback_mutation, run_dream_cycle, run_memory_lifecycle,
+    run_sleep_cycle, run_structural_lint, sanitize_for_memory, sanitize_node_draft,
+    scan_store_security, synthesize_domain_skill,
 };
 use crate::graph::{
     CoAccessConfig, DEFAULT_COMPLEXITY_THRESHOLD, DataPointDraft, EntityResolutionConfig,
@@ -53,6 +54,10 @@ use crate::io::crypto_log::{Ed25519Keypair, hash_to_hex, verify_inclusion_proof}
 use crate::io::dox::resolve_dox_chain;
 use crate::io::events::{MemoryEventBus, MemoryEventKind};
 use crate::io::json::JsonValue;
+use crate::io::markdown_refactor::{
+    SquashConfig, export_graph_dot, extract_section_to_file, inline_markdown_link,
+    normalize_markdown_workspace, squash_node_graph,
+};
 use crate::io::memcube::{MemCubeExportConfig, export_memcube, inspect_memcube, mount_memcube};
 use crate::io::memfs::{MemFsConfig, memfs_pull, memfs_push, render_memfs_system_prompt};
 use crate::io::okf::{
@@ -68,15 +73,17 @@ use crate::io::watch::{WatchConfig, WatchState, watch_once};
 use crate::model::node::estimate_tokens;
 use crate::model::{
     AccessVisibility, BlockEditOp, BlockVisibility, ClaimKey, CoreMemoryBlock,
-    DEFAULT_BLOCK_CHAR_LIMIT, EpisodeId, NodeDraft, ResolutionTier, SourceTrust, Timestamp,
+    DEFAULT_BLOCK_CHAR_LIMIT, EpisodeId, NodeDraft, ResolutionTier, SourceTrust, TeamRole,
+    Timestamp,
 };
 use crate::retrieval::{
-    AlignContextConfig, CcrCache, CompressConfig, DeepResearchConfig, Embedder, GraphRagConfig,
-    GraphRagMode, LeannConfig, LeannCsrIndex, LeannSearchConfig, MemR3Config, MetadataFilter,
-    PackerConfig, PageIndexTree, QueryRequest, RetrievalCriteria, RetrievalEngine,
-    SessionContextWindow, SessionSearchConfig, StructuredExportSchema, TurboBitWidth,
-    TurboQuantConfig, TurboQuantIndex, VfsSearchConfig, align_and_compress_llm_request, auto_ask,
-    build_timeline, export_structured_json, hydrate_nodes, pack_context_dedup,
+    AlignContextConfig, CanvasNodeKind, CanvasStatus, CcrCache, CompressConfig, DeepResearchConfig,
+    Embedder, GraphRagConfig, GraphRagMode, LeannConfig, LeannCsrIndex, LeannSearchConfig,
+    MemR3Config, MetadataFilter, PackerConfig, PageIndexForest, PageIndexTree, QueryRequest,
+    RetrievalCriteria, RetrievalEngine, SessionContextWindow, SessionSearchConfig,
+    StructuredExportSchema, TurboBitWidth, TurboQuantConfig, TurboQuantIndex, VfsSearchConfig,
+    WorkingCanvas, align_and_compress_llm_request, auto_ask, build_timeline, drill_down_pyramid,
+    equipped_nodes_for_agent, export_structured_json, hydrate_nodes, pack_context_dedup,
     render_session_hits_markdown, run_deep_research, run_graph_rag_cached, run_memr3,
     run_planned_ask, run_rograg, vfs_cat, vfs_grep, vfs_ls, vfs_tree,
 };
@@ -176,6 +183,7 @@ pub fn run_mcp_stdio(
     let mut task_scheduler = MemTaskScheduler::new();
     let mut proxy_stats = ProxyStats::default();
     let mut dedup_windows: BTreeMap<String, SessionContextWindow> = BTreeMap::new();
+    let mut working_canvases: BTreeMap<String, WorkingCanvas> = BTreeMap::new();
 
     for line_res in stdin.lock().lines() {
         let line = line_res?;
@@ -217,7 +225,7 @@ pub fn run_mcp_stdio(
                         "serverInfo",
                         JsonValue::object(vec![
                             ("name", JsonValue::String("agent-wiki-rs".to_string())),
-                            ("version", JsonValue::String("0.15.0".to_string())),
+                            ("version", JsonValue::String("0.16.0".to_string())),
                         ]),
                     ),
                 ]),
@@ -239,6 +247,7 @@ pub fn run_mcp_stdio(
                     &mut task_scheduler,
                     &mut proxy_stats,
                     &mut dedup_windows,
+                    &mut working_canvases,
                     snapshot_path,
                     tool,
                     args,
@@ -265,6 +274,7 @@ fn handle_tool_call(
     task_scheduler: &mut MemTaskScheduler,
     proxy_stats: &mut ProxyStats,
     dedup_windows: &mut BTreeMap<String, SessionContextWindow>,
+    working_canvases: &mut BTreeMap<String, WorkingCanvas>,
     snapshot_path: Option<&Path>,
     tool: &str,
     args: Option<&JsonValue>,
@@ -1159,6 +1169,7 @@ fn handle_tool_call(
                 events: std::mem::take(events),
                 task_scheduler: std::mem::take(task_scheduler),
                 proxy_stats: std::mem::take(proxy_stats),
+                working_canvases: BTreeMap::new(),
             };
             let res = watch_once(&mut tmp_wiki, dir, &mut state, &cfg, now);
             *store = tmp_wiki.store;
@@ -1436,6 +1447,7 @@ fn handle_tool_call(
                 events: std::mem::take(events),
                 task_scheduler: std::mem::take(task_scheduler),
                 proxy_stats: std::mem::take(proxy_stats),
+                working_canvases: BTreeMap::new(),
             };
             let res = auto_ask(&mut tmp_wiki, query, agent, project, budget, now);
             *store = tmp_wiki.store;
@@ -2238,6 +2250,7 @@ fn handle_tool_call(
                 events: std::mem::take(events),
                 task_scheduler: std::mem::take(task_scheduler),
                 proxy_stats: std::mem::take(proxy_stats),
+                working_canvases: BTreeMap::new(),
             };
             let res = run_planned_ask(&mut tmp_wiki, query, agent, project, budget, now);
             *store = tmp_wiki.store;
@@ -2358,6 +2371,7 @@ fn handle_tool_call(
                 events: std::mem::take(events),
                 task_scheduler: std::mem::take(task_scheduler),
                 proxy_stats: std::mem::take(proxy_stats),
+                working_canvases: BTreeMap::new(),
             };
             let res = run_rograg(&mut tmp_wiki, query, None, agent, project, budget, now);
             *store = tmp_wiki.store;
@@ -4391,6 +4405,545 @@ fn handle_tool_call(
                 }
             }
         }
+        "wiki_squash" => {
+            if let Some(nid) = args
+                .and_then(|a| a.field("node_id"))
+                .and_then(parse_node_id)
+            {
+                let max_depth = args
+                    .and_then(|a| a.field("max_depth"))
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(2) as usize;
+                let max_tokens = args
+                    .and_then(|a| a.field("max_tokens"))
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(4_000) as usize;
+                let include_provenance = args
+                    .and_then(|a| a.field("include_provenance"))
+                    .and_then(JsonValue::as_bool)
+                    .unwrap_or(true);
+                match squash_node_graph(
+                    store,
+                    nid,
+                    &SquashConfig {
+                        max_depth,
+                        max_tokens,
+                        include_provenance,
+                        ..SquashConfig::default()
+                    },
+                ) {
+                    Ok(rep) => rep.markdown,
+                    Err(e) => format!("wiki_squash error: {e}"),
+                }
+            } else {
+                "wiki_squash requires `node_id`".to_string()
+            }
+        }
+        "wiki_refactor" => {
+            let action = args
+                .and_then(|a| a.field("action"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("normalize");
+            match action {
+                "extract" => {
+                    let src = args
+                        .and_then(|a| a.field("source_path"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let heading = args
+                        .and_then(|a| a.field("heading"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let target = args
+                        .and_then(|a| a.field("target_path"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    match extract_section_to_file(src, heading, target) {
+                        Ok(rep) => JsonValue::object(vec![
+                            ("source_file", JsonValue::String(rep.source_file)),
+                            ("extracted_file", JsonValue::String(rep.extracted_file)),
+                            ("extracted_title", JsonValue::String(rep.extracted_title)),
+                            (
+                                "lines_extracted",
+                                JsonValue::Number(rep.lines_extracted as f64),
+                            ),
+                            ("inserted_link", JsonValue::String(rep.inserted_link)),
+                        ])
+                        .to_json_string(),
+                        Err(e) => format!("wiki_refactor extract error: {e}"),
+                    }
+                }
+                "inline" => {
+                    let src = args
+                        .and_then(|a| a.field("source_path"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let target = args
+                        .and_then(|a| a.field("link_target"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let remove = args
+                        .and_then(|a| a.field("delete_target"))
+                        .and_then(JsonValue::as_bool)
+                        .unwrap_or(false);
+                    match inline_markdown_link(src, target, remove) {
+                        Ok(rep) => JsonValue::object(vec![
+                            ("source_file", JsonValue::String(rep.source_file)),
+                            ("inlined_file", JsonValue::String(rep.inlined_file)),
+                            ("child_removed", JsonValue::Bool(rep.child_removed)),
+                            ("lines_inlined", JsonValue::Number(rep.lines_inlined as f64)),
+                        ])
+                        .to_json_string(),
+                        Err(e) => format!("wiki_refactor inline error: {e}"),
+                    }
+                }
+                _ => {
+                    let dir = args
+                        .and_then(|a| a.field("dir"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or(".");
+                    match normalize_markdown_workspace(dir) {
+                        Ok(rep) => JsonValue::object(vec![
+                            ("files_scanned", JsonValue::Number(rep.files_scanned as f64)),
+                            (
+                                "files_modified",
+                                JsonValue::Number(rep.files_modified as f64),
+                            ),
+                            (
+                                "headings_normalized",
+                                JsonValue::Number(rep.headings_normalized as f64),
+                            ),
+                            (
+                                "links_refreshed",
+                                JsonValue::Number(rep.links_refreshed as f64),
+                            ),
+                        ])
+                        .to_json_string(),
+                        Err(e) => format!("wiki_refactor normalize error: {e}"),
+                    }
+                }
+            }
+        }
+        "wiki_export_dot" => {
+            let max_nodes = args
+                .and_then(|a| a.field("max_nodes"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(64) as usize;
+            export_graph_dot(store, max_nodes)
+        }
+        "wiki_canvas" => {
+            let action = args
+                .and_then(|a| a.field("action"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("render");
+            let session_id = args
+                .and_then(|a| a.field("session_id"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("default");
+            match action {
+                "record" => {
+                    let goal = args
+                        .and_then(|a| a.field("goal"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("Active Agent Session");
+                    let kind = CanvasNodeKind::parse_str(
+                        args.and_then(|a| a.field("kind"))
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("observation"),
+                    );
+                    let status = CanvasStatus::parse_str(
+                        args.and_then(|a| a.field("status"))
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("active"),
+                    );
+                    let summary = args
+                        .and_then(|a| a.field("summary"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let raw_payload = args
+                        .and_then(|a| a.field("raw_payload"))
+                        .and_then(JsonValue::as_str);
+                    let parent_id = args
+                        .and_then(|a| a.field("parent_id"))
+                        .and_then(JsonValue::as_str);
+                    let edge_label = args
+                        .and_then(|a| a.field("edge_label"))
+                        .and_then(JsonValue::as_str);
+                    let linked = args
+                        .and_then(|a| a.field("linked_node_id"))
+                        .and_then(parse_node_id);
+                    let canvas = working_canvases
+                        .entry(session_id.to_string())
+                        .or_insert_with(|| WorkingCanvas::new(session_id, goal, now));
+                    let step = canvas.record_step(
+                        ccr,
+                        kind,
+                        status,
+                        summary,
+                        raw_payload,
+                        parent_id,
+                        edge_label,
+                        linked,
+                        now,
+                    );
+                    let sid = step.id.clone();
+                    let key = step.ccr_key.clone();
+                    JsonValue::object(vec![
+                        ("session_id", JsonValue::String(session_id.to_string())),
+                        ("step_id", JsonValue::String(sid)),
+                        ("ccr_key", key.map_or(JsonValue::Null, JsonValue::String)),
+                        ("mermaid", JsonValue::String(canvas.render_mermaid())),
+                    ])
+                    .to_json_string()
+                }
+                "drill_down" => {
+                    let step_id = args
+                        .and_then(|a| a.field("step_id"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("c1");
+                    let filter = args
+                        .and_then(|a| a.field("filter"))
+                        .and_then(JsonValue::as_str);
+                    let disk_dir = snapshot_path
+                        .and_then(Path::parent)
+                        .map(|p| p.join("ccr_cache"));
+                    if let Some(canvas) = working_canvases.get(session_id)
+                        && let Some(dd) = canvas.drill_down(
+                            ccr,
+                            Some(store),
+                            step_id,
+                            filter,
+                            None,
+                            disk_dir.as_deref(),
+                        )
+                    {
+                        JsonValue::object(vec![
+                            ("step_id", JsonValue::String(dd.step.id)),
+                            ("summary", JsonValue::String(dd.step.summary)),
+                            (
+                                "ccr_key",
+                                dd.step.ccr_key.map_or(JsonValue::Null, JsonValue::String),
+                            ),
+                            (
+                                "raw_payload",
+                                dd.raw_payload.map_or(JsonValue::Null, JsonValue::String),
+                            ),
+                            (
+                                "linked_node_title",
+                                dd.linked_node_title
+                                    .map_or(JsonValue::Null, JsonValue::String),
+                            ),
+                        ])
+                        .to_json_string()
+                    } else {
+                        format!("canvas `{session_id}` or step `{step_id}` not found")
+                    }
+                }
+                _ => working_canvases.get(session_id).map_or_else(
+                    || format!("canvas `{session_id}` has no recorded steps yet"),
+                    |c| c.to_json().to_json_string(),
+                ),
+            }
+        }
+        "wiki_team_rbac" => {
+            let action = args
+                .and_then(|a| a.field("action"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("list");
+            match action {
+                "create" => {
+                    let tid = args
+                        .and_then(|a| a.field("team_id"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let name = args
+                        .and_then(|a| a.field("name"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or(tid);
+                    let owner = args
+                        .and_then(|a| a.field("owner_id"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    match store.teams_mut().create_team(tid, name, owner, now) {
+                        Ok(t) => {
+                            let j = t.to_json().to_json_string();
+                            if let Some(p) = snapshot_path {
+                                let _ = save_full_snapshot(store, manifest, p);
+                            }
+                            j
+                        }
+                        Err(e) => format!("wiki_team_rbac create error: {e}"),
+                    }
+                }
+                "add_member" => {
+                    let tid = args
+                        .and_then(|a| a.field("team_id"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let actor = args
+                        .and_then(|a| a.field("actor_id"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let member = args
+                        .and_then(|a| a.field("member_id"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let role = args
+                        .and_then(|a| a.field("role"))
+                        .and_then(JsonValue::as_str)
+                        .and_then(TeamRole::parse_str)
+                        .unwrap_or(TeamRole::Member);
+                    match store.teams_mut().add_member(tid, actor, member, role) {
+                        Ok(()) => {
+                            if let Some(p) = snapshot_path {
+                                let _ = save_full_snapshot(store, manifest, p);
+                            }
+                            format!("added `{member}` ({}) to team `{tid}`", role.as_str())
+                        }
+                        Err(e) => format!("wiki_team_rbac add_member error: {e}"),
+                    }
+                }
+                "share_set" => {
+                    let tid = args
+                        .and_then(|a| a.field("team_id"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let actor = args
+                        .and_then(|a| a.field("actor_id"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let set = args
+                        .and_then(|a| a.field("node_set"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    match store.teams_mut().share_node_set(tid, actor, set) {
+                        Ok(()) => {
+                            if let Some(p) = snapshot_path {
+                                let _ = save_full_snapshot(store, manifest, p);
+                            }
+                            format!("shared NodeSet `{set}` with team `{tid}`")
+                        }
+                        Err(e) => format!("wiki_team_rbac share_set error: {e}"),
+                    }
+                }
+                "bind" => {
+                    let agent = args
+                        .and_then(|a| a.field("agent_id"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let tid = args
+                        .and_then(|a| a.field("team_id"))
+                        .and_then(JsonValue::as_str);
+                    let actor = args
+                        .and_then(|a| a.field("actor_id"))
+                        .and_then(JsonValue::as_str);
+                    let sets = str_list(args.and_then(|a| a.field("node_sets")));
+                    let skills = id_list(args.and_then(|a| a.field("skill_ids")));
+                    let scopes = str_list(args.and_then(|a| a.field("project_scopes")));
+                    match store
+                        .teams_mut()
+                        .bind_agent_assets(agent, tid, &sets, &skills, &scopes, actor, now)
+                    {
+                        Ok(b) => {
+                            let j = b.to_json().to_json_string();
+                            if let Some(p) = snapshot_path {
+                                let _ = save_full_snapshot(store, manifest, p);
+                            }
+                            j
+                        }
+                        Err(e) => format!("wiki_team_rbac bind error: {e}"),
+                    }
+                }
+                "equipped" => {
+                    let agent = args
+                        .and_then(|a| a.field("agent_id"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let ids: Vec<JsonValue> = equipped_nodes_for_agent(store, store.teams(), agent)
+                        .into_iter()
+                        .map(|id| JsonValue::String(id.to_string()))
+                        .collect();
+                    JsonValue::object(vec![
+                        ("agent_id", JsonValue::String(agent.to_string())),
+                        ("equipped_nodes", JsonValue::Array(ids)),
+                    ])
+                    .to_json_string()
+                }
+                "drill_pyramid" => {
+                    if let Some(nid) = args
+                        .and_then(|a| a.field("node_id"))
+                        .and_then(parse_node_id)
+                    {
+                        let agent = args
+                            .and_then(|a| a.field("agent_id"))
+                            .and_then(JsonValue::as_str);
+                        let disk_dir = snapshot_path
+                            .and_then(Path::parent)
+                            .map(|p| p.join("ccr_cache"));
+                        drill_down_pyramid(
+                            store,
+                            store.teams(),
+                            Some(ccr),
+                            nid,
+                            agent,
+                            disk_dir.as_deref(),
+                        )
+                        .map_or_else(
+                            || format!("node `{nid}` not found or forbidden for agent"),
+                            |p| p.to_json().to_json_string(),
+                        )
+                    } else {
+                        "wiki_team_rbac drill_pyramid requires `node_id`".to_string()
+                    }
+                }
+                _ => store.teams().to_json().to_json_string(),
+            }
+        }
+        "wiki_forest_search" => {
+            let query = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let top_docs = args
+                .and_then(|a| a.field("top_docs"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(4) as usize;
+            let top_k = args
+                .and_then(|a| a.field("top_k"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(5) as usize;
+            let budget = args
+                .and_then(|a| a.field("token_budget"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(1_200) as usize;
+            let project = args
+                .and_then(|a| a.field("project_scope"))
+                .and_then(JsonValue::as_str);
+            let node_set = args
+                .and_then(|a| a.field("node_set"))
+                .and_then(JsonValue::as_str);
+            let forest = PageIndexForest::from_store(store, project, node_set);
+            let res = forest.search(query, top_docs, top_k, budget);
+            res.rendered
+        }
+        "wiki_compile_source" => {
+            let title = args
+                .and_then(|a| a.field("title"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let body = args
+                .and_then(|a| a.field("body"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let loc = args
+                .and_then(|a| a.field("source_loc"))
+                .and_then(JsonValue::as_str);
+            let project = args
+                .and_then(|a| a.field("project_scope"))
+                .and_then(JsonValue::as_str);
+            match compile_source_into_wiki(store, title, body, loc, project, now) {
+                Ok(rep) => {
+                    if let Some(p) = snapshot_path {
+                        let _ = save_full_snapshot(store, manifest, p);
+                    }
+                    JsonValue::object(vec![
+                        (
+                            "source_node_id",
+                            JsonValue::String(rep.source_node_id.to_string()),
+                        ),
+                        ("source_title", JsonValue::String(rep.source_title)),
+                        (
+                            "updated_pages",
+                            JsonValue::Number(rep.updated_pages.len() as f64),
+                        ),
+                        (
+                            "contradictions",
+                            JsonValue::Number(rep.contradiction_count as f64),
+                        ),
+                        (
+                            "cross_links_added",
+                            JsonValue::Number(rep.cross_links_added as f64),
+                        ),
+                    ])
+                    .to_json_string()
+                }
+                Err(e) => format!("wiki_compile_source error: {e}"),
+            }
+        }
+        "wiki_skill_factory" => {
+            let topic = args
+                .and_then(|a| a.field("topic"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let title = args
+                .and_then(|a| a.field("title"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let cfg = SkillFactoryConfig {
+                node_set: args
+                    .and_then(|a| a.field("node_set"))
+                    .and_then(JsonValue::as_str)
+                    .map(ToString::to_string),
+                project_scope: args
+                    .and_then(|a| a.field("project_scope"))
+                    .and_then(JsonValue::as_str)
+                    .map(ToString::to_string),
+                max_rules: args
+                    .and_then(|a| a.field("max_rules"))
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(8) as usize,
+                max_pitfalls: args
+                    .and_then(|a| a.field("max_pitfalls"))
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(6) as usize,
+                max_examples: args
+                    .and_then(|a| a.field("max_examples"))
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(4) as usize,
+                ..SkillFactoryConfig::default()
+            };
+            match synthesize_domain_skill(store, topic, title, &cfg, now) {
+                Ok(rep) => {
+                    if rep.skill_node_id.is_some()
+                        && let Some(p) = snapshot_path
+                    {
+                        let _ = save_full_snapshot(store, manifest, p);
+                    }
+                    JsonValue::object(vec![
+                        (
+                            "skill_node_id",
+                            rep.skill_node_id
+                                .map_or(JsonValue::Null, |id| JsonValue::String(id.to_string())),
+                        ),
+                        ("skill_title", JsonValue::String(rep.skill_title)),
+                        (
+                            "sources_synthesized",
+                            JsonValue::Number(rep.sources_synthesized as f64),
+                        ),
+                        (
+                            "rules_extracted",
+                            JsonValue::Number(rep.rules_extracted as f64),
+                        ),
+                        (
+                            "pitfalls_extracted",
+                            JsonValue::Number(rep.pitfalls_extracted as f64),
+                        ),
+                        (
+                            "examples_extracted",
+                            JsonValue::Number(rep.examples_extracted as f64),
+                        ),
+                        ("shield_passed", JsonValue::Bool(rep.shield_passed)),
+                        ("shacl_passed", JsonValue::Bool(rep.shacl_passed)),
+                        (
+                            "rendered_skill_md",
+                            JsonValue::String(rep.rendered_skill_md),
+                        ),
+                    ])
+                    .to_json_string()
+                }
+                Err(e) => format!("wiki_skill_factory error: {e}"),
+            }
+        }
         _ => format!("unknown tool: {tool}"),
     };
 
@@ -4756,6 +5309,38 @@ fn tool_manifest(store: &HypergraphStore) -> JsonValue {
         (
             "wiki_agent_file",
             "Export, inspect, or import a portable SHA-256-checksummed Letta .af (Agent File) whole-agent bundle (blocks, evolved tools, ontology, knowledge nodes, NodeSets, Signet public certs).",
+        ),
+        (
+            "wiki_squash",
+            "IWE-inspired cycle-safe heading-shifted graph squash: expands a root node and linked subgraph up to max_depth and max_tokens into one flat linear Markdown document.",
+        ),
+        (
+            "wiki_refactor",
+            "IWE-inspired structural Markdown workspace refactoring: extract a heading section to a new file, inline a linked Markdown file with depth-adjusted headings, or normalize headings & stale links.",
+        ),
+        (
+            "wiki_export_dot",
+            "Export active hypergraph nodes and typed edges to deterministic Graphviz DOT syntax (digraph AgentWiki) for instant visualization and pipeline rendering.",
+        ),
+        (
+            "wiki_canvas",
+            "TencentDB-inspired symbolic Mermaid short-term Working Canvas: record tool/reasoning steps with automatic CCR raw-log offloading, render compact flowchart TD state, and white-box drill_down.",
+        ),
+        (
+            "wiki_team_rbac",
+            "Enterprise Team RBAC (Owner/Admin/Member), Fixed Asset Bindings (NodeSets/Skills/project scopes), equipped-node resolution, and 4-layer progressive pyramid drill-down (L3 Persona -> L2 Scenario -> L1 Atom -> L0 Raw/CCR).",
+        ),
+        (
+            "wiki_forest_search",
+            "OpenKB-inspired corpus-wide multi-document PageIndexForest: two-stage IDF beam-pruned vectorless tree search across all ingested documents with exact [doc > breadcrumb Lstart-Lend] citations.",
+        ),
+        (
+            "wiki_compile_source",
+            "OpenKB-inspired incremental cross-page wiki synthesis: retains a new source with privacy redaction, weaves grounded [[source]] cross-references into related pages, and explicitly flags numeric/normative contradictions.",
+        ),
+        (
+            "wiki_skill_factory",
+            "OpenKB-inspired Knowledge-to-Skill Factory: compiles a NodeSet or topic neighborhood directly into an AgentShield-clean, SHACL-compliant SKILL.md node even with zero prior agent episodes.",
         ),
     ];
     let tools: Vec<JsonValue> = base_tools

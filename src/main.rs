@@ -11,12 +11,12 @@ use agent_wiki_rs::evolve::{
     AbEvalConfig, AutoTuneConfig, CheckKind, DistillConfig, DreamConfig, DriftConfig,
     FileBackRequest, GraphShapePolicy, InstinctConfig, LifecycleConfig, LintConfig, LiveAbConfig,
     PrivacyConfig, RagasEvalInput, ReferenceSession, SchedulerConfig, SkillEvalCase,
-    SkillOptConfig, SleepCycleConfig, SubprocessDistillConfig, TestsetGenConfig, TraceStep,
-    VerificationCheck, accept_distilled_skill, active_instincts_for_project, check_answer_leakage,
-    draft_skill_from_reference, extract_reference_from_episode, extract_reference_from_jsonl,
-    filter_self_validating_checks, parse_eval_suite_json, parse_live_ab_manifest_json,
-    parse_paired_observations_json, parse_swebench_tasks_json, run_subprocess_distillation_loop,
-    sanitize_node_draft,
+    SkillFactoryConfig, SkillOptConfig, SleepCycleConfig, SubprocessDistillConfig,
+    TestsetGenConfig, TraceStep, VerificationCheck, accept_distilled_skill,
+    active_instincts_for_project, check_answer_leakage, draft_skill_from_reference,
+    extract_reference_from_episode, extract_reference_from_jsonl, filter_self_validating_checks,
+    parse_eval_suite_json, parse_live_ab_manifest_json, parse_paired_observations_json,
+    parse_swebench_tasks_json, run_subprocess_distillation_loop, sanitize_node_draft,
 };
 use agent_wiki_rs::graph::{
     CoAccessConfig, CommunityConfig, DataPointDraft, EntityResolutionConfig, MemifyConfig,
@@ -29,23 +29,24 @@ use agent_wiki_rs::ingest::{
 };
 use agent_wiki_rs::io::{
     AgentFileConfig, Ed25519Keypair, HarnessTarget, JsonValue, MemCubeExportConfig, MemFsConfig,
-    PreCompactRequest, ProxyConfig, SkillPackageConfig, SkillPackageTarget, StagedFile,
-    ToolObservation, WalOp, WatchConfig, WatchState, WikiVerbosity, generate_harness_hooks_config,
-    generate_mcp_server_config, hash_to_hex, hook_observe, hook_pre_compact,
-    hook_session_end_with_observations, hook_session_start, list_staged_proposals,
-    parse_session_transcript_text, run_mcp_stdio, serve_context_proxy, serve_web_ui, wal_path_for,
-    watch_loop,
+    PreCompactRequest, ProxyConfig, SkillPackageConfig, SkillPackageTarget, SquashConfig,
+    StagedFile, ToolObservation, WalOp, WatchConfig, WatchState, WikiVerbosity,
+    generate_harness_hooks_config, generate_mcp_server_config, hash_to_hex, hook_observe,
+    hook_pre_compact, hook_session_end_with_observations, hook_session_start,
+    list_staged_proposals, parse_session_transcript_text, run_lsp_stdio, run_mcp_stdio,
+    serve_context_proxy, serve_web_ui, wal_path_for, watch_loop,
 };
 use agent_wiki_rs::model::{
     AccessVisibility, BlockEditOp, BlockVisibility, ClaimKey, CoreMemoryBlock,
     DEFAULT_BLOCK_CHAR_LIMIT, EpisodeId, MemoryTier, NodeDraft, NodeId, NodeKind, OntologySchema,
-    ResolutionTier, SourceTrust, Timestamp,
+    ResolutionTier, SourceTrust, TeamRole, Timestamp,
 };
 use agent_wiki_rs::retrieval::{
-    AlignContextConfig, CompressConfig, DeepResearchConfig, GraphRagConfig, GraphRagMode,
-    LeannConfig, LeannSearchConfig, MemR3Config, MetadataFilter, Model2VecModel, PageIndexTree,
-    QueryRequest, RetrievalCriteria, SessionSearchConfig, StructuredExportSchema, TurboBitWidth,
-    TurboQuantConfig, VfsSearchConfig, render_session_hits_markdown,
+    AlignContextConfig, CanvasNodeKind, CanvasStatus, CompressConfig, DeepResearchConfig,
+    GraphRagConfig, GraphRagMode, LeannConfig, LeannSearchConfig, MemR3Config, MetadataFilter,
+    Model2VecModel, PageIndexTree, QueryRequest, RetrievalCriteria, SessionSearchConfig,
+    StructuredExportSchema, TurboBitWidth, TurboQuantConfig, VfsSearchConfig,
+    render_session_hits_markdown,
 };
 
 fn main() {
@@ -3894,6 +3895,368 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 }
             }
         }
+        "lsp" => {
+            let root = PathBuf::from(flag_value(&args[1..], "--root").unwrap_or("."));
+            let wiki = load_or_new(&db_path)?;
+            run_lsp_stdio(&wiki.store, &root)?;
+        }
+        "squash" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki squash <node_id> [--depth N] [--max-tokens N]");
+                process::exit(2);
+            }
+            let raw = args[1]
+                .strip_prefix('n')
+                .or_else(|| args[1].strip_prefix('N'))
+                .unwrap_or(&args[1]);
+            let nid = NodeId(raw.parse::<u64>().unwrap_or(1));
+            let depth = flag_value(&args[2..], "--depth")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(2);
+            let max_tokens = flag_value(&args[2..], "--max-tokens")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(4_000);
+            let wiki = load_or_new(&db_path)?;
+            let rep = wiki.squash_node(
+                nid,
+                &SquashConfig {
+                    max_depth: depth,
+                    max_tokens,
+                    ..SquashConfig::default()
+                },
+            )?;
+            print!("{}", rep.markdown);
+        }
+        "refactor" => {
+            if args.len() < 3 {
+                eprintln!(
+                    "Usage: agent-wiki refactor <extract <src.md> <heading> <out.md> | inline <src.md> <link.md> [--delete] | normalize <dir>>"
+                );
+                process::exit(2);
+            }
+            match args[1].as_str() {
+                "extract" => {
+                    if args.len() < 5 {
+                        eprintln!("Usage: agent-wiki refactor extract <src.md> <heading> <out.md>");
+                        process::exit(2);
+                    }
+                    let rep = AgentWiki::extract_markdown_section(&args[2], &args[3], &args[4])?;
+                    println!(
+                        "Extracted '{}' ({} lines) -> {} (link: {})",
+                        rep.extracted_title,
+                        rep.lines_extracted,
+                        rep.extracted_file,
+                        rep.inserted_link
+                    );
+                }
+                "inline" => {
+                    if args.len() < 4 {
+                        eprintln!(
+                            "Usage: agent-wiki refactor inline <src.md> <link.md> [--delete]"
+                        );
+                        process::exit(2);
+                    }
+                    let del = args.iter().any(|a| a == "--delete");
+                    let rep = AgentWiki::inline_markdown_link(&args[2], &args[3], del)?;
+                    println!(
+                        "Inlined {} ({} lines) into {} (child_removed={})",
+                        rep.inlined_file, rep.lines_inlined, rep.source_file, rep.child_removed
+                    );
+                }
+                "normalize" => {
+                    let rep = AgentWiki::normalize_markdown_workspace(&args[2])?;
+                    println!(
+                        "Normalized {} files (modified={}, headings_fixed={}, links_refreshed={})",
+                        rep.files_scanned,
+                        rep.files_modified,
+                        rep.headings_normalized,
+                        rep.links_refreshed
+                    );
+                }
+                other => {
+                    eprintln!("Unknown refactor subcommand `{other}`");
+                    process::exit(2);
+                }
+            }
+        }
+        "export-dot" => {
+            let max_nodes = flag_value(&args[1..], "--max-nodes")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(64);
+            let wiki = load_or_new(&db_path)?;
+            let dot = wiki.export_graph_dot(max_nodes);
+            if let Some(out) = flag_value(&args[1..], "--out") {
+                fs::write(out, &dot)?;
+                println!("Wrote Graphviz DOT ({} bytes) to {out}", dot.len());
+            } else {
+                print!("{dot}");
+            }
+        }
+        "canvas" => {
+            let session_id = args.get(1).map_or("default", String::as_str);
+            let goal = flag_value(&args[1..], "--goal").unwrap_or("Debugging Session");
+            let kind = CanvasNodeKind::parse_str(
+                flag_value(&args[1..], "--kind").unwrap_or("observation"),
+            );
+            let status =
+                CanvasStatus::parse_str(flag_value(&args[1..], "--status").unwrap_or("active"));
+            let summary = flag_value(&args[1..], "--summary").unwrap_or("Recorded session step");
+            let raw_payload = flag_value(&args[1..], "--payload").map(|p| {
+                let pb = PathBuf::from(p);
+                if pb.exists() {
+                    fs::read_to_string(pb).unwrap_or_else(|_| p.to_string())
+                } else {
+                    p.to_string()
+                }
+            });
+            let mut wiki = load_or_new(&db_path)?;
+            let step_id = wiki.canvas_record_step(
+                session_id,
+                goal,
+                kind,
+                status,
+                summary,
+                raw_payload.as_deref(),
+                None,
+                None,
+                None,
+                now_ts(),
+            );
+            if let Some(canvas) = wiki.working_canvases.get(session_id) {
+                println!(
+                    "Canvas `{session_id}` step `{step_id}` (compression={:.1}%):",
+                    canvas.compression_ratio() * 100.0
+                );
+                print!("{}", canvas.render_mermaid());
+            }
+        }
+        "team" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki team <list|create|add-member|share-set|bind|equipped|drill> ..."
+                );
+                process::exit(2);
+            }
+            match args[1].as_str() {
+                "list" => {
+                    let wiki = load_or_new(&db_path)?;
+                    println!("{}", wiki.store.teams().to_json().to_json_string());
+                }
+                "create" => {
+                    if args.len() < 4 {
+                        eprintln!(
+                            "Usage: agent-wiki team create <team_id> <owner_id> [--name <display>]"
+                        );
+                        process::exit(2);
+                    }
+                    let name = flag_value(&args[4..], "--name").unwrap_or(&args[2]);
+                    let mut wiki = load_or_new(&db_path)?;
+                    wiki.store
+                        .teams_mut()
+                        .create_team(&args[2], name, &args[3], now_ts())?;
+                    wiki.save(&db_path)?;
+                    println!("Created team `{}` owned by `{}`", args[2], args[3]);
+                }
+                "add-member" => {
+                    if args.len() < 6 {
+                        eprintln!(
+                            "Usage: agent-wiki team add-member <team_id> <actor_id> <member_id> <owner|admin|member>"
+                        );
+                        process::exit(2);
+                    }
+                    let role = TeamRole::parse_str(&args[5]).unwrap_or(TeamRole::Member);
+                    let mut wiki = load_or_new(&db_path)?;
+                    wiki.store
+                        .teams_mut()
+                        .add_member(&args[2], &args[3], &args[4], role)?;
+                    wiki.save(&db_path)?;
+                    println!(
+                        "Added `{}` ({}) to team `{}`",
+                        args[4],
+                        role.as_str(),
+                        args[2]
+                    );
+                }
+                "share-set" => {
+                    if args.len() < 5 {
+                        eprintln!(
+                            "Usage: agent-wiki team share-set <team_id> <actor_id> <node_set>"
+                        );
+                        process::exit(2);
+                    }
+                    let mut wiki = load_or_new(&db_path)?;
+                    wiki.store
+                        .teams_mut()
+                        .share_node_set(&args[2], &args[3], &args[4])?;
+                    wiki.save(&db_path)?;
+                    println!("Shared NodeSet `{}` with team `{}`", args[4], args[2]);
+                }
+                "bind" => {
+                    if args.len() < 3 {
+                        eprintln!(
+                            "Usage: agent-wiki team bind <agent_id> [--team <tid>] [--actor <a>] [--sets s1,s2] [--skills 1,2] [--scopes p1]"
+                        );
+                        process::exit(2);
+                    }
+                    let tid = flag_value(&args[3..], "--team");
+                    let actor = flag_value(&args[3..], "--actor");
+                    let sets: Vec<String> = flag_value(&args[3..], "--sets")
+                        .map_or_default(|s| s.split(',').map(|x| x.trim().to_string()).collect());
+                    let skills: Vec<NodeId> =
+                        flag_value(&args[3..], "--skills").map_or_default(|s| {
+                            s.split(',')
+                                .filter_map(|x| {
+                                    let t = x.trim();
+                                    t.strip_prefix('n')
+                                        .or_else(|| t.strip_prefix('N'))
+                                        .unwrap_or(t)
+                                        .parse::<u64>()
+                                        .ok()
+                                        .map(NodeId)
+                                })
+                                .collect()
+                        });
+                    let scopes: Vec<String> = flag_value(&args[3..], "--scopes")
+                        .map_or_default(|s| s.split(',').map(|x| x.trim().to_string()).collect());
+                    let mut wiki = load_or_new(&db_path)?;
+                    wiki.store.teams_mut().bind_agent_assets(
+                        &args[2],
+                        tid,
+                        &sets,
+                        &skills,
+                        &scopes,
+                        actor,
+                        now_ts(),
+                    )?;
+                    wiki.save(&db_path)?;
+                    println!("Bound fixed assets for agent `{}`", args[2]);
+                }
+                "equipped" => {
+                    if args.len() < 3 {
+                        eprintln!("Usage: agent-wiki team equipped <agent_id>");
+                        process::exit(2);
+                    }
+                    let wiki = load_or_new(&db_path)?;
+                    let ids = wiki.equipped_nodes_for_agent(&args[2]);
+                    println!(
+                        "Equipped nodes for `{}` ({}): {}",
+                        args[2],
+                        ids.len(),
+                        ids.iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                }
+                "drill" => {
+                    if args.len() < 3 {
+                        eprintln!("Usage: agent-wiki team drill <node_id> [--agent <id>]");
+                        process::exit(2);
+                    }
+                    let raw = args[2]
+                        .strip_prefix('n')
+                        .or_else(|| args[2].strip_prefix('N'))
+                        .unwrap_or(&args[2]);
+                    let nid = NodeId(raw.parse::<u64>().unwrap_or(1));
+                    let agent = flag_value(&args[3..], "--agent");
+                    let mut wiki = load_or_new(&db_path)?;
+                    if let Some(p) = wiki.drill_down_pyramid(nid, agent, None) {
+                        print!("{}", p.render_markdown());
+                    } else {
+                        println!("Node `{nid}` not found or forbidden for agent.");
+                    }
+                }
+                other => {
+                    eprintln!("Unknown team subcommand `{other}`");
+                    process::exit(2);
+                }
+            }
+        }
+        "forest" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki forest <query> [--top-docs N] [--top-k N] [--budget N] [--project <p>] [--set <ns>]"
+                );
+                process::exit(2);
+            }
+            let query = &args[1];
+            let top_docs = flag_value(&args[2..], "--top-docs")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(4);
+            let top_k = flag_value(&args[2..], "--top-k")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(5);
+            let budget = flag_value(&args[2..], "--budget")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(1_200);
+            let project = flag_value(&args[2..], "--project");
+            let set = flag_value(&args[2..], "--set");
+            let wiki = load_or_new(&db_path)?;
+            let res = wiki.search_pageindex_forest(query, top_docs, top_k, budget, project, set);
+            print!("{}", res.rendered);
+        }
+        "compile-source" => {
+            if args.len() < 3 {
+                eprintln!(
+                    "Usage: agent-wiki compile-source <title> <file_or_text> [--loc <path>] [--project <p>]"
+                );
+                process::exit(2);
+            }
+            let title = &args[1];
+            let raw_arg = &args[2];
+            let pb = PathBuf::from(raw_arg);
+            let body = if pb.exists() {
+                fs::read_to_string(&pb)?
+            } else {
+                raw_arg.clone()
+            };
+            let loc = flag_value(&args[3..], "--loc");
+            let project = flag_value(&args[3..], "--project");
+            let mut wiki = load_or_new(&db_path)?;
+            let rep = wiki.compile_source_into_wiki(title, &body, loc, project, now_ts())?;
+            wiki.save(&db_path)?;
+            println!(
+                "Compiled source `{}` ({}) -> updated_pages={}, contradictions={}, cross_links={}",
+                rep.source_title,
+                rep.source_node_id,
+                rep.updated_pages.len(),
+                rep.contradiction_count,
+                rep.cross_links_added
+            );
+        }
+        "skill-factory" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki skill-factory <topic_or_nodeset> [--title <t>] [--set <ns>] [--project <p>]"
+                );
+                process::exit(2);
+            }
+            let topic = &args[1];
+            let title = flag_value(&args[2..], "--title").unwrap_or("");
+            let cfg = SkillFactoryConfig {
+                node_set: flag_value(&args[2..], "--set").map(ToString::to_string),
+                project_scope: flag_value(&args[2..], "--project").map(ToString::to_string),
+                ..SkillFactoryConfig::default()
+            };
+            let mut wiki = load_or_new(&db_path)?;
+            let rep = wiki.synthesize_domain_skill(topic, title, &cfg, now_ts())?;
+            if rep.skill_node_id.is_some() {
+                wiki.save(&db_path)?;
+            }
+            println!(
+                "SkillFactory `{}` (node={:?}, sources={}, rules={}, pitfalls={}, shield={}, shacl={})",
+                rep.skill_title,
+                rep.skill_node_id,
+                rep.sources_synthesized,
+                rep.rules_extracted,
+                rep.pitfalls_extracted,
+                rep.shield_passed,
+                rep.shacl_passed
+            );
+            if !rep.rendered_skill_md.is_empty() {
+                println!("\n{}", rep.rendered_skill_md);
+            }
+        }
         "mcp" => {
             let mut wiki = load_with_local_model(&db_path)?;
             run_mcp_stdio(
@@ -4025,6 +4388,15 @@ fn print_usage() {
            memify [--min-occ N]                                      Cognee memify/improve() enrichment distilling CodingRules & pruning weak paths\n  \
            memfs <push|pull|prompt> <dir> [--git] [--agent-edited]   Letta bi-directional Git-backed MemFS context repository (system/ vs reference/)\n  \
            af <export|inspect|import> <file.af> [--name <agent>]     Letta open-standard SHA-256 .af (Agent File) whole-agent serialization\n  \
+           lsp [--root <dir>]                                        IWE-inspired pure-std Wiki LSP 3.17 stdio server (def, refs, hover, completion, actions)\n  \
+           squash <node_id> [--depth N] [--max-tokens N]             IWE-inspired cycle-safe heading-shifted graph squash into one linear Markdown doc\n  \
+           refactor <extract|inline|normalize> ...                   IWE-inspired structural Markdown refactoring & workspace link/heading normalization\n  \
+           export-dot [--max-nodes N] [--out <graph.dot>]            Export active hypergraph to deterministic Graphviz DOT syntax\n  \
+           canvas <session_id> [--goal <g>] [--summary <s>]          TencentDB-inspired symbolic Mermaid Working Canvas with CCR raw-log offloading\n  \
+           team <list|create|add-member|share-set|bind|equipped|drill> Enterprise Team RBAC, Fixed Asset Bindings & 4-layer pyramid drill-down\n  \
+           forest <query> [--top-docs N] [--top-k N] [--budget N]    OpenKB-inspired multi-document PageIndexForest two-stage beam-pruned tree search\n  \
+           compile-source <title> <file_or_text> [--loc <path>]      OpenKB-inspired incremental cross-page wiki synthesis & contradiction flagging\n  \
+           skill-factory <topic_or_nodeset> [--title <t>] [--set <n>] OpenKB-inspired Knowledge-to-Skill Factory (zero-episode SHACL/Shield SKILL.md)\n  \
            okf-validate <bundle_dir>                                 Validate OKF v0.3 conformance (type, index.md, links, URIs)\n  \
            okf-import <bundle_dir>                                   Import OKF v0.3 bundle preserving resources & custom keys\n  \
            research <query> [--file-back] [budget]                   Run 3-pass DeepResearch with file:line citations & Mermaid\n  \
@@ -4052,7 +4424,7 @@ fn print_usage() {
            compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (drift, how-to guides, llms.txt, static HTML)\n  \
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (88 tools + Lineage + NodeSets + MemFS + .af + Charts + Proxy)\n\n\
-         Run `forge run --release --bin agent-wiki-bench` for the 38-track benchmark suite."
+           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (96 tools + LSP/Squash/Canvas/Teams/Forest/SkillFactory)\n\n\
+         Run `forge run --release --bin agent-wiki-bench` for the 39-track benchmark suite."
     );
 }

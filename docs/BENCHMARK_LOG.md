@@ -1,6 +1,6 @@
-# Iterative Benchmark Log (`v1` → `v29`)
+# Iterative Benchmark Log (`v1` → `v30`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 38-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 39-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
@@ -37,6 +37,19 @@ Every architectural decision in `agent_wiki_rs` was verified through a repeatabl
 | **T36: `v0.13.0` `mem0` + `sediment` + `axonio-sdk` Frontier (Branch+AGM Merge+Pick, PMI `CoAccessed`+Queue, `SoftPenalty`+RBAC, `immutable`+History+Upsert, Criteria+Categories+Export, EventBus+v9)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
 | **T37: `v0.14.0` `capn-hook` + `headroom` + `OKF` v0.3 + `MemOS` Frontier (Charts+Worktree+v10, Align+Diff+Proxy, OKF Trust+Attest+Viz, 3-Tier Lifecycle+Pin, Priority-Budgeted Scheduler, Multi-Modal `MemReader`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
 | **T38: `v0.15.0` `CocoIndex` + `Cognee` + `Letta` Frontier (Lineage+Memo+Delete, `SplitRecursively` CST, Edge `feedback_weight`+`memify`, `NodeSet`s+`DataPoint` `index_fields`, Git `MemFS`, Portable `.af`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
+| **T39: `v0.16.0` `iwe` + `TencentDB-Agent-Memory` + `OpenKB` Frontier (Pure-`std` Wiki LSP 3.17, Squash/Refactor/DOT, Mermaid Canvas+CCR Drill, Team RBAC+Bindings+4-Layer Pyramid+v12, Multi-Doc `PageIndexForest`, Cross-Page Synthesis+Skill Factory)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
+
+## v29 → v30 (`v0.15.0` → `v0.16.0`): `iwe` Wiki LSP / Squash / Refactor / DOT, `TencentDB` Mermaid Canvas / Team RBAC / 4-Layer Pyramid, and `OpenKB` Multi-Doc `PageIndexForest` / Cross-Page Synthesis / Skill Factory (Track 39)
+
+Synthesized 6 zero-dependency, pure-`std` IDE-native editing, short-term visual reasoning, enterprise multi-agent governance, and corpus-wide knowledge compilation capabilities from `iwe-org/iwe`, `TencentCloud/TencentDB-Agent-Memory`, and `VectifyAI/OpenKB`, verified across **39/39 tracks** (`25K`-node search p50 **`1.33 ms`**, Track 4 `88.3% / 85.0% / 5.62 / 0.7ep` exact zero-regression, `Int8` HNSW `37.0 µs` / `9.4×`, `RaBitQ-4bit` HNSW `44.0 µs`, `.rq4` cold load `61.0 µs`, `145/145` unit & integration tests, 0 warnings) and live CLI + LSP stdio + 96-tool MCP self-audit across `146` files / `2,130` repo nodes (`AgentShield PASS (clean, 0 findings)`):
+
+- **Diagnosed & Fixed During Live Repo Self-Audit:**
+  1. Initial `synthesize_domain_skill` matched CamelCase queries like `"PageIndexForest"` via single-token overlap (`>= 1` token), pulling in `142` unrelated nodes mentioning generic `"index"`; tightening matching to require exact phrase or `ceil(|Q|/2)` significant tokens (and strict `NodeSet`-only matching when `--set` is specified) focused `"PageIndexForest"` cleanly down to **`12`** grounded `pageindex.rs` sources (`shield=true, shacl=true`).
+  2. Initial `compile_source_into_wiki` matched any body overlap `>= 2` across `88` pages; gating cross-page links on exact title mention OR `title + markdown heading` overlap `>= 1` alongside body overlap `>= 2` cut noisy links by `69%` (`88 → 27`) while preserving 100% recall on cross-titled RFC contradictions!
+- **Verified Track 39 Results:**
+  - **`iwe-org/iwe` Pure-`std` Wiki LSP 3.17 + Graph `squash` / Refactor / `DOT` (`src/io/lsp.rs`, `src/io/markdown_refactor.rs`):** Full `Content-Length` stdio LSP verified live (`1,256 B` handshake + `workspace/symbol`), cycle-safe heading-shifted `squash`, filesystem `extract`/`normalize`/`inline`, and Graphviz `digraph AgentWiki` export.
+  - **`TencentDB-Agent-Memory` Mermaid Working Canvas + Team RBAC + 4-Layer Pyramid (`src/retrieval/working_canvas.rs`, `src/model/teams.rs`):** `>60%` working-memory compression with 100% byte-exact `CcrCache` drill-down, `Owner`/`Admin`/`Member` role hierarchy + Fixed Asset Bindings persisted in Schema `v12`, and bidirectional `L3 → L2 → L1 → L0` pyramid drill-down.
+  - **`VectifyAI/OpenKB` Multi-Document `PageIndexForest` + Cross-Page Synthesis + Skill Factory (`src/retrieval/pageindex.rs`, `src/evolve/skill_factory.rs`):** Stage-1 document beam routing pruned `174/177` unrelated docs live on this repo; cross-page compiler flagged numeric/normative clashes explicitly under `## Contradictions & Disagreements`; zero-episode Skill Factory produced `AgentShield`-clean, `SHACL`-compliant `SKILL.md` nodes.
 
 ## v28 → v29 (`v0.14.0` → `v0.15.0`): `CocoIndex` Incremental Lineage & `SplitRecursively`, `Cognee` Edge `feedback_weight` / `NodeSet`s / `DataPoint`s / `memify()`, and `Letta` Git `MemFS` & `.af` Agent File (Track 38)
 

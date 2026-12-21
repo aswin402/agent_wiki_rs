@@ -10,7 +10,9 @@ pub mod hooks;
 pub mod http;
 pub mod json;
 pub mod local_models;
+pub mod lsp;
 pub mod markdown;
+pub mod markdown_refactor;
 pub mod mcp;
 pub mod memcube;
 pub mod memfs;
@@ -57,7 +59,13 @@ pub use hooks::{
 pub use http::HttpEmbedder;
 pub use json::JsonValue;
 pub use local_models::{EmbedApiKind, HttpQueryRewriter, HttpReranker, LocalModelEmbedder};
+pub use lsp::{LspSession, read_lsp_message, run_lsp_stdio, write_lsp_message};
 pub use markdown::export_markdown_wiki;
+pub use markdown_refactor::{
+    ExtractReport, InlineReport, NormalizeReport, SquashConfig, SquashReport,
+    adjust_markdown_headings, export_graph_dot, extract_section_to_file, inline_markdown_link,
+    normalize_markdown_workspace, shift_markdown_headings, squash_node_graph,
+};
 pub use mcp::{maybe_spill_to_sidechannel, run_mcp_stdio};
 pub use memcube::{
     MemCubeExportConfig, MemCubeExportReport, MemCubeMetadata, MemCubeMountReport, export_memcube,

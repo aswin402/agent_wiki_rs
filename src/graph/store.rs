@@ -10,7 +10,8 @@ use crate::ingest::LineageTrackingTable;
 use crate::model::{
     ActrTrace, BanditStats, BiTemporal, BlockEditOp, BlockEditOutcome, CoreMemoryBlock, EdgeId,
     EdgeKind, EpisodeId, Hyperedge, Node, NodeDraft, NodeId, NodeKind, NodeStatus, OntologySchema,
-    Opinion, Participant, ParticipantRole, TemporalQuery, TierContent, Timestamp, apply_block_edit,
+    Opinion, Participant, ParticipantRole, TeamRegistry, TemporalQuery, TierContent, Timestamp,
+    apply_block_edit,
 };
 use crate::retrieval::CustomCategoryRegistry;
 
@@ -162,6 +163,8 @@ pub struct HypergraphStore {
     charts: ChartRegistry,
     /// `CocoIndex`-style incremental dataflow lineage tracking table (`source -> memos -> targets`).
     lineage: LineageTrackingTable,
+    /// Enterprise Team RBAC (`Owner`/`Admin`/`Member`) & Fixed Asset Bindings (`TencentDB`-inspired).
+    teams: TeamRegistry,
     /// Monotonic revision counter bumped on mutations (used for index invalidation).
     revision: u64,
 }
@@ -956,5 +959,23 @@ impl HypergraphStore {
     /// Temporarily takes ownership of [`LineageTrackingTable`] so reconciliation can mutate `store`.
     pub fn take_lineage(&mut self) -> LineageTrackingTable {
         std::mem::take(&mut self.lineage)
+    }
+
+    /// Returns a read-only reference to the persisted enterprise [`TeamRegistry`].
+    #[must_use]
+    pub const fn teams(&self) -> &TeamRegistry {
+        &self.teams
+    }
+
+    /// Mutably accesses the persisted [`TeamRegistry`] and bumps revision.
+    pub fn teams_mut(&mut self) -> &mut TeamRegistry {
+        self.revision = self.revision.saturating_add(1);
+        &mut self.teams
+    }
+
+    /// Replaces the persisted [`TeamRegistry`] (e.g. during Schema v12 restore).
+    pub fn set_teams(&mut self, teams: TeamRegistry) {
+        self.teams = teams;
+        self.revision = self.revision.saturating_add(1);
     }
 }

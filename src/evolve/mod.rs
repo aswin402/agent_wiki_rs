@@ -23,6 +23,7 @@ pub mod privacy;
 pub mod ragas_metrics;
 pub mod scheduler;
 pub mod shield;
+pub mod skill_factory;
 pub mod skill_opt;
 pub mod sleep_cycle;
 pub mod stats;
@@ -113,6 +114,10 @@ pub use scheduler::{
 pub use shield::{
     SecurityCategory, SecurityFinding, SecuritySeverity, ShieldReport, enforce_shield_quarantine,
     scan_store_security, scan_text_security,
+};
+pub use skill_factory::{
+    CrossPageCompileReport, CrossPageUpdate, CrossPageUpdateKind, SkillFactoryConfig,
+    SkillFactoryReport, compile_source_into_wiki, synthesize_domain_skill,
 };
 pub use skill_opt::{
     RejectedEdit, SkillEditOp, SkillEvalCase, SkillOptConfig, SkillOptReport, SkillPatch,

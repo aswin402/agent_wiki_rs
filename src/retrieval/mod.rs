@@ -25,6 +25,7 @@ pub mod tokenizer;
 pub mod turboquant;
 pub mod vector_index;
 pub mod vfs;
+pub mod working_canvas;
 
 pub use auto_router::{
     AutoAskReport, IntentClassification, PlannedQueryResult, QueryTargetScope, ScopedHit,
@@ -63,7 +64,10 @@ pub use packer::{
     ContextPacket, PackedEntry, PackerConfig, SessionContextWindow, pack_context,
     pack_context_dedup, pack_context_for_agent,
 };
-pub use pageindex::{PageIndexHit, PageIndexSearchResult, PageIndexTree, PageSectionNode};
+pub use pageindex::{
+    ForestDocumentEntry, ForestHit, ForestSearchResult, PageIndexForest, PageIndexHit,
+    PageIndexSearchResult, PageIndexTree, PageSectionNode,
+};
 pub use query_cache::{QueryCacheScope, SemanticCacheStats, SemanticQueryCache};
 pub use semantic::{LocalSemanticIndex, SEMANTIC_DIM};
 pub use session_search::{
@@ -87,4 +91,9 @@ pub use vfs::{
     RetrievalTrajectory, TrajectoryStep, VfsEntry, VfsEntryKind, VfsGrepHit, VfsIndex,
     VfsSearchConfig, VfsSearchHit, VfsSearchResult, block_vfs_uri, node_vfs_uri, normalize_vfs_uri,
     vfs_cat, vfs_grep, vfs_ls, vfs_recursive_search, vfs_tree,
+};
+pub use working_canvas::{
+    CanvasDrillDown, CanvasEdge, CanvasNode, CanvasNodeKind, CanvasStatus, PyramidDrillDown,
+    PyramidLayer, PyramidLayerView, WorkingCanvas, can_agent_read_node_rbac, drill_down_pyramid,
+    equipped_nodes_for_agent,
 };

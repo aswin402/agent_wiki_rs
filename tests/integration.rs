@@ -634,6 +634,15 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert!(t38.cognee_nodesets_and_datapoint_index_fields_ok);
     assert!(t38.letta_memfs_git_push_prompt_and_guarded_pull_ok);
     assert!(t38.letta_agent_file_export_tamper_and_import_ok);
+
+    // Track 39: v0.16.0 iwe + TencentDB-Agent-Memory + OpenKB Frontier.
+    let t39 = &summary.track39_v0160_iwe_tencent_openkb;
+    assert!(t39.iwe_lsp_protocol_def_refs_hover_completion_and_actions_ok);
+    assert!(t39.iwe_squash_refactor_extract_inline_normalize_and_dot_ok);
+    assert!(t39.tencent_mermaid_working_canvas_compression_and_drill_down_ok);
+    assert!(t39.tencent_team_rbac_fixed_bindings_pyramid_and_v12_persist_ok);
+    assert!(t39.openkb_multi_doc_pageindex_forest_beam_pruning_ok);
+    assert!(t39.openkb_cross_page_synthesis_contradictions_and_skill_factory_ok);
 }
 
 #[test]
@@ -2928,6 +2937,189 @@ fn v0150_end_to_end_lineage_split_nodesets_datapoint_memfs_af_and_web_api() {
         vec!["sla".to_string()]
     );
     assert!(reloaded.nodes_in_set("payments").contains(&dp_out.node_id));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v0160_end_to_end_lsp_squash_canvas_teams_forest_skill_factory_and_web_api() {
+    use agent_wiki_rs::io::{JsonValue, LspSession, handle_http_request};
+    use agent_wiki_rs::model::{AccessPolicy, CoreMemoryBlock, TeamRole};
+    use agent_wiki_rs::retrieval::{CanvasNodeKind, CanvasStatus};
+
+    let dir = temp_dir("v0160_e2e");
+    let snap = dir.join("store_v12.json");
+    let now = Timestamp(1_860_000_500);
+
+    let mut wiki = AgentWiki::new();
+    wiki.store.upsert_block(
+        CoreMemoryBlock::new(
+            "persona",
+            "Architect",
+            "Pure-std Rust maintainer.",
+            800,
+            now,
+        )
+        .expect("blk"),
+    );
+
+    let page_id = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::WikiPage,
+                "Raft Consensus Guide",
+                "# Raft Consensus\n## Election Timeout\nElection timeout must stay between 150ms and 300ms.\n",
+                now,
+            )
+            .with_source_loc("docs/raft.md:1")
+            .with_trust(SourceTrust::HumanSpec, 0.96),
+        )
+        .expect("page")
+        .node_id;
+    let _ = wiki.add_to_node_sets(page_id, &["consensus".to_string()], now);
+
+    // Team RBAC + Fixed Asset Binding + Shared Visibility
+    wiki.store
+        .teams_mut()
+        .create_team("dist-sys", "Distributed Systems", "alice", now)
+        .expect("team");
+    wiki.store
+        .teams_mut()
+        .add_member("dist-sys", "alice", "bob", TeamRole::Member)
+        .expect("member");
+    wiki.store
+        .teams_mut()
+        .share_node_set("dist-sys", "alice", "consensus")
+        .expect("share");
+    wiki.store
+        .teams_mut()
+        .bind_agent_assets(
+            "raft-bot",
+            Some("dist-sys"),
+            &["consensus".to_string()],
+            &[page_id],
+            &[],
+            Some("alice"),
+            now,
+        )
+        .expect("bind");
+
+    let mut secret_fact = NodeDraft::new(
+        NodeKind::Fact,
+        "Internal Quorum Note",
+        "Always check term before appending entries.",
+        now,
+    )
+    .with_trust(SourceTrust::HumanSpec, 0.94);
+    secret_fact.access = AccessPolicy::shared("alice", ["team:dist-sys"]);
+    let sf_id = wiki.retain(secret_fact).expect("sf").node_id;
+    let _ = wiki.add_to_node_sets(sf_id, &["consensus".to_string()], now);
+
+    // Cross-page compile & contradiction detection!
+    let cmp = wiki
+        .compile_source_into_wiki(
+            "RFC-22 Timeout Study",
+            "Election timeout must stay between 500ms and 900ms on WAN links. Never run without PreVote.",
+            Some("docs/rfc22.md"),
+            None,
+            Timestamp(now.raw() + 10),
+        )
+        .expect("compile source");
+    assert_eq!(cmp.contradiction_count, 1);
+
+    // Symbolic Mermaid Working Canvas!
+    let step = wiki.canvas_record_step(
+        "s16",
+        "Verify election timeout",
+        CanvasNodeKind::ToolCall,
+        CanvasStatus::Succeeded,
+        "forge test raft",
+        Some("RAW TRACE LINE 1\nRAW TRACE LINE 2\nOK 12 passed"),
+        None,
+        None,
+        Some(page_id),
+        now,
+    );
+    let dd = wiki
+        .canvas_drill_down("s16", &step, None, None, None)
+        .expect("drill");
+    assert!(
+        dd.raw_payload
+            .as_deref()
+            .is_some_and(|p| p.contains("OK 12 passed"))
+    );
+
+    // LSP hover check!
+    let mut lsp = LspSession::new("/workspace");
+    let _ = lsp.handle_message(
+        &wiki.store,
+        &JsonValue::parse(
+            r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///workspace/a.md","text":"See [[Raft Consensus Guide]]"}}}"#,
+        )
+        .expect("open"),
+        now,
+    );
+    let hov = lsp
+        .handle_message(
+            &wiki.store,
+            &JsonValue::parse(r#"{"jsonrpc":"2.0","id":1,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///workspace/a.md"},"position":{"line":0,"character":8}}}"#).expect("hov"),
+            now,
+        )
+        .expect("hov resp");
+    assert!(hov.to_json_string().contains("Raft Consensus Guide"));
+
+    // Web API checks for all 5 new v0.16.0 routes!
+    let sq_resp = handle_http_request(
+        &mut wiki,
+        "GET",
+        &format!("/api/squash?id={page_id}&depth=2"),
+        now,
+    );
+    assert_eq!(sq_resp.status, 200);
+    assert!(sq_resp.body.contains("Raft Consensus Guide"));
+
+    let dot_resp = handle_http_request(&mut wiki, "GET", "/api/dot?max_nodes=32", now);
+    assert_eq!(dot_resp.status, 200);
+    assert!(dot_resp.body.contains("digraph AgentWiki"));
+
+    let tm_resp = handle_http_request(
+        &mut wiki,
+        "GET",
+        &format!("/api/teams?agent=raft-bot&drill={sf_id}"),
+        now,
+    );
+    assert_eq!(tm_resp.status, 200);
+    assert!(tm_resp.body.contains("dist-sys"));
+    assert!(tm_resp.body.contains("L3_persona_core"));
+
+    let fr_resp = handle_http_request(
+        &mut wiki,
+        "GET",
+        "/api/forest?q=Election+timeout+150ms",
+        now,
+    );
+    assert_eq!(fr_resp.status, 200);
+    assert!(fr_resp.body.contains("Raft Consensus Guide"));
+
+    let sk_resp = handle_http_request(
+        &mut wiki,
+        "GET",
+        "/api/skill-factory?topic=consensus&title=Raft+Ops+Skill&set=consensus",
+        now,
+    );
+    assert_eq!(sk_resp.status, 200);
+    assert!(sk_resp.body.contains("\"shield_passed\":true"));
+    assert!(sk_resp.body.contains("\"shacl_passed\":true"));
+
+    // Schema v12 persistence round-trip (`teams` + `bindings`)!
+    wiki.save(&snap).expect("save v12");
+    let reloaded = AgentWiki::load(&snap).expect("load v12");
+    assert_eq!(
+        reloaded.store.teams().agent_role("dist-sys", "bob"),
+        Some(TeamRole::Member)
+    );
+    assert!(reloaded.can_agent_read_node(Some("bob"), sf_id));
+    assert!(!reloaded.can_agent_read_node(Some("outsider"), sf_id));
 
     let _ = fs::remove_dir_all(&dir);
 }

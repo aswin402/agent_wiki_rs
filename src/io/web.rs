@@ -15,11 +15,10 @@ use crate::AgentWiki;
 use crate::error::Result;
 use crate::evolve::{
     AutoTuneConfig, DriftConfig, GraphShapePolicy, LifecycleConfig, LintConfig, PrivacyConfig,
-    TestsetGenConfig,
+    SkillFactoryConfig, TestsetGenConfig,
 };
 use crate::graph::{CommunityConfig, MemifyConfig, StackGraphIndex};
 use crate::ingest::{CstKind, MemReadConfig};
-use crate::io::AgentFileConfig;
 use crate::io::crypto_log::hash_to_hex;
 use crate::io::dox::lint_store_dox_contracts;
 use crate::io::json::JsonValue;
@@ -28,6 +27,7 @@ use crate::io::mermaid::{
     render_subgraph_mermaid, render_workflow_mermaid,
 };
 use crate::io::wal::inspect_wal;
+use crate::io::{AgentFileConfig, SquashConfig};
 use crate::model::{NodeId, NodeKind, NodeStatus, ResolutionTier, Timestamp};
 use crate::retrieval::{
     DeepResearchConfig, GraphRagConfig, GraphRagMode, LeannSearchConfig, MemR3Config,
@@ -1762,6 +1762,184 @@ pub fn handle_http_request(
                     (
                         "secrets_redacted",
                         JsonValue::Number(exp.secrets_redacted as f64),
+                    ),
+                ])),
+                Err(e) => HttpResponse::json(&JsonValue::object(vec![(
+                    "error",
+                    JsonValue::String(e.to_string()),
+                )])),
+            }
+        }
+        "/api/squash" => {
+            let raw_id = query_param(query_str, "id").unwrap_or_else(|| "1".to_string());
+            let nid = NodeId(
+                raw_id
+                    .strip_prefix('n')
+                    .or_else(|| raw_id.strip_prefix('N'))
+                    .unwrap_or(&raw_id)
+                    .parse::<u64>()
+                    .unwrap_or(1),
+            );
+            let depth = query_param(query_str, "depth")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(2)
+                .clamp(0, 6);
+            let max_tokens = query_param(query_str, "max_tokens")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(4_000)
+                .clamp(200, 32_000);
+            match wiki.squash_node(
+                nid,
+                &SquashConfig {
+                    max_depth: depth,
+                    max_tokens,
+                    ..SquashConfig::default()
+                },
+            ) {
+                Ok(rep) => HttpResponse::json(&JsonValue::object(vec![
+                    ("root_id", JsonValue::String(rep.root_id.to_string())),
+                    (
+                        "included_count",
+                        JsonValue::Number(rep.included_nodes.len() as f64),
+                    ),
+                    (
+                        "max_depth_reached",
+                        JsonValue::Number(rep.max_depth_reached as f64),
+                    ),
+                    (
+                        "cycles_avoided",
+                        JsonValue::Number(rep.cycles_avoided as f64),
+                    ),
+                    ("total_tokens", JsonValue::Number(rep.total_tokens as f64)),
+                    ("markdown", JsonValue::String(rep.markdown)),
+                ])),
+                Err(e) => HttpResponse::json(&JsonValue::object(vec![(
+                    "error",
+                    JsonValue::String(e.to_string()),
+                )])),
+            }
+        }
+        "/api/dot" => {
+            let max_nodes = query_param(query_str, "max_nodes")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(64)
+                .clamp(1, 512);
+            let dot = wiki.export_graph_dot(max_nodes);
+            HttpResponse::json(&JsonValue::object(vec![
+                ("max_nodes", JsonValue::Number(max_nodes as f64)),
+                ("dot", JsonValue::String(dot)),
+            ]))
+        }
+        "/api/teams" => {
+            let agent = query_param(query_str, "agent");
+            let drill_raw = query_param(query_str, "drill");
+            let equipped = agent.as_deref().map(|a| {
+                JsonValue::Array(
+                    wiki.equipped_nodes_for_agent(a)
+                        .into_iter()
+                        .map(|id| JsonValue::String(id.to_string()))
+                        .collect(),
+                )
+            });
+            let pyramid = drill_raw.and_then(|r| {
+                let id_num = r
+                    .strip_prefix('n')
+                    .or_else(|| r.strip_prefix('N'))
+                    .unwrap_or(&r)
+                    .parse::<u64>()
+                    .ok()?;
+                wiki.drill_down_pyramid(NodeId(id_num), agent.as_deref(), None)
+                    .map(|p| p.to_json())
+            });
+            HttpResponse::json(&JsonValue::object(vec![
+                ("registry", wiki.store.teams().to_json()),
+                ("equipped_nodes", equipped.unwrap_or(JsonValue::Null)),
+                ("pyramid", pyramid.unwrap_or(JsonValue::Null)),
+            ]))
+        }
+        "/api/forest" => {
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let top_docs = query_param(query_str, "top_docs")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(4)
+                .clamp(1, 32);
+            let top_k = query_param(query_str, "top_k")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(5)
+                .clamp(1, 32);
+            let budget = query_param(query_str, "budget")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(1_200)
+                .clamp(100, 16_000);
+            let project = query_param(query_str, "project");
+            let set = query_param(query_str, "set");
+            let res = wiki.search_pageindex_forest(
+                &q,
+                top_docs,
+                top_k,
+                budget,
+                project.as_deref(),
+                set.as_deref(),
+            );
+            let hits: Vec<JsonValue> = res
+                .hits
+                .iter()
+                .map(|h| {
+                    JsonValue::object(vec![
+                        ("doc_id", JsonValue::String(h.doc_id.clone())),
+                        ("doc_title", JsonValue::String(h.doc_title.clone())),
+                        ("breadcrumb", JsonValue::String(h.breadcrumb.clone())),
+                        ("start_line", JsonValue::Number(h.line_span.0 as f64)),
+                        ("end_line", JsonValue::Number(h.line_span.1 as f64)),
+                        ("score", JsonValue::Number(h.combined_score)),
+                        ("tokens", JsonValue::Number(h.tokens as f64)),
+                        ("body", JsonValue::String(h.body.clone())),
+                    ])
+                })
+                .collect();
+            HttpResponse::json(&JsonValue::object(vec![
+                ("docs_total", JsonValue::Number(res.docs_total as f64)),
+                ("docs_selected", JsonValue::Number(res.docs_selected as f64)),
+                ("docs_pruned", JsonValue::Number(res.docs_pruned as f64)),
+                ("hits", JsonValue::Array(hits)),
+                ("rendered", JsonValue::String(res.rendered)),
+            ]))
+        }
+        "/api/skill-factory" => {
+            let topic = query_param(query_str, "topic").unwrap_or_default();
+            let title = query_param(query_str, "title").unwrap_or_default();
+            let set = query_param(query_str, "set");
+            let project = query_param(query_str, "project");
+            let cfg = SkillFactoryConfig {
+                node_set: set,
+                project_scope: project,
+                ..SkillFactoryConfig::default()
+            };
+            match wiki.synthesize_domain_skill(&topic, &title, &cfg, now) {
+                Ok(rep) => HttpResponse::json(&JsonValue::object(vec![
+                    (
+                        "skill_node_id",
+                        rep.skill_node_id
+                            .map_or(JsonValue::Null, |id| JsonValue::String(id.to_string())),
+                    ),
+                    ("skill_title", JsonValue::String(rep.skill_title)),
+                    (
+                        "sources_synthesized",
+                        JsonValue::Number(rep.sources_synthesized as f64),
+                    ),
+                    (
+                        "rules_extracted",
+                        JsonValue::Number(rep.rules_extracted as f64),
+                    ),
+                    (
+                        "pitfalls_extracted",
+                        JsonValue::Number(rep.pitfalls_extracted as f64),
+                    ),
+                    ("shield_passed", JsonValue::Bool(rep.shield_passed)),
+                    ("shacl_passed", JsonValue::Bool(rep.shacl_passed)),
+                    (
+                        "rendered_skill_md",
+                        JsonValue::String(rep.rendered_skill_md),
                     ),
                 ])),
                 Err(e) => HttpResponse::json(&JsonValue::object(vec![(

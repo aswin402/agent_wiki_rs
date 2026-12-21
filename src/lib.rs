@@ -29,31 +29,33 @@ use std::path::Path;
 
 use crate::error::Result;
 use crate::evolve::{
-    AbEvalConfig, AbEvalReport, AutoTuneConfig, AutoTuneReport, CurationReport,
-    DialecticSyncReport, DreamConfig, DreamReport, DriftConfig, DriftReport, EdgeFeedbackReport,
-    EnvelopeVerificationReport, EpisodeFeedback, EvalCase, EvalSuiteReport, EvolutionEvalCase,
-    EvolutionTarget, ExternalDatasetReport, ExternalQaCase, ExternalQaEvalReport,
-    FaithfulnessReport, FeedbackSummary, FileBackOutcome, FileBackRequest, FrozenSessionSnapshot,
-    GateDecision, GeneratedTestset, GepaConfig, GepaEvolutionReport, GovernanceRegistry,
-    GraphShapePolicy, InstinctConfig, InstinctDecayReport, InstinctEvolveReport,
-    InstinctObservationOutcome, LedgerActionOutcome, LifecycleConfig, LifecycleReport, LintConfig,
-    LintReport, LiveAbConfig, LiveAbReport, LiveAbTask, MemTaskScheduler, MetaTuneReport,
-    NudgeConfig, PairedObservation, PlaybookDelta, PreferenceOutcome, PrefetchPlan, PrivacyConfig,
-    RagasEvalInput, RagasEvalReport, ReplayCase, SanitizedText, ScheduledTaskKind, SchedulerConfig,
-    ShapeValidationReport, ShieldReport, SkillEvalCase, SkillLifecycleReport, SkillOptConfig,
+    AbEvalConfig, AbEvalReport, AutoTuneConfig, AutoTuneReport, CrossPageCompileReport,
+    CurationReport, DialecticSyncReport, DreamConfig, DreamReport, DriftConfig, DriftReport,
+    EdgeFeedbackReport, EnvelopeVerificationReport, EpisodeFeedback, EvalCase, EvalSuiteReport,
+    EvolutionEvalCase, EvolutionTarget, ExternalDatasetReport, ExternalQaCase,
+    ExternalQaEvalReport, FaithfulnessReport, FeedbackSummary, FileBackOutcome, FileBackRequest,
+    FrozenSessionSnapshot, GateDecision, GeneratedTestset, GepaConfig, GepaEvolutionReport,
+    GovernanceRegistry, GraphShapePolicy, InstinctConfig, InstinctDecayReport,
+    InstinctEvolveReport, InstinctObservationOutcome, LedgerActionOutcome, LifecycleConfig,
+    LifecycleReport, LintConfig, LintReport, LiveAbConfig, LiveAbReport, LiveAbTask,
+    MemTaskScheduler, MetaTuneReport, NudgeConfig, PairedObservation, PlaybookDelta,
+    PreferenceOutcome, PrefetchPlan, PrivacyConfig, RagasEvalInput, RagasEvalReport, ReplayCase,
+    SanitizedText, ScheduledTaskKind, SchedulerConfig, ShapeValidationReport, ShieldReport,
+    SkillEvalCase, SkillFactoryConfig, SkillFactoryReport, SkillLifecycleReport, SkillOptConfig,
     SkillOptReport, SkillPatch, SkillPublicationEnvelope, SleepCycleConfig, SleepCycleReport,
     TaskDispatchReport, TaskPriority, TestsetGenConfig, TurnObservation, TurnReviewReport,
     apply_edge_feedback_weights, approve_pending_mutation, attach_drift_edges, auto_tune_corpus,
-    curate_node_playbook, decay_and_prune_instincts, detect_doc_code_drift,
-    enforce_shield_quarantine, evaluate_external_qa, evaluate_paired_ab, evaluate_ragas,
-    evolve_instincts_to_skills, evolve_skill_from_traces, evolve_target_gepa, faithfulness_critic,
-    file_back_synthesis, generate_eval_testset, ingest_locomo_json, ingest_longmemeval_jsonl,
-    meta_tune_weights, mine_eval_cases_from_episodes, observe_instinct, optimize_skill_text,
-    predict_next_turn, prefetch_and_pin_hot_block, record_episode_feedback,
+    compile_source_into_wiki, curate_node_playbook, decay_and_prune_instincts,
+    detect_doc_code_drift, enforce_shield_quarantine, evaluate_external_qa, evaluate_paired_ab,
+    evaluate_ragas, evolve_instincts_to_skills, evolve_skill_from_traces, evolve_target_gepa,
+    faithfulness_critic, file_back_synthesis, generate_eval_testset, ingest_locomo_json,
+    ingest_longmemeval_jsonl, meta_tune_weights, mine_eval_cases_from_episodes, observe_instinct,
+    optimize_skill_text, predict_next_turn, prefetch_and_pin_hot_block, record_episode_feedback,
     reject_pending_mutation, review_turn_and_nudge, rollback_mutation, run_dream_cycle,
     run_eval_suite, run_live_ab_suite, run_memory_lifecycle, run_sleep_cycle, run_structural_lint,
     sanitize_for_memory, sanitize_node_draft, scan_store_security, sweep_stale_skills,
-    sync_dialectic_blocks, validate_and_promote_candidates, validate_graph_shape,
+    sync_dialectic_blocks, synthesize_domain_skill, validate_and_promote_candidates,
+    validate_graph_shape,
 };
 use crate::graph::{
     ArchitectureTopology, BranchDiffReport, BranchInfo, BranchMergeReport, ChartAskResult,
@@ -82,35 +84,39 @@ use crate::ingest::{
 use crate::io::{
     AdoptReport, AgentFileConfig, AgentFileExport, AgentFileImportReport, AgentFileInspection,
     AttestedComputationReceipt, CompileWikiReport, DoxCompileReport, DoxComplianceReport,
-    DoxResolution, Ed25519Keypair, HarvestReport, MemCubeExportConfig, MemCubeExportReport,
-    MemCubeMetadata, MemCubeMountReport, MemFsConfig, MemFsPullReport, MemFsPushReport,
-    MemoryEventBus, MemoryEventKind, OkfExportReport, OkfImportReport, OkfTrustAuditEntry,
-    OkfTrustTier, OkfValidationReport, ProxyStats, RollbackReport, SessionCommitReport,
-    SessionTurnInput, SkillPackageConfig, SkillPackageReport, StagedFile, StagedProposalManifest,
-    StaticSiteReport, WalCompactionReport, WalOp, WalReplayReport, WalStatus, WatchConfig,
-    WatchState, WatchTickReport, WikiVerbosity, apply_okf_agent_edit_downgrade,
-    attest_node_computation, audit_okf_trust, commit_session, export_agent_file,
-    export_okf_bundle_with_viz, import_agent_file, inspect_agent_file, memfs_pull, memfs_push,
-    render_memfs_system_prompt, write_agent_file,
+    DoxResolution, Ed25519Keypair, ExtractReport, HarvestReport, InlineReport, MemCubeExportConfig,
+    MemCubeExportReport, MemCubeMetadata, MemCubeMountReport, MemFsConfig, MemFsPullReport,
+    MemFsPushReport, MemoryEventBus, MemoryEventKind, NormalizeReport, OkfExportReport,
+    OkfImportReport, OkfTrustAuditEntry, OkfTrustTier, OkfValidationReport, ProxyStats,
+    RollbackReport, SessionCommitReport, SessionTurnInput, SkillPackageConfig, SkillPackageReport,
+    SquashConfig, SquashReport, StagedFile, StagedProposalManifest, StaticSiteReport,
+    WalCompactionReport, WalOp, WalReplayReport, WalStatus, WatchConfig, WatchState,
+    WatchTickReport, WikiVerbosity, apply_okf_agent_edit_downgrade, attest_node_computation,
+    audit_okf_trust, commit_session, export_agent_file, export_graph_dot,
+    export_okf_bundle_with_viz, extract_section_to_file, import_agent_file, inline_markdown_link,
+    inspect_agent_file, memfs_pull, memfs_push, normalize_markdown_workspace,
+    render_memfs_system_prompt, squash_node_graph, write_agent_file,
 };
 use crate::model::{
     BiTemporal, BlockEditOp, BlockEditOutcome, CoreMemoryBlock, EdgeId, EdgeKind, NodeDraft,
     NodeId, OntologySchema, Opinion, Participant, ResolutionTier, SourceTrust, Timestamp,
 };
 use crate::retrieval::{
-    AlignContextConfig, AlignedRequestReport, AutoAskReport, BatchHydrationReport, CcrCache,
-    CompressConfig, CompressedOutput, ContextPacket, DeepResearchConfig, DeepResearchDossier,
-    Embedder, GraphRagConfig, GraphRagResult, LeannConfig, LeannCsrIndex, LeannSearchConfig,
-    LeannSearchStats, LeannStorageStats, LogicExpr, LogicFormResult, MemR3Config, MemR3Result,
-    MetadataFilter, PackerConfig, PageIndexTree, PlannedQueryResult, QueryRequest, RetrievalEngine,
-    RetrievalResult, RetrievalWeights, SemanticCacheStats, SessionContextWindow, SessionHit,
-    SessionSearchConfig, StructuredExportSchema, SubgraphConfig, SubgraphExtraction,
-    TimelineWindow, TurboQuantConfig, TurboQuantIndex, TurboQuantStats, TurboSyncReport, VfsEntry,
-    VfsGrepHit, VfsSearchConfig, VfsSearchResult, align_and_compress_llm_request, auto_ask,
-    build_timeline, execute_logic_form, export_structured_json, extract_pcst_and_paths,
-    hydrate_nodes, local_dense_embed, pack_context_dedup, run_deep_research, run_graph_rag,
-    run_graph_rag_cached, run_memr3, run_memr3_with_embedder, run_planned_ask, run_rograg, vfs_cat,
-    vfs_grep, vfs_ls, vfs_recursive_search, vfs_tree,
+    AlignContextConfig, AlignedRequestReport, AutoAskReport, BatchHydrationReport, CanvasDrillDown,
+    CanvasNodeKind, CanvasStatus, CcrCache, CompressConfig, CompressedOutput, ContextPacket,
+    DeepResearchConfig, DeepResearchDossier, Embedder, ForestSearchResult, GraphRagConfig,
+    GraphRagResult, LeannConfig, LeannCsrIndex, LeannSearchConfig, LeannSearchStats,
+    LeannStorageStats, LogicExpr, LogicFormResult, MemR3Config, MemR3Result, MetadataFilter,
+    PackerConfig, PageIndexForest, PageIndexTree, PlannedQueryResult, PyramidDrillDown,
+    QueryRequest, RetrievalEngine, RetrievalResult, RetrievalWeights, SemanticCacheStats,
+    SessionContextWindow, SessionHit, SessionSearchConfig, StructuredExportSchema, SubgraphConfig,
+    SubgraphExtraction, TimelineWindow, TurboQuantConfig, TurboQuantIndex, TurboQuantStats,
+    TurboSyncReport, VfsEntry, VfsGrepHit, VfsSearchConfig, VfsSearchResult, WorkingCanvas,
+    align_and_compress_llm_request, auto_ask, build_timeline, can_agent_read_node_rbac,
+    drill_down_pyramid, equipped_nodes_for_agent, execute_logic_form, export_structured_json,
+    extract_pcst_and_paths, hydrate_nodes, local_dense_embed, pack_context_dedup,
+    run_deep_research, run_graph_rag, run_graph_rag_cached, run_memr3, run_memr3_with_embedder,
+    run_planned_ask, run_rograg, vfs_cat, vfs_grep, vfs_ls, vfs_recursive_search, vfs_tree,
 };
 
 /// High-level facade combining the bi-temporal hypergraph store, sync manifest, CCR cache,
@@ -131,6 +137,8 @@ pub struct AgentWiki {
     pub task_scheduler: MemTaskScheduler,
     /// Cumulative telemetry for aligned/proxied LLM context payloads (`headroom`-inspired).
     pub proxy_stats: ProxyStats,
+    /// Active symbolic Mermaid short-term working canvases keyed by `session_id` (`TencentDB`-inspired).
+    pub working_canvases: std::collections::BTreeMap<String, WorkingCanvas>,
 }
 
 impl AgentWiki {
@@ -151,6 +159,7 @@ impl AgentWiki {
             events: MemoryEventBus::new(),
             task_scheduler: MemTaskScheduler::new(),
             proxy_stats: ProxyStats::default(),
+            working_canvases: std::collections::BTreeMap::new(),
         }
     }
 
@@ -649,6 +658,7 @@ impl AgentWiki {
                 events: MemoryEventBus::new(),
                 task_scheduler: MemTaskScheduler::new(),
                 proxy_stats: ProxyStats::default(),
+                working_canvases: std::collections::BTreeMap::new(),
             },
             replay,
         ))
@@ -2219,6 +2229,189 @@ impl AgentWiki {
     /// Exports a Karpathy-style Markdown wiki + `SKILL.md` tree to `dir`.
     pub fn export_wiki(&self, dir: impl AsRef<Path>) -> Result<usize> {
         io::export_markdown_wiki(&self.store, dir)
+    }
+
+    /// Expands a root wiki node and its linked subgraph up to `cfg.max_depth` into one flat,
+    /// heading-shifted Markdown document (`iwe-org/iwe` `squash`).
+    pub fn squash_node(&self, root_id: NodeId, cfg: &SquashConfig) -> Result<SquashReport> {
+        squash_node_graph(&self.store, root_id, cfg)
+    }
+
+    /// Exports active hypergraph nodes & edges to standard Graphviz DOT syntax (`iwe export dot`).
+    #[must_use]
+    pub fn export_graph_dot(&self, max_nodes: usize) -> String {
+        export_graph_dot(&self.store, max_nodes)
+    }
+
+    /// Extracts a Markdown section headed by `heading` into `new_rel_path` with promoted headings (`iwe extract`).
+    pub fn extract_markdown_section(
+        source_path: impl AsRef<Path>,
+        heading: &str,
+        new_rel_path: &str,
+    ) -> Result<ExtractReport> {
+        extract_section_to_file(source_path, heading, new_rel_path)
+    }
+
+    /// Inlines a linked Markdown document directly into `source_path` with depth-adjusted headings (`iwe inline`).
+    pub fn inline_markdown_link(
+        source_path: impl AsRef<Path>,
+        link_target: &str,
+        delete_target: bool,
+    ) -> Result<InlineReport> {
+        inline_markdown_link(source_path, link_target, delete_target)
+    }
+
+    /// Normalizes Markdown headings, spacing, and link formatting across a directory (`iwe normalize`).
+    pub fn normalize_markdown_workspace(dir: impl AsRef<Path>) -> Result<NormalizeReport> {
+        normalize_markdown_workspace(dir)
+    }
+
+    /// Gets or creates a symbolic Mermaid [`WorkingCanvas`] for `session_id`.
+    pub fn canvas_mut(
+        &mut self,
+        session_id: &str,
+        goal: &str,
+        now: Timestamp,
+    ) -> &mut WorkingCanvas {
+        self.working_canvases
+            .entry(session_id.to_string())
+            .or_insert_with(|| WorkingCanvas::new(session_id, goal, now))
+    }
+
+    /// Appends a step to `session_id`'s [`WorkingCanvas`], offloading verbose `raw_payload` to `self.ccr`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn canvas_record_step(
+        &mut self,
+        session_id: &str,
+        goal: &str,
+        kind: CanvasNodeKind,
+        status: CanvasStatus,
+        summary: &str,
+        raw_payload: Option<&str>,
+        parent_id: Option<&str>,
+        edge_label: Option<&str>,
+        linked_node_id: Option<NodeId>,
+        now: Timestamp,
+    ) -> String {
+        let canvas = self
+            .working_canvases
+            .entry(session_id.to_string())
+            .or_insert_with(|| WorkingCanvas::new(session_id, goal, now));
+        canvas
+            .record_step(
+                &mut self.ccr,
+                kind,
+                status,
+                summary,
+                raw_payload,
+                parent_id,
+                edge_label,
+                linked_node_id,
+                now,
+            )
+            .id
+            .clone()
+    }
+
+    /// White-box drill-down from any symbolic canvas node back to exact verbatim raw `CcrCache` evidence.
+    pub fn canvas_drill_down(
+        &mut self,
+        session_id: &str,
+        canvas_node_id: &str,
+        filter: Option<&str>,
+        line_range: Option<(usize, usize)>,
+        disk_dir: Option<&Path>,
+    ) -> Option<CanvasDrillDown> {
+        let canvas = self.working_canvases.get(session_id)?;
+        canvas.drill_down(
+            &mut self.ccr,
+            Some(&self.store),
+            canvas_node_id,
+            filter,
+            line_range,
+            disk_dir,
+        )
+    }
+
+    /// Evaluates whether `agent_id` may read `node_id` under `AccessPolicy` + enterprise `TeamRegistry` RBAC.
+    #[must_use]
+    pub fn can_agent_read_node(&self, agent_id: Option<&str>, node_id: NodeId) -> bool {
+        self.store
+            .node(node_id)
+            .is_some_and(|n| can_agent_read_node_rbac(&self.store, self.store.teams(), agent_id, n))
+    }
+
+    /// Returns all active nodes equipped to `agent_id` via Fixed Asset Bindings & team-shared `NodeSet`s.
+    #[must_use]
+    pub fn equipped_nodes_for_agent(&self, agent_id: &str) -> Vec<NodeId> {
+        equipped_nodes_for_agent(&self.store, self.store.teams(), agent_id)
+    }
+
+    /// Runs 4-layer progressive pyramid drill-down (`L3 Persona/Core -> L2 Scenario -> L1 Atom -> L0 Raw/CCR`).
+    pub fn drill_down_pyramid(
+        &mut self,
+        anchor_id: NodeId,
+        agent_id: Option<&str>,
+        disk_dir: Option<&Path>,
+    ) -> Option<PyramidDrillDown> {
+        drill_down_pyramid(
+            &self.store,
+            self.store.teams(),
+            Some(&mut self.ccr),
+            anchor_id,
+            agent_id,
+            disk_dir,
+        )
+    }
+
+    /// Builds a corpus-wide multi-document [`PageIndexForest`] from all active structured documents.
+    #[must_use]
+    pub fn build_pageindex_forest(
+        &self,
+        project_scope: Option<&str>,
+        node_set: Option<&str>,
+    ) -> PageIndexForest {
+        PageIndexForest::from_store(&self.store, project_scope, node_set)
+    }
+
+    /// Runs two-stage beam-pruned vectorless [`PageIndexForest`] search across all ingested documents.
+    #[must_use]
+    pub fn search_pageindex_forest(
+        &self,
+        query: &str,
+        top_docs: usize,
+        top_k: usize,
+        token_budget: usize,
+        project_scope: Option<&str>,
+        node_set: Option<&str>,
+    ) -> ForestSearchResult {
+        let forest = self.build_pageindex_forest(project_scope, node_set);
+        forest.search(query, top_docs, top_k, token_budget)
+    }
+
+    /// Incrementally compiles a new raw source across all related `WikiPage`/`Entity` nodes,
+    /// weaving `[[source]]` cross-references and flagging explicit contradictions (`OpenKB`-inspired).
+    pub fn compile_source_into_wiki(
+        &mut self,
+        title: &str,
+        body: &str,
+        source_loc: Option<&str>,
+        project_scope: Option<&str>,
+        now: Timestamp,
+    ) -> Result<CrossPageCompileReport> {
+        compile_source_into_wiki(&mut self.store, title, body, source_loc, project_scope, now)
+    }
+
+    /// Compiles a `NodeSet` or topic neighborhood directly into an `AgentShield`-clean, `SHACL`-compliant
+    /// `SKILL.md` node even with zero prior episodes (`OpenKB` Knowledge-to-Skill Factory).
+    pub fn synthesize_domain_skill(
+        &mut self,
+        topic_or_nodeset: &str,
+        skill_title: &str,
+        cfg: &SkillFactoryConfig,
+        now: Timestamp,
+    ) -> Result<SkillFactoryReport> {
+        synthesize_domain_skill(&mut self.store, topic_or_nodeset, skill_title, cfg, now)
     }
 }
 

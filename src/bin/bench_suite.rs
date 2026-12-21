@@ -1,4 +1,4 @@
-//! CLI runner for the 38-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 39-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v0.15.0 (Coco+Cognee+Letta)",
+        "AgentWiki v0.16.0 (IWE+Tencent+OpenKB)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 38-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 39-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -751,5 +751,23 @@ fn main() {
         t38.cognee_nodesets_and_datapoint_index_fields_ok,
         t38.letta_memfs_git_push_prompt_and_guarded_pull_ok,
         t38.letta_agent_file_export_tamper_and_import_ok
+    );
+
+    let t39 = &summary.track39_v0160_iwe_tencent_openkb;
+    println!(
+        "\nTRACK 39: v0.16.0 iwe + TencentDB-Agent-Memory + OpenKB Frontier (Wiki LSP, Squash/Refactor/DOT, Mermaid Canvas, Team RBAC/Pyramid, PageIndexForest, Skill Factory)"
+    );
+    println!("{}", "-".repeat(84));
+    println!(
+        "  IWE Pure-std Wiki LSP 3.17: {} | Squash+Refactor+GraphvizDOT: {} | Mermaid Canvas+CCR Drill:   {}",
+        t39.iwe_lsp_protocol_def_refs_hover_completion_and_actions_ok,
+        t39.iwe_squash_refactor_extract_inline_normalize_and_dot_ok,
+        t39.tencent_mermaid_working_canvas_compression_and_drill_down_ok
+    );
+    println!(
+        "  Team RBAC+Bindings+Pyramid: {} | Multi-Doc PageIndexForest:   {} | Cross-Page+Skill Factory:   {}",
+        t39.tencent_team_rbac_fixed_bindings_pyramid_and_v12_persist_ok,
+        t39.openkb_multi_doc_pageindex_forest_beam_pruning_ok,
+        t39.openkb_cross_page_synthesis_contradictions_and_skill_factory_ok
     );
 }

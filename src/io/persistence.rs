@@ -20,7 +20,7 @@ use crate::model::{
     AccessPolicy, AccessVisibility, ActrTrace, BanditStats, BiTemporal, BlockVisibility, ClaimKey,
     CoreMemoryBlock, EdgeId, EdgeKind, EpisodeId, Hyperedge, MemoryTier, Node, NodeDraft, NodeId,
     NodeKind, NodeStatus, OntologySchema, Opinion, Participant, ParticipantRole, SourceTrust,
-    TierContent, Timestamp,
+    TeamRegistry, TierContent, Timestamp,
 };
 use crate::retrieval::CustomCategoryRegistry;
 
@@ -538,7 +538,7 @@ pub fn save_full_snapshot(
     );
 
     let mut root_fields = vec![
-        ("schema_version", JsonValue::Number(11.0)),
+        ("schema_version", JsonValue::Number(12.0)),
         ("nodes", JsonValue::Array(nodes)),
         ("edges", JsonValue::Array(edges)),
         ("episodes", JsonValue::Array(episodes)),
@@ -602,6 +602,9 @@ pub fn save_full_snapshot(
     }
     if !store.lineage().is_empty() {
         root_fields.push(("lineage", store.lineage().to_json()));
+    }
+    if !store.teams().is_empty() {
+        root_fields.push(("teams", store.teams().to_json()));
     }
     let root = JsonValue::object(root_fields);
 
@@ -1389,6 +1392,20 @@ pub fn load_full_snapshot(path: impl AsRef<Path>) -> Result<(HypergraphStore, Sy
             }
         }
         store.set_lineage(lineage);
+    }
+
+    if let Some(teams_val) = root.field("teams") {
+        let mut teams = TeamRegistry::from_json(teams_val);
+        for b in teams.bindings.values_mut() {
+            b.bound_skill_ids = b
+                .bound_skill_ids
+                .iter()
+                .filter_map(|old| id_map.get(&old.raw()).copied())
+                .collect();
+        }
+        if !teams.is_empty() {
+            store.set_teams(teams);
+        }
     }
 
     if let Some(JsonValue::Object(map)) = root.field("sync_manifest") {
