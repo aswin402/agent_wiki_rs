@@ -215,11 +215,13 @@ pub fn render_llms_txt_pair(store: &HypergraphStore, project_name: &str) -> (Str
         llms.push('\n');
     }
 
-    // Skills & Workflows
+    // Skills & Workflows (excluding any Signet-revoked skills!)
     let skills: Vec<_> = store
         .nodes()
         .filter(|n| {
-            n.status == NodeStatus::Active && matches!(n.kind, NodeKind::Skill | NodeKind::Workflow)
+            n.status == NodeStatus::Active
+                && matches!(n.kind, NodeKind::Skill | NodeKind::Workflow)
+                && !store.governance().is_node_revoked(n.id)
         })
         .collect();
     if !skills.is_empty() {
@@ -227,14 +229,27 @@ pub fn render_llms_txt_pair(store: &HypergraphStore, project_name: &str) -> (Str
         full.push_str("## Skills & Workflows\n\n");
         for sk in skills {
             let slug = slugify(&sk.title);
+            let prov_badge =
+                store
+                    .governance()
+                    .publication_for_node(sk.id)
+                    .map_or_else(String::new, |env| {
+                        format!(
+                            " [Signet {}: {}@v{}, prov={}]",
+                            env.state.as_str(),
+                            env.logical_id,
+                            env.version,
+                            env.prov_bundle.entity_uri
+                        )
+                    });
             let _ = writeln!(
                 llms,
-                "- [{}](skills/{}_{}/SKILL.md): {}",
+                "- [{}](skills/{}_{}/SKILL.md): {}{prov_badge}",
                 sk.title, sk.id, slug, sk.content.digest
             );
             let _ = writeln!(
                 full,
-                "### {}\n{}\n\n{}\n",
+                "### {}{prov_badge}\n{}\n\n{}\n",
                 sk.title, sk.content.digest, sk.content.full
             );
         }
@@ -604,17 +619,38 @@ fn render_master_skill_md(
         out.push('\n');
     }
 
-    // Active skills & workflows in the hypergraph
+    // Active skills & workflows in the hypergraph (excluding any Signet-revoked skills!)
     let existing_skills: Vec<_> = store
         .nodes()
         .filter(|n| {
-            n.status == NodeStatus::Active && matches!(n.kind, NodeKind::Skill | NodeKind::Workflow)
+            n.status == NodeStatus::Active
+                && matches!(n.kind, NodeKind::Skill | NodeKind::Workflow)
+                && !store.governance().is_node_revoked(n.id)
         })
         .collect();
     if !existing_skills.is_empty() {
         out.push_str("## Verified Playbooks & Workflows\n");
         for sk in existing_skills.iter().take(15) {
-            let _ = writeln!(out, "- **{}**: {}", sk.title, sk.content.digest);
+            if let Some(env) = store.governance().publication_for_node(sk.id) {
+                let ed_tag = env
+                    .ed25519_public_key_hex
+                    .as_deref()
+                    .map_or_else(String::new, |pk| {
+                        format!(" | Ed25519: `{}`", &pk[..pk.len().min(16)])
+                    });
+                let _ = writeln!(
+                    out,
+                    "- **{}** *(Signet `{}` `{}@v{}` | PROV: `{}`{ed_tag})*: {}",
+                    sk.title,
+                    env.state.as_str(),
+                    env.logical_id,
+                    env.version,
+                    env.prov_bundle.entity_uri,
+                    sk.content.digest
+                );
+            } else {
+                let _ = writeln!(out, "- **{}**: {}", sk.title, sk.content.digest);
+            }
         }
         out.push('\n');
     }

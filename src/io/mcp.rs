@@ -11,14 +11,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::error::Result;
 use crate::evolve::{
     AutoTuneConfig, CheckKind, DreamConfig, DriftConfig, EpisodeFeedback, EvolutionEvalCase,
-    EvolutionTarget, FileBackRequest, GepaConfig, GovernanceRegistry, GraphShapePolicy,
-    InstinctConfig, LintConfig, NudgeConfig, PlaybookDelta, PrivacyConfig, RagasEvalInput,
-    ReferenceSession, SchedulerConfig, SkillEvalCase, SkillOptConfig, SleepCycleConfig,
-    StudentTrialTrace, TestsetGenConfig, ToolCallSpec, ToolCallTrace, TraceStep, TurnObservation,
-    VerificationCheck, active_instincts_for_project, apply_pitfall_patch, approve_pending_mutation,
+    EvolutionTarget, FileBackRequest, GepaConfig, GraphShapePolicy, InstinctConfig, LintConfig,
+    NudgeConfig, PlaybookDelta, PrivacyConfig, RagasEvalInput, ReferenceSession, SchedulerConfig,
+    SkillEvalCase, SkillOptConfig, SleepCycleConfig, StudentTrialTrace, TestsetGenConfig,
+    ToolCallSpec, ToolCallTrace, TraceStep, TurnObservation, VerificationCheck,
+    active_instincts_for_project, apply_pitfall_patch, approve_pending_mutation,
     attach_drift_edges, auto_tune_corpus, check_answer_leakage, curate_node_playbook,
     detect_doc_code_drift, draft_skill_from_reference, enforce_shield_quarantine, evaluate_ragas,
-    evolve_instincts_to_skills, evolve_target_gepa, faithfulness_critic, file_back_synthesis,
+    evolve_instincts_to_skills, evolve_target_gepa, extract_reference_from_episode,
+    extract_reference_from_jsonl, faithfulness_critic, file_back_synthesis,
     filter_self_validating_checks, find_first_divergence, generate_eval_testset, observe_instinct,
     optimize_skill_text, predict_next_turn, prefetch_and_pin_hot_block, record_episode_feedback,
     reject_pending_mutation, review_turn_and_nudge, rollback_mutation, run_dream_cycle,
@@ -38,7 +39,7 @@ use crate::ingest::{
     sync_directory,
 };
 use crate::io::compile_wiki::{WikiVerbosity, compile_wiki_tree};
-use crate::io::crypto_log::{hash_to_hex, verify_inclusion_proof};
+use crate::io::crypto_log::{Ed25519Keypair, hash_to_hex, verify_inclusion_proof};
 use crate::io::dox::resolve_dox_chain;
 use crate::io::json::JsonValue;
 use crate::io::memcube::{MemCubeExportConfig, export_memcube, inspect_memcube, mount_memcube};
@@ -51,15 +52,16 @@ use crate::io::watch::{WatchConfig, WatchState, watch_once};
 use crate::model::node::estimate_tokens;
 use crate::model::{
     AccessVisibility, BlockEditOp, BlockVisibility, ClaimKey, CoreMemoryBlock,
-    DEFAULT_BLOCK_CHAR_LIMIT, NodeDraft, ResolutionTier, SourceTrust, Timestamp,
+    DEFAULT_BLOCK_CHAR_LIMIT, EpisodeId, NodeDraft, ResolutionTier, SourceTrust, Timestamp,
 };
 use crate::retrieval::{
     CcrCache, CompressConfig, DeepResearchConfig, Embedder, GraphRagConfig, GraphRagMode,
     LeannConfig, LeannCsrIndex, LeannSearchConfig, MemR3Config, MetadataFilter, PackerConfig,
     PageIndexTree, QueryRequest, RetrievalEngine, SessionContextWindow, SessionSearchConfig,
     TurboBitWidth, TurboQuantConfig, TurboQuantIndex, VfsSearchConfig, auto_ask, build_timeline,
-    pack_context_dedup, render_session_hits_markdown, run_deep_research, run_graph_rag_cached,
-    run_memr3, run_planned_ask, run_rograg, vfs_cat, vfs_grep, vfs_ls, vfs_tree,
+    hydrate_nodes, pack_context_dedup, render_session_hits_markdown, run_deep_research,
+    run_graph_rag_cached, run_memr3, run_planned_ask, run_rograg, vfs_cat, vfs_grep, vfs_ls,
+    vfs_tree,
 };
 
 /// `CodeWiki v2.0`-inspired MCP file side-channel spillover: if `content` exceeds `max_inline_tokens`,
@@ -154,7 +156,6 @@ pub fn run_mcp_stdio(
     let mut out = stdout.lock();
     let mut ccr = CcrCache::new();
     let mut dedup_windows: BTreeMap<String, SessionContextWindow> = BTreeMap::new();
-    let mut governance = GovernanceRegistry::new();
 
     for line_res in stdin.lock().lines() {
         let line = line_res?;
@@ -196,7 +197,7 @@ pub fn run_mcp_stdio(
                         "serverInfo",
                         JsonValue::object(vec![
                             ("name", JsonValue::String("agent-wiki-rs".to_string())),
-                            ("version", JsonValue::String("0.11.0".to_string())),
+                            ("version", JsonValue::String("0.12.0".to_string())),
                         ]),
                     ),
                 ]),
@@ -215,7 +216,6 @@ pub fn run_mcp_stdio(
                     manifest,
                     &mut ccr,
                     &mut dedup_windows,
-                    &mut governance,
                     snapshot_path,
                     tool,
                     args,
@@ -239,7 +239,6 @@ fn handle_tool_call(
     manifest: &mut SyncManifest,
     ccr: &mut CcrCache,
     dedup_windows: &mut BTreeMap<String, SessionContextWindow>,
-    governance: &mut GovernanceRegistry,
     snapshot_path: Option<&Path>,
     tool: &str,
     args: Option<&JsonValue>,
@@ -1081,14 +1080,12 @@ fn handle_tool_call(
                 engine: std::mem::take(engine),
                 sync_manifest: std::mem::take(manifest),
                 ccr: std::mem::take(ccr),
-                governance: std::mem::take(governance),
             };
             let res = watch_once(&mut tmp_wiki, dir, &mut state, &cfg, now);
             *store = tmp_wiki.store;
             *engine = tmp_wiki.engine;
             *manifest = tmp_wiki.sync_manifest;
             *ccr = tmp_wiki.ccr;
-            *governance = tmp_wiki.governance;
             match res {
                 Ok(rep) => rep.to_summary_line(),
                 Err(err) => format!("wiki_watch_tick error: {err}"),
@@ -1354,14 +1351,12 @@ fn handle_tool_call(
                 engine: std::mem::take(engine),
                 sync_manifest: std::mem::take(manifest),
                 ccr: std::mem::take(ccr),
-                governance: std::mem::take(governance),
             };
             let res = auto_ask(&mut tmp_wiki, query, agent, project, budget, now);
             *store = tmp_wiki.store;
             *engine = tmp_wiki.engine;
             *manifest = tmp_wiki.sync_manifest;
             *ccr = tmp_wiki.ccr;
-            *governance = tmp_wiki.governance;
             match res {
                 Ok(rep) => rep.rendered,
                 Err(err) => format!("wiki_ask error: {err}"),
@@ -2152,14 +2147,12 @@ fn handle_tool_call(
                 engine: std::mem::take(engine),
                 sync_manifest: std::mem::take(manifest),
                 ccr: std::mem::take(ccr),
-                governance: std::mem::take(governance),
             };
             let res = run_planned_ask(&mut tmp_wiki, query, agent, project, budget, now);
             *store = tmp_wiki.store;
             *engine = tmp_wiki.engine;
             *manifest = tmp_wiki.sync_manifest;
             *ccr = tmp_wiki.ccr;
-            *governance = tmp_wiki.governance;
             match res {
                 Ok(rep) => rep.rendered,
                 Err(err) => format!("wiki_plan_ask error: {err}"),
@@ -2268,14 +2261,12 @@ fn handle_tool_call(
                 engine: std::mem::take(engine),
                 sync_manifest: std::mem::take(manifest),
                 ccr: std::mem::take(ccr),
-                governance: std::mem::take(governance),
             };
             let res = run_rograg(&mut tmp_wiki, query, None, agent, project, budget, now);
             *store = tmp_wiki.store;
             *engine = tmp_wiki.engine;
             *manifest = tmp_wiki.sync_manifest;
             *ccr = tmp_wiki.ccr;
-            *governance = tmp_wiki.governance;
             res.rendered
         }
         "wiki_eval_ragas" => {
@@ -2819,41 +2810,114 @@ fn handle_tool_call(
                 .and_then(|a| a.field("require_human_signoff"))
                 .and_then(JsonValue::as_bool)
                 .unwrap_or(reviewer.is_some());
+            let use_ed25519 = args
+                .and_then(|a| a.field("ed25519"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(true);
             let policy = GraphShapePolicy {
                 require_human_signoff: require_human,
                 ..GraphShapePolicy::default()
             };
-            match governance.publish_and_certify(
-                store,
-                nid,
-                logical_id,
-                &policy,
-                key.as_bytes(),
-                reviewer,
-                now,
-            ) {
-                Ok(env) => JsonValue::object(vec![
-                    ("logical_id", JsonValue::String(env.logical_id)),
-                    ("version", JsonValue::Number(f64::from(env.version))),
-                    ("node_id", JsonValue::String(env.node_id.to_string())),
-                    ("state", JsonValue::String(env.state.as_str().to_string())),
-                    ("content_sha256", JsonValue::String(env.content_sha256)),
-                    ("signature_hex", JsonValue::String(env.signature_hex)),
-                    (
-                        "leaf_index",
-                        JsonValue::Number(env.transparency_leaf_index as f64),
-                    ),
-                    (
-                        "checkpoint_root_hex",
-                        JsonValue::String(env.checkpoint_root_hex),
-                    ),
-                    (
-                        "prov_entity_uri",
-                        JsonValue::String(env.prov_bundle.entity_uri),
-                    ),
-                ])
-                .to_json_string(),
+            let mut gov = std::mem::take(store.governance_mut());
+            let cert_res = if use_ed25519 {
+                let kp = Ed25519Keypair::from_passphrase(key.as_bytes());
+                gov.publish_and_certify_ed25519(store, nid, logical_id, &policy, &kp, reviewer, now)
+            } else {
+                gov.publish_and_certify(
+                    store,
+                    nid,
+                    logical_id,
+                    &policy,
+                    key.as_bytes(),
+                    reviewer,
+                    now,
+                )
+            };
+            store.set_governance(gov);
+            match cert_res {
+                Ok(env) => {
+                    if let Some(p) = snapshot_path {
+                        let _ = append_wal_op(
+                            p,
+                            &WalOp::SyncGovernance(Box::new(store.governance().clone())),
+                        );
+                    }
+                    JsonValue::object(vec![
+                        ("logical_id", JsonValue::String(env.logical_id)),
+                        ("version", JsonValue::Number(f64::from(env.version))),
+                        ("node_id", JsonValue::String(env.node_id.to_string())),
+                        ("state", JsonValue::String(env.state.as_str().to_string())),
+                        ("content_sha256", JsonValue::String(env.content_sha256)),
+                        ("signature_hex", JsonValue::String(env.signature_hex)),
+                        (
+                            "ed25519_public_key_hex",
+                            env.ed25519_public_key_hex
+                                .map_or(JsonValue::Null, JsonValue::String),
+                        ),
+                        (
+                            "ed25519_signature_hex",
+                            env.ed25519_signature_hex
+                                .map_or(JsonValue::Null, JsonValue::String),
+                        ),
+                        (
+                            "leaf_index",
+                            JsonValue::Number(env.transparency_leaf_index as f64),
+                        ),
+                        (
+                            "checkpoint_root_hex",
+                            JsonValue::String(env.checkpoint_root_hex),
+                        ),
+                        (
+                            "prov_entity_uri",
+                            JsonValue::String(env.prov_bundle.entity_uri),
+                        ),
+                    ])
+                    .to_json_string()
+                }
                 Err(err) => format!("wiki_certify error: {err}"),
+            }
+        }
+        "wiki_verify_cert" => {
+            let logical_id = args
+                .and_then(|a| a.field("logical_id"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            if logical_id.is_empty() {
+                "wiki_verify_cert requires `logical_id`".to_string()
+            } else if let Some(env) = store.governance().latest_publication(logical_id).cloned() {
+                let pubkey = args
+                    .and_then(|a| a.field("public_key_hex"))
+                    .and_then(JsonValue::as_str);
+                let rep = if env.ed25519_signature_hex.is_some() {
+                    store
+                        .governance()
+                        .verify_envelope_ed25519(store, &env, pubkey)
+                } else {
+                    let key = args
+                        .and_then(|a| a.field("signing_key"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("agent-wiki-default-signing-key");
+                    store
+                        .governance()
+                        .verify_envelope(store, &env, key.as_bytes())
+                };
+                JsonValue::object(vec![
+                    ("valid", JsonValue::Bool(rep.valid)),
+                    (
+                        "content_digest_match",
+                        JsonValue::Bool(rep.content_digest_match),
+                    ),
+                    ("signature_valid", JsonValue::Bool(rep.signature_valid)),
+                    (
+                        "merkle_inclusion_valid",
+                        JsonValue::Bool(rep.merkle_inclusion_valid),
+                    ),
+                    ("not_revoked", JsonValue::Bool(rep.not_revoked)),
+                    ("summary", JsonValue::String(rep.summary)),
+                ])
+                .to_json_string()
+            } else {
+                format!("wiki_verify_cert: no persisted publication for `{logical_id}`")
             }
         }
         "wiki_revoke" => {
@@ -2880,7 +2944,8 @@ fn handle_tool_call(
                     .and_then(|a| a.field("signing_key"))
                     .and_then(JsonValue::as_str)
                     .unwrap_or("agent-wiki-default-signing-key");
-                match governance.revoke_skill(
+                let mut gov = std::mem::take(store.governance_mut());
+                let rev_res = gov.revoke_skill(
                     store,
                     logical_id,
                     version,
@@ -2888,7 +2953,9 @@ fn handle_tool_call(
                     revoker,
                     key.as_bytes(),
                     now,
-                ) {
+                );
+                store.set_governance(gov);
+                match rev_res {
                     Ok(leaf_idx) => {
                         if let Some(p) = snapshot_path {
                             let _ = save_full_snapshot(store, manifest, p);
@@ -2900,7 +2967,7 @@ fn handle_tool_call(
                             (
                                 "checkpoint_root_hex",
                                 JsonValue::String(hash_to_hex(
-                                    &governance.transparency_log.root_hash(),
+                                    &store.governance().transparency_log.root_hash(),
                                 )),
                             ),
                         ])
@@ -2915,25 +2982,19 @@ fn handle_tool_call(
                 .and_then(|a| a.field("signing_key"))
                 .and_then(JsonValue::as_str)
                 .map(str::as_bytes);
-            let mut integrity_ok = governance.transparency_log.verify_all_integrity();
+            let tlog = &store.governance().transparency_log;
+            let mut integrity_ok = tlog.verify_all_integrity();
             if let Some(k) = key {
-                integrity_ok &= governance
-                    .transparency_log
-                    .checkpoints
-                    .iter()
-                    .all(|cp| cp.verify_witness(k));
+                integrity_ok &= tlog.checkpoints.iter().all(|cp| cp.verify_witness(k));
             }
-            let root_hex = hash_to_hex(&governance.transparency_log.root_hash());
+            let root_hex = hash_to_hex(&tlog.root_hash());
             let mut fields = vec![
-                (
-                    "tree_size",
-                    JsonValue::Number(governance.transparency_log.len() as f64),
-                ),
+                ("tree_size", JsonValue::Number(tlog.len() as f64)),
                 ("root_hash", JsonValue::String(root_hex)),
                 ("integrity_ok", JsonValue::Bool(integrity_ok)),
                 (
                     "checkpoints",
-                    JsonValue::Number(governance.transparency_log.checkpoints.len() as f64),
+                    JsonValue::Number(tlog.checkpoints.len() as f64),
                 ),
             ];
             if let Some(leaf_idx) = args
@@ -2941,15 +3002,12 @@ fn handle_tool_call(
                 .and_then(JsonValue::as_u64)
             {
                 let idx = leaf_idx as usize;
-                let verified = governance
-                    .transparency_log
+                let verified = tlog
                     .entries
                     .get(idx)
                     .and_then(|entry| {
-                        let proof = governance
-                            .transparency_log
-                            .inclusion_proof(idx, governance.transparency_log.len())?;
-                        let root = governance.transparency_log.root_hash();
+                        let proof = tlog.inclusion_proof(idx, tlog.len())?;
+                        let root = tlog.root_hash();
                         Some(verify_inclusion_proof(
                             entry.canonical_payload.as_bytes(),
                             &proof,
@@ -3037,13 +3095,40 @@ fn handle_tool_call(
                         })
                         .collect()
                 });
-            let session = ReferenceSession {
-                skill_title: skill_title.to_string(),
-                task_prompt: task_prompt.to_string(),
-                steps,
-                reference_output: reference_output.to_string(),
-                candidate_checks: checks,
-                tags: str_list(args.and_then(|a| a.field("tags"))),
+            let session_res: Result<ReferenceSession> = if let Some(ep_id) = args
+                .and_then(|a| a.field("episode_id"))
+                .and_then(JsonValue::as_u64)
+            {
+                extract_reference_from_episode(store, EpisodeId(ep_id), Some(skill_title))
+            } else if let Some(jsonl) = args
+                .and_then(|a| a.field("jsonl"))
+                .and_then(JsonValue::as_str)
+            {
+                extract_reference_from_jsonl(jsonl, Some(skill_title))
+            } else {
+                Ok(ReferenceSession {
+                    skill_title: skill_title.to_string(),
+                    task_prompt: task_prompt.to_string(),
+                    steps,
+                    reference_output: reference_output.to_string(),
+                    candidate_checks: checks,
+                    tags: str_list(args.and_then(|a| a.field("tags"))),
+                })
+            };
+            let session = match session_res {
+                Ok(s) => s,
+                Err(err) => {
+                    return JsonValue::object(vec![(
+                        "content",
+                        JsonValue::Array(vec![JsonValue::object(vec![
+                            ("type", JsonValue::String("text".to_string())),
+                            (
+                                "text",
+                                JsonValue::String(format!("wiki_distill error: {err}")),
+                            ),
+                        ])]),
+                    )]);
+                }
             };
             let (valid_checks, discarded) = filter_self_validating_checks(&session);
             let mut drafted = draft_skill_from_reference(&session, &valid_checks);
@@ -3142,6 +3227,20 @@ fn handle_tool_call(
                 .and_then(|a| a.field("project_scope"))
                 .and_then(JsonValue::as_str);
             build_timeline(store, anchor, before, after, agent, project, now).rendered
+        }
+        "wiki_get_nodes" => {
+            let ids = id_list(args.and_then(|a| a.field("ids")));
+            if ids.is_empty() {
+                "wiki_get_nodes requires non-empty `ids` array (e.g. [\"n1\", \"n2\"])".to_string()
+            } else {
+                let agent = args
+                    .and_then(|a| a.field("agent_id"))
+                    .and_then(JsonValue::as_str);
+                let project = args
+                    .and_then(|a| a.field("project_scope"))
+                    .and_then(JsonValue::as_str);
+                hydrate_nodes(store, &ids, agent, project, now).rendered
+            }
         }
         _ => format!("unknown tool: {tool}"),
     };
@@ -3383,19 +3482,23 @@ fn tool_manifest(store: &HypergraphStore) -> JsonValue {
         ),
         (
             "wiki_certify",
-            "Validate a skill against SHACL graph-shape policies, canonicalize via RFC 8785 JCS, sign with HMAC-SHA256, attach W3C PROV-O lineage, and anchor into the RFC 6962 Merkle transparency log.",
+            "Validate a skill against SHACL graph-shape policies, canonicalize via RFC 8785 JCS, sign with RFC 8032 Ed25519 (or HMAC-SHA256), attach W3C PROV-O lineage, and persist into the RFC 6962 Merkle transparency log.",
+        ),
+        (
+            "wiki_verify_cert",
+            "Verify a persisted Signet skill publication by logical_id: checks live SHA-256 content digest, RFC 8032 Ed25519 public-key (or HMAC) signature, RFC 6962 Merkle inclusion proof, and live revocation status.",
         ),
         (
             "wiki_revoke",
-            "Execute instant Signet kill-switch revocation for a logical skill ID: marks versions Revoked, archives/tags hypergraph nodes, and appends a signed RFC 6962 revocation event.",
+            "Execute instant Signet kill-switch revocation for a logical skill ID: marks versions Revoked, archives/tags hypergraph nodes, and persists a signed RFC 6962 revocation event.",
         ),
         (
             "wiki_transparency_log",
-            "Inspect and cryptographically verify RFC 6962 Binary Merkle Transparency Log checkpoints, root hash, and O(log N) leaf inclusion proofs.",
+            "Inspect and cryptographically verify persisted RFC 6962 Binary Merkle Transparency Log checkpoints, root hash, and O(log N) leaf inclusion proofs.",
         ),
         (
             "wiki_distill",
-            "Distill a teacher ReferenceSession into a clean-room SKILL.md with Self-Validating Reference Check Gate, No-Leaked-Answers Guard, and First-Divergence pitfall patching.",
+            "Distill a teacher ReferenceSession (JSON, episode_id, or Claude/Codex/OpenCode JSONL transcript) into a clean-room SKILL.md with Self-Validating Reference Check Gate, No-Leaked-Answers Guard, and First-Divergence pitfall patching.",
         ),
         (
             "wiki_redact",
@@ -3404,6 +3507,10 @@ fn tool_manifest(store: &HypergraphStore) -> JsonValue {
         (
             "wiki_timeline",
             "Navigate the chronological before/anchor/after neighborhood around any hypergraph node following NextPassage chains and tx_from timestamps with strict ACL/TTL isolation.",
+        ),
+        (
+            "wiki_get_nodes",
+            "Step-3 batch L2 node hydration: fetch full content, tags, Signet provenance, and immediate graph neighbors for a list of selected node IDs while enforcing RBAC ACL, TTL, revocation, and project_scope isolation.",
         ),
     ];
     let tools: Vec<JsonValue> = base_tools

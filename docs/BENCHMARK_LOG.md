@@ -1,6 +1,6 @@
-# Iterative Benchmark Log (`v1` → `v25`)
+# Iterative Benchmark Log (`v1` → `v26`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 34-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 35-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
@@ -33,6 +33,17 @@ Every architectural decision in `agent_wiki_rs` was verified through a repeatabl
 | **T32: `v0.9.0` `LEANN` + `MarkItDown` Frontier (`LEANN` CSR >90% Savings + `.leann`, Two-Level `AQ→EQ` Recompute, Composable `MetadataFilter` + Cache, `MerkleTree` Subtree Pruning, Pure-`std` RFC 1951 `DEFLATE`+Guards, 11-Format `MarkItDown` + Live Sync)** | — | — | — | — | — | — | — | — | — | **Exact (`90.6%` live) / Exact (`4.4%` recomp) / Exact / Exact / Exact / Exact** |
 | **T33: `v0.10.0` `TurboQuant` + `petgraph` + `ast-grep` + `Stack Graphs / Stanzas` Frontier (`TurboQuant` 2/4b+QJL+LUT+Sync, Dom+SPOF+BiDijk+Cycles, `VF2`+`ROGRAG`, `ast-grep` CST+Rel+Fix, Stack Graphs, Stanzas+Sync)** | — | — | — | — | — | — | — | — | — | **Exact (`6.1–9.9×` live) / Exact / Exact / Exact / Exact / Exact** |
 | **T34: `v0.11.0` `Signet` Crypto Governance + `Skill-Distill` + Write-Time Privacy Redaction + Diversity Cap + Chronological `timeline`** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact (`3/3`) / Exact / Exact / Exact** |
+| **T35: `v0.12.0` Production Closure (`RFC 8032 Ed25519`+PubKey, v8+WAL Persist+Pack/Cube, Auto-Privacy Hooks/Sess/Tr, 3-Step Batch `L2`+ACL, Live Subprocess Distill+JSONL/Ep)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact (`3/3`)** |
+
+## v25 → v26 (`v0.11.0` → `v0.12.0`): RFC 8032 Ed25519, Persisted v8/WAL Governance, Auto-Privacy, Batch L2 & Live Subprocess Distill (Track 35)
+
+Closed all 4 end-to-end production gaps from our `v0.11.0` audit plus pure-`std` RFC 8032 asymmetric signing, verified across **35/35 tracks** (`25K`-node search p50 **`1.01 ms`**, `Int8` HNSW `33.0 µs` / `10.2×`, `.rq4` cold load `38.0 µs`, `114/114` unit & integration tests, 0 warnings) and live multi-process CLI persistence audit across `1,687` repo nodes (`AgentShield PASS (clean)`):
+
+- **Pure-`std` FIPS 180-4 `SHA-512` & RFC 8032 `Ed25519` (`src/io/crypto_log.rs`, `src/evolve/governance.rs`):** Bit-exact match against all 3 official RFC 8032 §7.1 test vectors with `OnceLock`-cached curve parameters (`53×` debug speedup), strict canonical $y < p$ & $S < L$ malleability checks, and public-key-only `verify-cert` / `wiki_verify_cert`.
+- **Schema `v8` Snapshot & WAL Governance Persistence (`src/graph/store.rs`, `src/io/persistence.rs`, `src/io/wal.rs`, `src/io/skill_packager.rs`, `src/io/memcube.rs`):** Persists `GovernanceRegistry` & RFC 6962 `TransparencyLog` across restarts (`leaf #0 → #1`, `consistency_proof(1, 2)` verified), blocks revoked skills in `skill_packager` & `export_memcube`, and embeds `Signet` `PROV-O` / `Ed25519` provenance.
+- **Automatic Write-Time Privacy Redaction (`src/io/hooks.rs`, `src/io/session_commit.rs`, `src/ingest/transcript.rs`):** Automatically strips `<private>...</private>` blocks and scrubs credentials in `hook_observe` (`observations.jsonl`), `commit_session`, and `ingest_transcript_turns` before hitting disk.
+- **Step-3 Batch `L2` Hydration (`src/retrieval/timeline.rs`, CLI `get`, MCP `wiki_get_nodes`, Web `/api/nodes`):** Completes the 3-step `agentmemory` progressive workflow (`search → timeline → get_nodes`) with RBAC ACL, TTL, revocation, and `project_scope` enforcement.
+- **Live Subprocess `Skill-Distill` & Real Session Extractors (`src/evolve/distill.rs`, CLI `distill`, MCP `wiki_distill`):** Auto-extracts `ReferenceSession`s from `EpisodeRecord`s (`--episode`) and Claude/Codex/OpenCode `.jsonl` logs (`--jsonl`), and executes isolated clean-room `--student-cmd` trials across rounds (`R1 0/3 → pitfall patched → R2 3/3` in live CLI audit).
 
 ## v24 → v25 (`v0.10.0` → `v0.11.0`): `Signet` Governance + `Skill-Distill` + Privacy + Diversity + `timeline` (Track 34)
 

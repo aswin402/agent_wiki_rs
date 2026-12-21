@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Result, WikiError};
 use crate::evolve::{
-    ApprovalStatus, EpisodeFeedback, InstinctConfig, MutationRecord, MutationTarget, RejectedEdit,
-    observe_instinct, record_episode_feedback,
+    ApprovalStatus, EpisodeFeedback, GovernanceRegistry, InstinctConfig, MutationRecord,
+    MutationTarget, RejectedEdit, observe_instinct, record_episode_feedback,
 };
 use crate::graph::{EpisodeOutcome, HypergraphStore, retain_node};
 use crate::ingest::SyncManifest;
@@ -103,6 +103,8 @@ pub enum WalOp {
         /// Refined description text.
         description: String,
     },
+    /// Persists an updated `Signet` [`GovernanceRegistry`] (publications, revocations, RFC 6962 log).
+    SyncGovernance(Box<GovernanceRegistry>),
 }
 
 /// Read-only inspection summary of snapshot + WAL files on disk.
@@ -378,6 +380,9 @@ fn apply_wal_op(store: &mut HypergraphStore, op: WalOp) -> Result<()> {
         WalOp::SetToolDescription { tool, description } => {
             store.set_tool_description(tool, description);
         }
+        WalOp::SyncGovernance(gov) => {
+            store.set_governance(*gov);
+        }
     }
     Ok(())
 }
@@ -551,6 +556,7 @@ fn encode_wal_record(op: &WalOp) -> String {
                 ("description", JsonValue::String(description.clone())),
             ]),
         ),
+        WalOp::SyncGovernance(gov) => ("sync_governance", gov.to_json()),
     };
 
     let payload_str = payload.to_json_string();
@@ -862,6 +868,12 @@ fn decode_wal_record(line: &str) -> Result<WalOp> {
                 .unwrap_or("")
                 .to_string(),
         }),
+        "sync_governance" => {
+            let gov = GovernanceRegistry::from_json(payload).ok_or_else(|| {
+                WikiError::Parse("invalid WAL sync_governance payload".to_string())
+            })?;
+            Ok(WalOp::SyncGovernance(Box::new(gov)))
+        }
         other => Err(WikiError::Parse(format!("unknown WAL op '{other}'"))),
     }
 }

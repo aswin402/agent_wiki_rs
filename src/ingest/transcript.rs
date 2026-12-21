@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use crate::error::Result;
+use crate::evolve::{PrivacyConfig, sanitize_for_memory};
 use crate::graph::{HypergraphStore, RetainAction, retain_node};
 use crate::ingest::temporal_anchor::format_temporal_anchor_suffix;
 use crate::io::http::post_json;
@@ -100,10 +101,12 @@ pub fn ingest_transcript_turns(
         }
     }
 
+    let privacy = PrivacyConfig::default();
     for turn in turns {
         report.turns_processed += 1;
-        let trust = infer_trust(&turn.speaker, &turn.text);
-        let sentences = split_sentences(&turn.text);
+        let clean_text = sanitize_for_memory(&turn.text, &privacy).cleaned;
+        let trust = infer_trust(&turn.speaker, &clean_text);
+        let sentences = split_sentences(&clean_text);
         let mut extracted_ids: Vec<NodeId> = Vec::new();
 
         // Split compound turns on sentence boundaries (`.` / `;` / `\n`).
@@ -277,9 +280,9 @@ pub fn ingest_transcript_turns(
             }
         }
 
-        // Losslessly retain every non-empty conversational turn (preserving speaker & full text!)
+        // Losslessly retain every non-empty conversational turn (preserving speaker & sanitized text!)
         // unless the entire turn was a single-sentence structured claim/rule already captured in full.
-        let trimmed_text = turn.text.trim();
+        let trimmed_text = clean_text.trim();
         let single_sentence_captured = !extracted_ids.is_empty() && sentences.len() <= 1;
         let canonical_turn_id = if !trimmed_text.is_empty() && !single_sentence_captured {
             let speaker_clean = turn.speaker.trim();

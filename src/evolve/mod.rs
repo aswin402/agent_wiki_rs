@@ -38,10 +38,11 @@ pub use curator::{
 };
 pub use distill::{
     AnswerLeakReport, CheckKind, DistillConfig, DistillRoundSummary, DistillationReport,
-    DivergenceKind, FirstDivergence, ReferenceSession, StudentTrialTrace, TraceStep,
-    VerificationCheck, accept_distilled_skill, apply_pitfall_patch, check_answer_leakage,
-    draft_skill_from_reference, filter_self_validating_checks, find_first_divergence,
-    run_distillation_loop,
+    DivergenceKind, FirstDivergence, ReferenceSession, StudentTrialTrace, SubprocessDistillConfig,
+    TraceStep, VerificationCheck, accept_distilled_skill, apply_pitfall_patch,
+    check_answer_leakage, draft_skill_from_reference, extract_reference_from_episode,
+    extract_reference_from_jsonl, filter_self_validating_checks, find_first_divergence,
+    run_distillation_loop, run_subprocess_distillation_loop,
 };
 pub use dream::{DreamConfig, DreamReport, run_dream_cycle};
 pub use drift::{

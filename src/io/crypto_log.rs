@@ -1,18 +1,23 @@
-//! Pure-`std` Cryptographic Trust Core: FIPS 180-4 `SHA-256`, RFC 2104 `HMAC-SHA256`,
-//! RFC 8785 JSON Canonicalization Scheme (`JCS`), and RFC 6962 Binary Merkle Transparency Log
-//! (`therandomsecurityguy/signet`-inspired, 0 external crates, `#![forbid(unsafe_code)]`).
+//! Pure-`std` Cryptographic Trust Core: FIPS 180-4 `SHA-256` & `SHA-512`, RFC 2104 `HMAC-SHA256`,
+//! RFC 8032 `Ed25519` asymmetric signatures, RFC 8785 JSON Canonicalization Scheme (`JCS`), and
+//! RFC 6962 Binary Merkle Transparency Log (`therandomsecurityguy/signet`-inspired, 0 external
+//! crates, `#![forbid(unsafe_code)]`).
 //!
-//! Provides collision-resistant digests, detached keyed publication attestations, deterministic
-//! cross-platform JSON canonicalization, and verifiable $O(\log N)$ Merkle inclusion & append-only
-//! consistency proofs with split-view tamper detection.
+//! Provides collision-resistant digests, keyed HMAC & public-key `Ed25519` attestations,
+//! deterministic cross-platform JSON canonicalization, lossless JSON log persistence, and
+//! verifiable $O(\log N)$ Merkle inclusion & append-only consistency proofs with split-view detection.
 
 use std::fmt::Write as _;
+use std::sync::OnceLock;
 
 use crate::io::json::JsonValue;
 use crate::model::Timestamp;
 
 /// 32-byte `SHA-256` digest.
 pub type Hash32 = [u8; 32];
+
+/// 64-byte `SHA-512` digest or `Ed25519` signature.
+pub type Bytes64 = [u8; 64];
 
 // =============================================================================
 // 1. FIPS 180-4 SHA-256 (Pure std, #![forbid(unsafe_code)])
@@ -585,6 +590,122 @@ impl TransparencyLog {
         }
         true
     }
+
+    /// Serializes the entire append-only [`TransparencyLog`] (entries + checkpoints) losslessly to [`JsonValue`].
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        let entries = self
+            .entries
+            .iter()
+            .map(|e| {
+                JsonValue::object(vec![
+                    ("leaf_index", JsonValue::Number(e.leaf_index as f64)),
+                    ("event_type", JsonValue::String(e.event_type.clone())),
+                    (
+                        "canonical_payload",
+                        JsonValue::String(e.canonical_payload.clone()),
+                    ),
+                    ("leaf_hash", JsonValue::String(hash_to_hex(&e.leaf_hash))),
+                    ("timestamp", JsonValue::Number(e.timestamp.raw() as f64)),
+                ])
+            })
+            .collect();
+        let checkpoints = self
+            .checkpoints
+            .iter()
+            .map(|cp| {
+                JsonValue::object(vec![
+                    ("tree_size", JsonValue::Number(cp.tree_size as f64)),
+                    ("root_hash", JsonValue::String(hash_to_hex(&cp.root_hash))),
+                    ("timestamp", JsonValue::Number(cp.timestamp.raw() as f64)),
+                    (
+                        "witness_sig",
+                        cp.witness_sig
+                            .as_ref()
+                            .map_or(JsonValue::Null, |s| JsonValue::String(s.clone())),
+                    ),
+                ])
+            })
+            .collect();
+        JsonValue::object(vec![
+            ("entries", JsonValue::Array(entries)),
+            ("checkpoints", JsonValue::Array(checkpoints)),
+        ])
+    }
+
+    /// Restores a [`TransparencyLog`] from a persisted [`JsonValue`].
+    #[must_use]
+    pub fn from_json(val: &JsonValue) -> Option<Self> {
+        let entries = val
+            .field("entries")
+            .and_then(JsonValue::as_array)
+            .map_or_default(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        let leaf_index =
+                            item.field("leaf_index").and_then(JsonValue::as_u64)? as usize;
+                        let event_type = item
+                            .field("event_type")
+                            .and_then(JsonValue::as_str)?
+                            .to_string();
+                        let canonical_payload = item
+                            .field("canonical_payload")
+                            .and_then(JsonValue::as_str)?
+                            .to_string();
+                        let leaf_hash = item
+                            .field("leaf_hash")
+                            .and_then(JsonValue::as_str)
+                            .and_then(hex_to_hash)?;
+                        let timestamp = Timestamp(
+                            item.field("timestamp")
+                                .and_then(JsonValue::as_u64)
+                                .unwrap_or(0),
+                        );
+                        Some(TransparencyEntry {
+                            leaf_index,
+                            event_type,
+                            canonical_payload,
+                            leaf_hash,
+                            timestamp,
+                        })
+                    })
+                    .collect()
+            });
+        let checkpoints = val
+            .field("checkpoints")
+            .and_then(JsonValue::as_array)
+            .map_or_default(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        let tree_size =
+                            item.field("tree_size").and_then(JsonValue::as_u64)? as usize;
+                        let root_hash = item
+                            .field("root_hash")
+                            .and_then(JsonValue::as_str)
+                            .and_then(hex_to_hash)?;
+                        let timestamp = Timestamp(
+                            item.field("timestamp")
+                                .and_then(JsonValue::as_u64)
+                                .unwrap_or(0),
+                        );
+                        let witness_sig = item
+                            .field("witness_sig")
+                            .and_then(JsonValue::as_str)
+                            .map(ToString::to_string);
+                        Some(LogCheckpoint {
+                            tree_size,
+                            root_hash,
+                            timestamp,
+                            witness_sig,
+                        })
+                    })
+                    .collect()
+            });
+        Some(Self {
+            entries,
+            checkpoints,
+        })
+    }
 }
 
 /// Computes RFC 6962 domain-separated leaf hash `SHA256(0x00 || payload)`.
@@ -778,6 +899,858 @@ fn verify_consistency_subproof(
     }
 }
 
+// =============================================================================
+// 5. FIPS 180-4 SHA-512 & RFC 8032 Ed25519 Asymmetric Signatures (Pure std)
+// =============================================================================
+
+const SHA512_K: [u64; 80] = [
+    0x428a_2f98_d728_ae22,
+    0x7137_4491_23ef_65cd,
+    0xb5c0_fbcf_ec4d_3b2f,
+    0xe9b5_dba5_8189_dbbc,
+    0x3956_c25b_f348_b538,
+    0x59f1_11f1_b605_d019,
+    0x923f_82a4_af19_4f9b,
+    0xab1c_5ed5_da6d_8118,
+    0xd807_aa98_a303_0242,
+    0x1283_5b01_4570_6fbe,
+    0x2431_85be_4ee4_b28c,
+    0x550c_7dc3_d5ff_b4e2,
+    0x72be_5d74_f27b_896f,
+    0x80de_b1fe_3b16_96b1,
+    0x9bdc_06a7_25c7_1235,
+    0xc19b_f174_cf69_2694,
+    0xe49b_69c1_9ef1_4ad2,
+    0xefbe_4786_384f_25e3,
+    0x0fc1_9dc6_8b8c_d5b5,
+    0x240c_a1cc_77ac_9c65,
+    0x2de9_2c6f_592b_0275,
+    0x4a74_84aa_6ea6_e483,
+    0x5cb0_a9dc_bd41_fbd4,
+    0x76f9_88da_8311_53b5,
+    0x983e_5152_ee66_dfab,
+    0xa831_c66d_2db4_3210,
+    0xb003_27c8_98fb_213f,
+    0xbf59_7fc7_beef_0ee4,
+    0xc6e0_0bf3_3da8_8fc2,
+    0xd5a7_9147_930a_a725,
+    0x06ca_6351_e003_826f,
+    0x1429_2967_0a0e_6e70,
+    0x27b7_0a85_46d2_2ffc,
+    0x2e1b_2138_5c26_c926,
+    0x4d2c_6dfc_5ac4_2aed,
+    0x5338_0d13_9d95_b3df,
+    0x650a_7354_8baf_63de,
+    0x766a_0abb_3c77_b2a8,
+    0x81c2_c92e_47ed_aee6,
+    0x9272_2c85_1482_353b,
+    0xa2bf_e8a1_4cf1_0364,
+    0xa81a_664b_bc42_3001,
+    0xc24b_8b70_d0f8_9791,
+    0xc76c_51a3_0654_be30,
+    0xd192_e819_d6ef_5218,
+    0xd699_0624_5565_a910,
+    0xf40e_3585_5771_202a,
+    0x106a_a070_32bb_d1b8,
+    0x19a4_c116_b8d2_d0c8,
+    0x1e37_6c08_5141_ab53,
+    0x2748_774c_df8e_eb99,
+    0x34b0_bcb5_e19b_48a8,
+    0x391c_0cb3_c5c9_5a63,
+    0x4ed8_aa4a_e341_8acb,
+    0x5b9c_ca4f_7763_e373,
+    0x682e_6ff3_d6b2_b8a3,
+    0x748f_82ee_5def_b2fc,
+    0x78a5_636f_4317_2f60,
+    0x84c8_7814_a1f0_ab72,
+    0x8cc7_0208_1a64_39ec,
+    0x90be_fffa_2363_1e28,
+    0xa450_6ceb_de82_bde9,
+    0xbef9_a3f7_b2c6_7915,
+    0xc671_78f2_e372_532b,
+    0xca27_3ece_ea26_619c,
+    0xd186_b8c7_21c0_c207,
+    0xeada_7dd6_cde0_eb1e,
+    0xf57d_4f7f_ee6e_d178,
+    0x06f0_67aa_7217_6fba,
+    0x0a63_7dc5_a2c8_98a6,
+    0x113f_9804_bef9_0dae,
+    0x1b71_0b35_131c_471b,
+    0x28db_77f5_2304_7d84,
+    0x32ca_ab7b_40c7_2493,
+    0x3c9e_be0a_15c9_bebc,
+    0x431d_67c4_9c10_0d4c,
+    0x4cc5_d4be_cb3e_42b6,
+    0x597f_299c_fc65_7e2a,
+    0x5fcb_6fab_3ad6_faec,
+    0x6c44_198c_4a47_5817,
+];
+
+const SHA512_IV: [u64; 8] = [
+    0x6a09_e667_f3bc_c908,
+    0xbb67_ae85_84ca_a73b,
+    0x3c6e_f372_fe94_f82b,
+    0xa54f_f53a_5f1d_36f1,
+    0x510e_527f_ade6_82d1,
+    0x9b05_688c_2b3e_6c1f,
+    0x1f83_d9ab_fb41_bd6b,
+    0x5be0_cd19_137e_2179,
+];
+
+/// Computes the exact FIPS 180-4 `SHA-512` digest of `data` in pure safe Rust.
+#[must_use]
+#[allow(clippy::many_single_char_names)]
+pub fn sha512(data: &[u8]) -> Bytes64 {
+    let mut state = SHA512_IV;
+    let bit_len = (data.len() as u128) * 8;
+    let mut padded = Vec::with_capacity(((data.len() + 17).div_ceil(128)) * 128);
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    while padded.len() % 128 != 112 {
+        padded.push(0x00);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    let mut w = [0_u64; 80];
+    for chunk in padded.as_chunks::<128>().0 {
+        for (idx, word) in w[..16].iter_mut().enumerate() {
+            let off = idx * 8;
+            *word = u64::from_be_bytes([
+                chunk[off],
+                chunk[off + 1],
+                chunk[off + 2],
+                chunk[off + 3],
+                chunk[off + 4],
+                chunk[off + 5],
+                chunk[off + 6],
+                chunk[off + 7],
+            ]);
+        }
+        for i in 16..80 {
+            let s0 = w[i - 15].rotate_right(1) ^ w[i - 15].rotate_right(8) ^ (w[i - 15] >> 7);
+            let s1 = w[i - 2].rotate_right(19) ^ w[i - 2].rotate_right(61) ^ (w[i - 2] >> 6);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = state;
+        for i in 0..80 {
+            let s1 = e.rotate_right(14) ^ e.rotate_right(18) ^ e.rotate_right(41);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(SHA512_K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(28) ^ a.rotate_right(34) ^ a.rotate_right(39);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (dst, add) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+            *dst = dst.wrapping_add(add);
+        }
+    }
+    let mut out = [0_u8; 64];
+    for (idx, word) in state.iter().enumerate() {
+        out[idx * 8..(idx + 1) * 8].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+/// Formats any byte slice as lowercase hex.
+#[must_use]
+pub fn bytes_to_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+/// Parses an even-length hex string into raw bytes.
+#[must_use]
+pub fn hex_to_bytes(hex: &str) -> Option<Vec<u8>> {
+    let bytes = hex.as_bytes();
+    if !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for chunk in bytes.as_chunks::<2>().0 {
+        let hi = match chunk[0] {
+            b'0'..=b'9' => chunk[0] - b'0',
+            b'a'..=b'f' => chunk[0] - b'a' + 10,
+            b'A'..=b'F' => chunk[0] - b'A' + 10,
+            _ => return None,
+        };
+        let lo = match chunk[1] {
+            b'0'..=b'9' => chunk[1] - b'0',
+            b'a'..=b'f' => chunk[1] - b'a' + 10,
+            b'A'..=b'F' => chunk[1] - b'A' + 10,
+            _ => return None,
+        };
+        out.push((hi << 4) | lo);
+    }
+    Some(out)
+}
+
+/// Parses a 128-character hex string into a 64-byte array (e.g. `Ed25519` signature).
+#[must_use]
+pub fn hex_to_bytes64(hex: &str) -> Option<Bytes64> {
+    let raw = hex_to_bytes(hex)?;
+    if raw.len() != 64 {
+        return None;
+    }
+    let mut out = [0_u8; 64];
+    out.copy_from_slice(&raw);
+    Some(out)
+}
+
+/// Pure-`std` RFC 8032 `Ed25519` signing keypair (32-byte seed + 32-byte public key).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ed25519Keypair {
+    /// 32-byte private seed (RFC 8032 §5.1.5).
+    pub seed: Hash32,
+    /// 32-byte compressed Twisted Edwards public key.
+    pub public_key: Hash32,
+}
+
+impl Ed25519Keypair {
+    /// Derives an [`Ed25519Keypair`] from a 32-byte secret seed per RFC 8032 §5.1.5.
+    #[must_use]
+    pub fn from_seed(seed: Hash32) -> Self {
+        let public_key = ed25519_public_key(&seed);
+        Self { seed, public_key }
+    }
+
+    /// Deterministically derives an [`Ed25519Keypair`] from an arbitrary secret passphrase via `SHA-256`.
+    #[must_use]
+    pub fn from_passphrase(passphrase: &[u8]) -> Self {
+        Self::from_seed(sha256(passphrase))
+    }
+
+    /// Public key encoded as 64 lowercase hex characters.
+    #[must_use]
+    pub fn public_key_hex(&self) -> String {
+        hash_to_hex(&self.public_key)
+    }
+
+    /// Signs `msg` using RFC 8032 `Ed25519` and returns the 64-byte signature.
+    #[must_use]
+    pub fn sign(&self, msg: &[u8]) -> Bytes64 {
+        ed25519_sign(&self.seed, msg)
+    }
+
+    /// Signs `msg` and returns the 128-character lowercase hex `Ed25519` signature.
+    #[must_use]
+    pub fn sign_hex(&self, msg: &[u8]) -> String {
+        bytes_to_hex(&self.sign(msg))
+    }
+}
+
+/// Derives the 32-byte RFC 8032 `Ed25519` public key from a 32-byte `seed`.
+#[must_use]
+pub fn ed25519_public_key(seed: &Hash32) -> Hash32 {
+    let h = sha512(seed);
+    let scalar = clamp_ed25519_scalar(&h[..32]);
+    let base = ed25519_base_point();
+    base.scalar_mul(&scalar).encode()
+}
+
+/// Computes the exact 64-byte RFC 8032 `Ed25519` detached signature over `msg`.
+#[must_use]
+#[allow(clippy::many_single_char_names)]
+pub fn ed25519_sign(seed: &Hash32, msg: &[u8]) -> Bytes64 {
+    let h = sha512(seed);
+    let a = clamp_ed25519_scalar(&h[..32]);
+    let prefix = &h[32..64];
+    let base = ed25519_base_point();
+    let pub_key = base.scalar_mul(&a).encode();
+
+    let mut r_in = Vec::with_capacity(32 + msg.len());
+    r_in.extend_from_slice(prefix);
+    r_in.extend_from_slice(msg);
+    let r = reduce_512_mod_l(&sha512(&r_in));
+    let r_enc = base.scalar_mul(&r).encode();
+
+    let mut k_in = Vec::with_capacity(64 + msg.len());
+    k_in.extend_from_slice(&r_enc);
+    k_in.extend_from_slice(&pub_key);
+    k_in.extend_from_slice(msg);
+    let k = reduce_512_mod_l(&sha512(&k_in));
+
+    let s = scalar_mul_add_mod_l(&k, &a, &r);
+    let mut sig = [0_u8; 64];
+    sig[..32].copy_from_slice(&r_enc);
+    sig[32..64].copy_from_slice(&s);
+    sig
+}
+
+/// Verifies an RFC 8032 `Ed25519` detached signature using ONLY the 32-byte `public_key`!
+#[must_use]
+pub fn ed25519_verify(public_key: &Hash32, msg: &[u8], sig: &Bytes64) -> bool {
+    let mut r_bytes = [0_u8; 32];
+    r_bytes.copy_from_slice(&sig[..32]);
+    let mut s_bytes = [0_u8; 32];
+    s_bytes.copy_from_slice(&sig[32..64]);
+
+    // Reject non-canonical S >= L (RFC 8032 §5.1.7 malleability guard).
+    if !scalar_lt_l(&s_bytes) {
+        return false;
+    }
+    let Some(a_pt) = ExtPoint::decode(public_key) else {
+        return false;
+    };
+    let Some(r_pt) = ExtPoint::decode(&r_bytes) else {
+        return false;
+    };
+
+    let mut k_in = Vec::with_capacity(64 + msg.len());
+    k_in.extend_from_slice(&r_bytes);
+    k_in.extend_from_slice(public_key);
+    k_in.extend_from_slice(msg);
+    let k = reduce_512_mod_l(&sha512(&k_in));
+
+    let lhs = ed25519_base_point().scalar_mul(&s_bytes);
+    let rhs = r_pt.add(&a_pt.scalar_mul(&k));
+    ct_eq_32(&lhs.encode(), &rhs.encode())
+}
+
+/// Verifies hex-encoded RFC 8032 `Ed25519` signature against hex-encoded public key.
+#[must_use]
+pub fn verify_ed25519_hex(public_key_hex: &str, msg: &[u8], signature_hex: &str) -> bool {
+    let (Some(pk), Some(sig)) = (hex_to_hash(public_key_hex), hex_to_bytes64(signature_hex)) else {
+        return false;
+    };
+    ed25519_verify(&pk, msg, &sig)
+}
+
+// --- Field F_{2^255 - 19} in 5 × 51-bit limbs ---
+
+const MASK51: u64 = (1_u64 << 51) - 1;
+
+#[derive(Debug, Clone, Copy)]
+struct Fe([u64; 5]);
+
+impl Fe {
+    const ZERO: Self = Self([0; 5]);
+    const ONE: Self = Self([1, 0, 0, 0, 0]);
+
+    const fn from_u64(v: u64) -> Self {
+        Self([v & MASK51, v >> 51, 0, 0, 0])
+    }
+
+    fn reduce(mut l: [u64; 5]) -> Self {
+        for _ in 0..2 {
+            for i in 0..4 {
+                let c = l[i] >> 51;
+                l[i] &= MASK51;
+                l[i + 1] += c;
+            }
+            let c = l[4] >> 51;
+            l[4] &= MASK51;
+            l[0] += c * 19;
+            let c0 = l[0] >> 51;
+            l[0] &= MASK51;
+            l[1] += c0;
+        }
+        Self(l)
+    }
+
+    fn from_bytes_masked(b: &[u8; 32]) -> Self {
+        let w0 = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+        let w1 = u64::from_le_bytes([b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]]);
+        let w2 = u64::from_le_bytes([b[16], b[17], b[18], b[19], b[20], b[21], b[22], b[23]]);
+        let w3 = u64::from_le_bytes([b[24], b[25], b[26], b[27], b[28], b[29], b[30], b[31]]);
+        Self([
+            w0 & MASK51,
+            ((w0 >> 51) | (w1 << 13)) & MASK51,
+            ((w1 >> 38) | (w2 << 26)) & MASK51,
+            ((w2 >> 25) | (w3 << 39)) & MASK51,
+            (w3 >> 12) & MASK51,
+        ])
+    }
+
+    fn to_bytes(self) -> [u8; 32] {
+        let mut l = Self::reduce(self.0).0;
+        let mut q = (l[0] + 19) >> 51;
+        q = (l[1] + q) >> 51;
+        q = (l[2] + q) >> 51;
+        q = (l[3] + q) >> 51;
+        q = (l[4] + q) >> 51;
+
+        l[0] += 19 * q;
+        for i in 0..4 {
+            let c = l[i] >> 51;
+            l[i] &= MASK51;
+            l[i + 1] += c;
+        }
+        l[4] &= MASK51;
+
+        let w0 = l[0] | (l[1] << 51);
+        let w1 = (l[1] >> 13) | (l[2] << 38);
+        let w2 = (l[2] >> 26) | (l[3] << 25);
+        let w3 = (l[3] >> 39) | (l[4] << 12);
+        let mut out = [0_u8; 32];
+        out[0..8].copy_from_slice(&w0.to_le_bytes());
+        out[8..16].copy_from_slice(&w1.to_le_bytes());
+        out[16..24].copy_from_slice(&w2.to_le_bytes());
+        out[24..32].copy_from_slice(&w3.to_le_bytes());
+        out
+    }
+
+    fn add(self, rhs: Self) -> Self {
+        Self::reduce([
+            self.0[0] + rhs.0[0],
+            self.0[1] + rhs.0[1],
+            self.0[2] + rhs.0[2],
+            self.0[3] + rhs.0[3],
+            self.0[4] + rhs.0[4],
+        ])
+    }
+
+    fn sub(self, rhs: Self) -> Self {
+        // Add 2*p to avoid underflow before subtracting reduced limbs.
+        let a = Self::reduce(self.0).0;
+        let b = Self::reduce(rhs.0).0;
+        Self::reduce([
+            a[0] + 2 * (MASK51 - 18) - b[0],
+            a[1] + 2 * MASK51 - b[1],
+            a[2] + 2 * MASK51 - b[2],
+            a[3] + 2 * MASK51 - b[3],
+            a[4] + 2 * MASK51 - b[4],
+        ])
+    }
+
+    fn neg(self) -> Self {
+        Self::ZERO.sub(self)
+    }
+
+    fn mul(self, rhs: Self) -> Self {
+        let a = [
+            u128::from(self.0[0]),
+            u128::from(self.0[1]),
+            u128::from(self.0[2]),
+            u128::from(self.0[3]),
+            u128::from(self.0[4]),
+        ];
+        let b = [
+            u128::from(rhs.0[0]),
+            u128::from(rhs.0[1]),
+            u128::from(rhs.0[2]),
+            u128::from(rhs.0[3]),
+            u128::from(rhs.0[4]),
+        ];
+        let b1_19 = b[1] * 19;
+        let b2_19 = b[2] * 19;
+        let b3_19 = b[3] * 19;
+        let b4_19 = b[4] * 19;
+
+        let mut t = [
+            a[0] * b[0] + a[1] * b4_19 + a[2] * b3_19 + a[3] * b2_19 + a[4] * b1_19,
+            a[0] * b[1] + a[1] * b[0] + a[2] * b4_19 + a[3] * b3_19 + a[4] * b2_19,
+            a[0] * b[2] + a[1] * b[1] + a[2] * b[0] + a[3] * b4_19 + a[4] * b3_19,
+            a[0] * b[3] + a[1] * b[2] + a[2] * b[1] + a[3] * b[0] + a[4] * b4_19,
+            a[0] * b[4] + a[1] * b[3] + a[2] * b[2] + a[3] * b[1] + a[4] * b[0],
+        ];
+        let mask = u128::from(MASK51);
+        for i in 0..4 {
+            let c = t[i] >> 51;
+            t[i] &= mask;
+            t[i + 1] += c;
+        }
+        let c = t[4] >> 51;
+        t[4] &= mask;
+        t[0] += c * 19;
+        let c0 = t[0] >> 51;
+        t[0] &= mask;
+        t[1] += c0;
+        Self::reduce([
+            t[0] as u64,
+            t[1] as u64,
+            t[2] as u64,
+            t[3] as u64,
+            t[4] as u64,
+        ])
+    }
+
+    fn sq(self) -> Self {
+        self.mul(self)
+    }
+
+    fn pow_le(self, exp: &[u8; 32]) -> Self {
+        let mut acc = Self::ONE;
+        for &byte in exp.iter().rev() {
+            for bit in (0..8).rev() {
+                acc = acc.sq();
+                if ((byte >> bit) & 1) == 1 {
+                    acc = acc.mul(self);
+                }
+            }
+        }
+        acc
+    }
+
+    fn inv(self) -> Self {
+        // p - 2 = 2^255 - 21
+        let mut exp = [0xff_u8; 32];
+        exp[0] = 0xeb;
+        exp[31] = 0x7f;
+        self.pow_le(&exp)
+    }
+
+    fn pow_p58(self) -> Self {
+        // (p - 5) / 8 = 2^252 - 3
+        let mut exp = [0xff_u8; 32];
+        exp[0] = 0xfd;
+        exp[31] = 0x0f;
+        self.pow_le(&exp)
+    }
+
+    fn is_eq(self, other: Self) -> bool {
+        ct_eq_32(&self.to_bytes(), &other.to_bytes())
+    }
+}
+
+struct Ed25519Params {
+    d: Fe,
+    d2: Fe,
+    sqrt_m1: Fe,
+    base: ExtPoint,
+}
+
+#[allow(clippy::many_single_char_names)]
+fn ed25519_params() -> &'static Ed25519Params {
+    static PARAMS: OnceLock<Ed25519Params> = OnceLock::new();
+    PARAMS.get_or_init(|| {
+        let d = Fe::from_u64(121_665).neg().mul(Fe::from_u64(121_666).inv());
+        let d2 = d.add(d);
+        let mut exp = [0xff_u8; 32];
+        exp[0] = 0xfb;
+        exp[31] = 0x1f;
+        let sqrt_m1 = Fe::from_u64(2).pow_le(&exp);
+        let y = Fe::from_u64(4).mul(Fe::from_u64(5).inv());
+        let y2 = y.sq();
+        let u = y2.sub(Fe::ONE);
+        let v = d.mul(y2).add(Fe::ONE);
+        let v3 = v.sq().mul(v);
+        let v7 = v3.sq().mul(v);
+        let mut x = u.mul(v3).mul(u.mul(v7).pow_p58());
+        if !v.mul(x.sq()).is_eq(u) {
+            x = x.mul(sqrt_m1);
+        }
+        if (x.to_bytes()[0] & 1) == 1 {
+            x = x.neg();
+        }
+        let base = ExtPoint {
+            x,
+            y,
+            z: Fe::ONE,
+            t: x.mul(y),
+        };
+        Ed25519Params {
+            d,
+            d2,
+            sqrt_m1,
+            base,
+        }
+    })
+}
+
+fn ed25519_d() -> Fe {
+    ed25519_params().d
+}
+
+fn ed25519_sqrt_m1() -> Fe {
+    ed25519_params().sqrt_m1
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ExtPoint {
+    x: Fe,
+    y: Fe,
+    z: Fe,
+    t: Fe,
+}
+
+impl ExtPoint {
+    const IDENTITY: Self = Self {
+        x: Fe::ZERO,
+        y: Fe::ONE,
+        z: Fe::ONE,
+        t: Fe::ZERO,
+    };
+
+    #[allow(clippy::many_single_char_names)]
+    fn add(&self, rhs: &Self) -> Self {
+        let a = self.y.sub(self.x).mul(rhs.y.sub(rhs.x));
+        let b = self.y.add(self.x).mul(rhs.y.add(rhs.x));
+        let c = self.t.mul(ed25519_params().d2).mul(rhs.t);
+        let z_prod = self.z.mul(rhs.z);
+        let d = z_prod.add(z_prod);
+        let e = b.sub(a);
+        let f = d.sub(c);
+        let g = d.add(c);
+        let h = b.add(a);
+        Self {
+            x: e.mul(f),
+            y: g.mul(h),
+            t: e.mul(h),
+            z: f.mul(g),
+        }
+    }
+
+    fn scalar_mul(&self, scalar_le: &[u8; 32]) -> Self {
+        let mut acc = Self::IDENTITY;
+        let mut base = *self;
+        for &byte in scalar_le {
+            for bit in 0..8 {
+                if ((byte >> bit) & 1) == 1 {
+                    acc = acc.add(&base);
+                }
+                base = base.add(&base);
+            }
+        }
+        acc
+    }
+
+    fn encode(&self) -> Hash32 {
+        let zinv = self.z.inv();
+        let x = self.x.mul(zinv).to_bytes();
+        let mut y = self.y.mul(zinv).to_bytes();
+        y[31] |= (x[0] & 1) << 7;
+        y
+    }
+
+    fn decode(bytes: &Hash32) -> Option<Self> {
+        let sign = (bytes[31] >> 7) & 1;
+        let mut y_bytes = *bytes;
+        y_bytes[31] &= 0x7f;
+
+        // Enforce strict canonical y < 2^255 - 19 per RFC 8032 §5.1.3.
+        let w0 = u64::from_le_bytes([
+            y_bytes[0], y_bytes[1], y_bytes[2], y_bytes[3], y_bytes[4], y_bytes[5], y_bytes[6],
+            y_bytes[7],
+        ]);
+        let w1 = u64::from_le_bytes([
+            y_bytes[8],
+            y_bytes[9],
+            y_bytes[10],
+            y_bytes[11],
+            y_bytes[12],
+            y_bytes[13],
+            y_bytes[14],
+            y_bytes[15],
+        ]);
+        let w2 = u64::from_le_bytes([
+            y_bytes[16],
+            y_bytes[17],
+            y_bytes[18],
+            y_bytes[19],
+            y_bytes[20],
+            y_bytes[21],
+            y_bytes[22],
+            y_bytes[23],
+        ]);
+        let w3 = u64::from_le_bytes([
+            y_bytes[24],
+            y_bytes[25],
+            y_bytes[26],
+            y_bytes[27],
+            y_bytes[28],
+            y_bytes[29],
+            y_bytes[30],
+            y_bytes[31],
+        ]);
+        if w3 == 0x7fff_ffff_ffff_ffff && w2 == u64::MAX && w1 == u64::MAX && w0 >= u64::MAX - 18 {
+            return None;
+        }
+
+        let y = Fe::from_bytes_masked(&y_bytes);
+        let y2 = y.sq();
+        let u = y2.sub(Fe::ONE);
+        let v = ed25519_d().mul(y2).add(Fe::ONE);
+        let v3 = v.sq().mul(v);
+        let v7 = v3.sq().mul(v);
+        let mut x = u.mul(v3).mul(u.mul(v7).pow_p58());
+
+        let vx2 = v.mul(x.sq());
+        if !vx2.is_eq(u) {
+            if vx2.is_eq(u.neg()) {
+                x = x.mul(ed25519_sqrt_m1());
+            } else {
+                return None;
+            }
+        }
+        let x_bytes = x.to_bytes();
+        let x_is_zero = x_bytes.iter().all(|&b| b == 0);
+        if x_is_zero && sign == 1 {
+            return None;
+        }
+        if (x_bytes[0] & 1) != sign {
+            x = x.neg();
+        }
+        Some(Self {
+            x,
+            y,
+            z: Fe::ONE,
+            t: x.mul(y),
+        })
+    }
+}
+
+fn ed25519_base_point() -> ExtPoint {
+    ed25519_params().base
+}
+
+fn clamp_ed25519_scalar(raw32: &[u8]) -> [u8; 32] {
+    let mut s = [0_u8; 32];
+    s.copy_from_slice(&raw32[..32]);
+    s[0] &= 0xf8;
+    s[31] &= 0x7f;
+    s[31] |= 0x40;
+    s
+}
+
+// Group order L = 2^252 + 27742317777372353535851937790883648493 (little-endian u64 limbs).
+const ED25519_L: [u64; 4] = [
+    0x5812_631a_5cf5_d3ed,
+    0x14de_f9de_a2f7_9cd6,
+    0x0000_0000_0000_0000,
+    0x1000_0000_0000_0000,
+];
+
+fn bytes32_to_limbs4(b: &[u8; 32]) -> [u64; 4] {
+    [
+        u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]),
+        u64::from_le_bytes([b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]]),
+        u64::from_le_bytes([b[16], b[17], b[18], b[19], b[20], b[21], b[22], b[23]]),
+        u64::from_le_bytes([b[24], b[25], b[26], b[27], b[28], b[29], b[30], b[31]]),
+    ]
+}
+
+fn limbs4_to_bytes32(l: &[u64; 4]) -> [u8; 32] {
+    let mut out = [0_u8; 32];
+    for (idx, &w) in l.iter().enumerate() {
+        out[idx * 8..(idx + 1) * 8].copy_from_slice(&w.to_le_bytes());
+    }
+    out
+}
+
+fn limbs5_ge_l(r: &[u64; 5]) -> bool {
+    if r[4] > 0 {
+        return true;
+    }
+    for i in (0..4).rev() {
+        if r[i] > ED25519_L[i] {
+            return true;
+        }
+        if r[i] < ED25519_L[i] {
+            return false;
+        }
+    }
+    true
+}
+
+fn limbs5_sub_l(r: &mut [u64; 5]) {
+    let mut borrow = 0_u128;
+    for i in 0..4 {
+        let sub = u128::from(ED25519_L[i]) + borrow;
+        let cur = u128::from(r[i]);
+        if cur >= sub {
+            r[i] = (cur - sub) as u64;
+            borrow = 0;
+        } else {
+            r[i] = ((1_u128 << 64) + cur - sub) as u64;
+            borrow = 1;
+        }
+    }
+    r[4] = r[4].wrapping_sub(borrow as u64);
+}
+
+fn scalar_lt_l(s: &[u8; 32]) -> bool {
+    let w = bytes32_to_limbs4(s);
+    !limbs5_ge_l(&[w[0], w[1], w[2], w[3], 0])
+}
+
+fn reduce_limbs8_mod_l(src: &[u64; 8]) -> [u8; 32] {
+    let mut rem = [0_u64; 5];
+    for word_idx in (0..8).rev() {
+        let word = src[word_idx];
+        for bit in (0..64).rev() {
+            let in_bit = (word >> bit) & 1;
+            let mut carry = in_bit;
+            for dst in &mut rem {
+                let next_carry = *dst >> 63;
+                *dst = (*dst << 1) | carry;
+                carry = next_carry;
+            }
+            if limbs5_ge_l(&rem) {
+                limbs5_sub_l(&mut rem);
+            }
+        }
+    }
+    limbs4_to_bytes32(&[rem[0], rem[1], rem[2], rem[3]])
+}
+
+fn reduce_512_mod_l(bytes: &Bytes64) -> [u8; 32] {
+    let mut limbs = [0_u64; 8];
+    for (idx, dst) in limbs.iter_mut().enumerate() {
+        let off = idx * 8;
+        *dst = u64::from_le_bytes([
+            bytes[off],
+            bytes[off + 1],
+            bytes[off + 2],
+            bytes[off + 3],
+            bytes[off + 4],
+            bytes[off + 5],
+            bytes[off + 6],
+            bytes[off + 7],
+        ]);
+    }
+    reduce_limbs8_mod_l(&limbs)
+}
+
+fn scalar_mul_add_mod_l(k_bytes: &[u8; 32], a_bytes: &[u8; 32], r_bytes: &[u8; 32]) -> [u8; 32] {
+    let k = bytes32_to_limbs4(k_bytes);
+    let a = bytes32_to_limbs4(a_bytes);
+    let r = bytes32_to_limbs4(r_bytes);
+    let mut acc = [0_u64; 8];
+    for i in 0..4 {
+        let mut carry = 0_u128;
+        for j in 0..4 {
+            let prod = u128::from(k[i]) * u128::from(a[j]) + u128::from(acc[i + j]) + carry;
+            acc[i + j] = prod as u64;
+            carry = prod >> 64;
+        }
+        acc[i + 4] = acc[i + 4].wrapping_add(carry as u64);
+    }
+    let mut carry = 0_u128;
+    for i in 0..4 {
+        let sum = u128::from(acc[i]) + u128::from(r[i]) + carry;
+        acc[i] = sum as u64;
+        carry = sum >> 64;
+    }
+    for slot in &mut acc[4..] {
+        if carry == 0 {
+            break;
+        }
+        let sum = u128::from(*slot) + carry;
+        *slot = sum as u64;
+        carry = sum >> 64;
+    }
+    reduce_limbs8_mod_l(&acc)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -877,5 +1850,70 @@ mod tests {
                 ));
             }
         }
+
+        // 5. Lossless JSON persistence round-trip for TransparencyLog.
+        let restored = TransparencyLog::from_json(&log.to_json()).expect("restore log");
+        assert_eq!(restored.len(), log.len());
+        assert_eq!(restored.root_hash(), log.root_hash());
+        assert!(restored.verify_all_integrity());
+    }
+
+    #[test]
+    fn sha512_and_rfc8032_ed25519_match_official_test_vectors() {
+        // FIPS 180-4 SHA-512("abc")
+        assert_eq!(
+            bytes_to_hex(&sha512(b"abc")),
+            "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+        );
+
+        // RFC 8032 §7.1 Test Vector 1 (empty message)
+        let seed1 = hex_to_hash("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+            .expect("seed1");
+        let kp1 = Ed25519Keypair::from_seed(seed1);
+        assert_eq!(
+            kp1.public_key_hex(),
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+        );
+        let sig1 = kp1.sign(b"");
+        assert_eq!(
+            bytes_to_hex(&sig1),
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+        );
+        assert!(ed25519_verify(&kp1.public_key, b"", &sig1));
+        assert!(!ed25519_verify(&kp1.public_key, b"x", &sig1));
+
+        // RFC 8032 §7.1 Test Vector 2 (1-byte message 0x72)
+        let seed2 = hex_to_hash("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
+            .expect("seed2");
+        let kp2 = Ed25519Keypair::from_seed(seed2);
+        assert_eq!(
+            kp2.public_key_hex(),
+            "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+        );
+        let sig2 = kp2.sign(&[0x72]);
+        assert_eq!(
+            bytes_to_hex(&sig2),
+            "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"
+        );
+        assert!(ed25519_verify(&kp2.public_key, &[0x72], &sig2));
+
+        // RFC 8032 §7.1 Test Vector 3 (2-byte message 0xaf82)
+        let seed3 = hex_to_hash("c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7")
+            .expect("seed3");
+        let kp3 = Ed25519Keypair::from_seed(seed3);
+        assert_eq!(
+            kp3.public_key_hex(),
+            "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025"
+        );
+        let sig3 = kp3.sign(&[0xaf, 0x82]);
+        assert_eq!(
+            bytes_to_hex(&sig3),
+            "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a"
+        );
+        assert!(ed25519_verify(&kp3.public_key, &[0xaf, 0x82], &sig3));
+        // Forged 1-bit flip in signature MUST fail!
+        let mut forged_sig = sig3;
+        forged_sig[63] ^= 0x01;
+        assert!(!ed25519_verify(&kp3.public_key, &[0xaf, 0x82], &forged_sig));
     }
 }

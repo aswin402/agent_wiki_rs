@@ -18,10 +18,14 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
 
 use crate::error::{Result, WikiError};
-use crate::graph::HypergraphStore;
-use crate::model::{NodeDraft, NodeId, NodeKind, SourceTrust, Timestamp};
+use crate::graph::{EpisodeOutcome, HypergraphStore};
+use crate::io::json::JsonValue;
+use crate::model::{EpisodeId, NodeDraft, NodeId, NodeKind, SourceTrust, Timestamp};
 
 /// Single recorded action step inside a teacher reference or student trial trajectory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -557,6 +561,460 @@ pub fn accept_distilled_skill(
     .with_trust(SourceTrust::VerifiedTest, 0.92)
     .with_tags(tags);
     Ok(store.insert_raw_node(draft))
+}
+
+/// Configuration for live subprocess clean-room student distillation (`run_subprocess_distillation_loop`).
+#[derive(Debug, Clone)]
+pub struct SubprocessDistillConfig {
+    /// Shell command template executed per clean-room student trial.
+    ///
+    /// Supports placeholders `{prompt_file}`, `{skill_file}`, `{workdir}`, `{round}`, `{trial}`
+    /// AND receives `AGENT_WIKI_TASK_PROMPT`, `AGENT_WIKI_PROMPT_FILE`, `AGENT_WIKI_SKILL_FILE`,
+    /// `AGENT_WIKI_WORKDIR`, `AGENT_WIKI_ROUND`, and `AGENT_WIKI_TRIAL` environment variables.
+    pub student_cmd: String,
+    /// Optional base directory for isolated trial workdirs (defaults to `std::env::temp_dir()`).
+    pub work_root: Option<PathBuf>,
+}
+
+/// Automatically extracts a [`ReferenceSession`] from a recorded winning [`EpisodeId`] inside `store`.
+pub fn extract_reference_from_episode(
+    store: &HypergraphStore,
+    episode_id: EpisodeId,
+    skill_title: Option<&str>,
+) -> Result<ReferenceSession> {
+    let ep = store
+        .episodes()
+        .iter()
+        .find(|e| e.id == episode_id)
+        .ok_or_else(|| WikiError::InvalidInput(format!("episode `{}` not found", episode_id.0)))?;
+    if ep.outcome != EpisodeOutcome::Success {
+        return Err(WikiError::InvalidInput(format!(
+            "episode `{}` did not succeed (outcome={:?}); distill requires a winning reference session",
+            episode_id.0, ep.outcome
+        )));
+    }
+    if ep.action_sequence.is_empty() {
+        return Err(WikiError::InvalidInput(format!(
+            "episode `{}` has no recorded action_sequence steps",
+            episode_id.0
+        )));
+    }
+
+    let steps: Vec<TraceStep> = ep
+        .action_sequence
+        .iter()
+        .map(|act| {
+            let (tool, action) = act.split_once(':').map_or_else(
+                || ("shell".to_string(), act.trim().to_string()),
+                |(lhs, rhs)| (lhs.trim().to_string(), rhs.trim().to_string()),
+            );
+            TraceStep {
+                tool,
+                action,
+                target_path: None,
+                succeeded: true,
+                output_excerpt: "ok".to_string(),
+            }
+        })
+        .collect();
+
+    let mut checks = Vec::new();
+    for (idx, st) in steps.iter().enumerate() {
+        let token = st
+            .action
+            .split_whitespace()
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !token.is_empty() {
+            checks.push(VerificationCheck {
+                name: format!("step_{}_executed", idx + 1),
+                kind: CheckKind::RequiredStep(token),
+            });
+        }
+    }
+
+    let title = skill_title.map_or_else(
+        || format!("Distilled Episode {} Skill", episode_id.0),
+        ToString::to_string,
+    );
+    Ok(ReferenceSession {
+        skill_title: title,
+        task_prompt: ep.query.clone(),
+        steps,
+        reference_output: format!("Episode {} completed: {}", episode_id.0, ep.query),
+        candidate_checks: checks,
+        tags: ep.context_tags.clone(),
+    })
+}
+
+/// Automatically extracts a [`ReferenceSession`] from a real AI agent harness JSONL transcript
+/// (Claude Code, Codex CLI, `OpenCode`, or `agent-wiki` `observations.jsonl`).
+pub fn extract_reference_from_jsonl(
+    raw_jsonl: &str,
+    skill_title: Option<&str>,
+) -> Result<ReferenceSession> {
+    let mut task_prompt = String::new();
+    let mut reference_output = String::new();
+    let mut steps: Vec<TraceStep> = Vec::new();
+    let mut tags_set: BTreeSet<String> = BTreeSet::new();
+
+    for raw_line in raw_jsonl.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || !line.starts_with('{') {
+            continue;
+        }
+        let Ok(val) = JsonValue::parse(line) else {
+            continue;
+        };
+
+        let role = val
+            .field("role")
+            .or_else(|| val.field("type"))
+            .and_then(JsonValue::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let text = val
+            .field("content")
+            .or_else(|| val.field("text"))
+            .or_else(|| val.field("message"))
+            .and_then(JsonValue::as_str)
+            .map_or("", str::trim);
+
+        if matches!(role.as_str(), "user" | "human" | "prompt")
+            && task_prompt.is_empty()
+            && !text.is_empty()
+        {
+            task_prompt = text.to_string();
+        }
+        if matches!(role.as_str(), "assistant" | "agent" | "final") && !text.is_empty() {
+            reference_output = text.to_string();
+        }
+
+        // Direct tool event frame (Claude/Codex/OpenCode/observations.jsonl).
+        let tool_name = val
+            .field("tool")
+            .or_else(|| val.field("tool_name"))
+            .or_else(|| val.field("name"))
+            .and_then(JsonValue::as_str);
+        if let Some(tn) = tool_name
+            && !matches!(role.as_str(), "user" | "human")
+        {
+            let action = val
+                .field("action")
+                .or_else(|| val.field("command"))
+                .or_else(|| val.field("summary"))
+                .and_then(JsonValue::as_str)
+                .or_else(|| {
+                    val.field("input").and_then(|inp| {
+                        inp.field("command")
+                            .or_else(|| inp.field("cmd"))
+                            .or_else(|| inp.field("path"))
+                            .and_then(JsonValue::as_str)
+                    })
+                })
+                .unwrap_or(tn)
+                .trim()
+                .to_string();
+            let target_path = val
+                .field("target_path")
+                .or_else(|| val.field("path"))
+                .or_else(|| val.field("file"))
+                .and_then(JsonValue::as_str)
+                .or_else(|| {
+                    val.field("input")
+                        .and_then(|inp| inp.field("path").and_then(JsonValue::as_str))
+                })
+                .map(ToString::to_string);
+            let succeeded = val
+                .field("succeeded")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or_else(|| {
+                    val.field("exit_code")
+                        .and_then(JsonValue::as_u64)
+                        .is_none_or(|c| c == 0)
+                });
+            let output_excerpt = val
+                .field("output")
+                .or_else(|| val.field("output_excerpt"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("ok")
+                .chars()
+                .take(180)
+                .collect();
+            if let Some(dom) = val.field("domain").and_then(JsonValue::as_str)
+                && !dom.trim().is_empty()
+            {
+                tags_set.insert(dom.trim().to_ascii_lowercase());
+            }
+            if !action.is_empty() {
+                steps.push(TraceStep {
+                    tool: tn.to_string(),
+                    action,
+                    target_path,
+                    succeeded,
+                    output_excerpt,
+                });
+            }
+        }
+
+        // Nested Claude-style `content: [{ "type": "tool_use", "name": ..., "input": ... }]`.
+        if let Some(arr) = val.field("content").and_then(JsonValue::as_array) {
+            for block in arr {
+                let btype = block
+                    .field("type")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("");
+                if btype == "tool_use" || btype == "tool_call" {
+                    let tn = block
+                        .field("name")
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("tool");
+                    let action = block
+                        .field("input")
+                        .and_then(|inp| {
+                            inp.field("command")
+                                .or_else(|| inp.field("cmd"))
+                                .or_else(|| inp.field("path"))
+                                .and_then(JsonValue::as_str)
+                        })
+                        .unwrap_or(tn)
+                        .to_string();
+                    let target_path = block
+                        .field("input")
+                        .and_then(|inp| inp.field("path").and_then(JsonValue::as_str))
+                        .map(ToString::to_string);
+                    steps.push(TraceStep {
+                        tool: tn.to_string(),
+                        action,
+                        target_path,
+                        succeeded: true,
+                        output_excerpt: "ok".to_string(),
+                    });
+                } else if btype == "text"
+                    && matches!(role.as_str(), "assistant" | "agent")
+                    && let Some(t) = block.field("text").and_then(JsonValue::as_str)
+                    && !t.trim().is_empty()
+                {
+                    reference_output = t.trim().to_string();
+                }
+            }
+        }
+    }
+
+    if steps.is_empty() {
+        return Err(WikiError::InvalidInput(
+            "JSONL session contains no extractable tool steps".to_string(),
+        ));
+    }
+    if task_prompt.is_empty() {
+        task_prompt = "Reproduce the verified workflow captured in the session trace.".to_string();
+    }
+    if reference_output.is_empty() {
+        reference_output = "Workflow steps completed cleanly.".to_string();
+    }
+
+    let mut checks = Vec::new();
+    for (idx, st) in steps.iter().enumerate() {
+        if st.succeeded {
+            let needle = st
+                .action
+                .split_whitespace()
+                .take(2)
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !needle.is_empty() {
+                checks.push(VerificationCheck {
+                    name: format!("step_{}_ok", idx + 1),
+                    kind: CheckKind::RequiredStep(needle),
+                });
+            }
+            if let Some(ref p) = st.target_path {
+                checks.push(VerificationCheck {
+                    name: format!("file_{}_touched", idx + 1),
+                    kind: CheckKind::RequiredFile(p.clone()),
+                });
+            }
+        }
+    }
+
+    let title = skill_title.map_or_else(
+        || "Distilled Session Workflow".to_string(),
+        ToString::to_string,
+    );
+    Ok(ReferenceSession {
+        skill_title: title,
+        task_prompt,
+        steps,
+        reference_output,
+        candidate_checks: checks,
+        tags: tags_set.into_iter().collect(),
+    })
+}
+
+/// Runs the live clean-room **Teacher → Student Subprocess Distillation Loop**:
+/// executes `sub_cfg.student_cmd` inside a fresh isolated temp workdir for each trial with ONLY
+/// the verbatim `reference.task_prompt` (`task_prompt.txt`) and current `SKILL.md` (zero teacher
+/// hints!), parses student trial traces, diagnoses First Divergence, patches `## Pitfalls`, and
+/// gates `ready_for_accept` on real `$k$-of-$n$` passes!
+pub fn run_subprocess_distillation_loop(
+    reference: &ReferenceSession,
+    distill_cfg: &DistillConfig,
+    sub_cfg: &SubprocessDistillConfig,
+) -> Result<DistillationReport> {
+    let base_root = sub_cfg
+        .work_root
+        .clone()
+        .unwrap_or_else(std::env::temp_dir)
+        .join(format!("agent_wiki_distill_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base_root);
+    fs::create_dir_all(&base_root)?;
+
+    let report = run_distillation_loop(reference, distill_cfg, |skill_md, round, trial_idx| {
+        let trial_dir = base_root.join(format!("r{round}_t{trial_idx}"));
+        let _ = fs::remove_dir_all(&trial_dir);
+        let _ = fs::create_dir_all(&trial_dir);
+        let prompt_file = trial_dir.join("task_prompt.txt");
+        let skill_file = trial_dir.join("SKILL.md");
+        let _ = fs::write(&prompt_file, &reference.task_prompt);
+        let _ = fs::write(&skill_file, skill_md);
+
+        let expanded = sub_cfg
+            .student_cmd
+            .replace("{prompt_file}", &prompt_file.to_string_lossy())
+            .replace("{skill_file}", &skill_file.to_string_lossy())
+            .replace("{workdir}", &trial_dir.to_string_lossy())
+            .replace("{round}", &round.to_string())
+            .replace("{trial}", &trial_idx.to_string());
+
+        let out = Command::new("sh")
+            .arg("-c")
+            .arg(&expanded)
+            .current_dir(&trial_dir)
+            .env("AGENT_WIKI_TASK_PROMPT", &reference.task_prompt)
+            .env("AGENT_WIKI_PROMPT_FILE", &prompt_file)
+            .env("AGENT_WIKI_SKILL_FILE", &skill_file)
+            .env("AGENT_WIKI_WORKDIR", &trial_dir)
+            .env("AGENT_WIKI_ROUND", round.to_string())
+            .env("AGENT_WIKI_TRIAL", trial_idx.to_string())
+            .output();
+
+        let trace = match out {
+            Ok(output) => {
+                let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+                let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+                parse_student_subprocess_output(
+                    trial_idx,
+                    &stdout,
+                    &stderr,
+                    output.status.success(),
+                )
+            }
+            Err(err) => StudentTrialTrace {
+                trial_index: trial_idx,
+                steps: Vec::new(),
+                final_output: format!("subprocess spawn error: {err}"),
+            },
+        };
+        let _ = fs::remove_dir_all(&trial_dir);
+        trace
+    });
+
+    let _ = fs::remove_dir_all(&base_root);
+    report
+}
+
+fn parse_student_subprocess_output(
+    trial_index: usize,
+    stdout: &str,
+    stderr: &str,
+    cmd_ok: bool,
+) -> StudentTrialTrace {
+    let trimmed = stdout.trim();
+    // 1. Structured JSON trace output: `{"steps": [...], "final_output": "..."}`.
+    if trimmed.starts_with('{')
+        && let Ok(val) = JsonValue::parse(trimmed)
+    {
+        let steps: Vec<TraceStep> = val
+            .field("steps")
+            .and_then(JsonValue::as_array)
+            .map_or_default(|arr| {
+                arr.iter()
+                    .map(|item| TraceStep {
+                        tool: item
+                            .field("tool")
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("shell")
+                            .to_string(),
+                        action: item
+                            .field("action")
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        target_path: item
+                            .field("target_path")
+                            .and_then(JsonValue::as_str)
+                            .map(ToString::to_string),
+                        succeeded: item
+                            .field("succeeded")
+                            .and_then(JsonValue::as_bool)
+                            .unwrap_or(cmd_ok),
+                        output_excerpt: item
+                            .field("output_excerpt")
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                    })
+                    .collect()
+            });
+        let final_output = val
+            .field("final_output")
+            .or_else(|| val.field("output"))
+            .and_then(JsonValue::as_str)
+            .unwrap_or("")
+            .to_string();
+        return StudentTrialTrace {
+            trial_index,
+            steps,
+            final_output,
+        };
+    }
+
+    // 2. Simple line-oriented protocol: `STEP: <tool> | <action> | <ok|fail> [| <path>]`.
+    let mut steps = Vec::new();
+    let mut final_lines = Vec::new();
+    for line in stdout.lines() {
+        if let Some(rest) = line.strip_prefix("STEP:") {
+            let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
+            if parts.len() >= 2 {
+                let succeeded = parts.get(2).is_none_or(|s| {
+                    !s.eq_ignore_ascii_case("fail") && !s.eq_ignore_ascii_case("false")
+                });
+                let target_path = parts
+                    .get(3)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| (*s).to_string());
+                steps.push(TraceStep {
+                    tool: parts[0].to_string(),
+                    action: parts[1].to_string(),
+                    target_path,
+                    succeeded,
+                    output_excerpt: String::new(),
+                });
+                continue;
+            }
+        }
+        final_lines.push(line);
+    }
+    let mut final_output = final_lines.join("\n").trim().to_string();
+    if final_output.is_empty() && !stderr.trim().is_empty() {
+        final_output = stderr.trim().to_string();
+    }
+    StudentTrialTrace {
+        trial_index,
+        steps,
+        final_output,
+    }
 }
 
 fn actions_compatible(expected: &str, observed: &str) -> bool {

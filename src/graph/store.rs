@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::error::{Result, WikiError};
-use crate::evolve::{DialecticModel, EvolutionLedger, Instinct, RejectedEdit};
+use crate::evolve::{DialecticModel, EvolutionLedger, GovernanceRegistry, Instinct, RejectedEdit};
 use crate::model::{
     ActrTrace, BanditStats, BiTemporal, BlockEditOp, BlockEditOutcome, CoreMemoryBlock, EdgeId,
     EdgeKind, EpisodeId, Hyperedge, Node, NodeDraft, NodeId, NodeKind, NodeStatus, OntologySchema,
@@ -145,6 +145,8 @@ pub struct HypergraphStore {
     tool_descriptions: BTreeMap<String, String>,
     /// Persisted corpus-adaptive tuning profile installed by `auto_tune_corpus --apply`.
     corpus_profile: CorpusProfile,
+    /// Persisted `Signet` cryptographic skill governance & RFC 6962 Merkle transparency registry.
+    governance: GovernanceRegistry,
     /// Monotonic revision counter bumped on mutations (used for index invalidation).
     revision: u64,
 }
@@ -749,5 +751,23 @@ impl HypergraphStore {
             *map.entry(node.kind).or_insert(0) += 1;
         }
         map
+    }
+
+    /// Returns a read-only reference to the persisted `Signet` [`GovernanceRegistry`].
+    #[must_use]
+    pub const fn governance(&self) -> &GovernanceRegistry {
+        &self.governance
+    }
+
+    /// Returns a mutable reference to the persisted `Signet` [`GovernanceRegistry`].
+    pub fn governance_mut(&mut self) -> &mut GovernanceRegistry {
+        self.revision += 1;
+        &mut self.governance
+    }
+
+    /// Replaces the persisted `Signet` [`GovernanceRegistry`] (e.g. during snapshot/WAL restore).
+    pub fn set_governance(&mut self, gov: GovernanceRegistry) {
+        self.governance = gov;
+        self.revision += 1;
     }
 }

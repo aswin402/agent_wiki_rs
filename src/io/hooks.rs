@@ -16,8 +16,8 @@ use std::path::Path;
 use crate::AgentWiki;
 use crate::error::Result;
 use crate::evolve::{
-    InstinctConfig, NudgeConfig, SleepCycleConfig, ToolCallTrace, TurnObservation,
-    active_instincts_for_project, observe_instinct,
+    InstinctConfig, NudgeConfig, PrivacyConfig, SleepCycleConfig, ToolCallTrace, TurnObservation,
+    active_instincts_for_project, observe_instinct, sanitize_for_memory,
 };
 use crate::graph::{EpisodeOutcome, active_conflicts};
 use crate::io::json::JsonValue;
@@ -194,32 +194,40 @@ pub fn hook_session_start(
 }
 
 /// Records a `PreToolUse` / `PostToolUse` observation to `observations.jsonl` and distills atomic instincts.
+/// Automatically strips `<private>...</private>` blocks and redacts leaked credentials before persistence.
 pub fn hook_observe(
     wiki: &mut AgentWiki,
     obs: &ToolObservation,
     jsonl_path: Option<&Path>,
 ) -> Result<ObservationOutcome> {
+    let privacy = PrivacyConfig::default();
+    let mut clean_obs = obs.clone();
+    clean_obs.summary = sanitize_for_memory(&obs.summary, &privacy).cleaned;
+    if let Some(ref err) = obs.error_note {
+        clean_obs.error_note = Some(sanitize_for_memory(err, &privacy).cleaned);
+    }
+
     let mut logged_jsonl = false;
     if let Some(path) = jsonl_path {
-        append_observation_jsonl(path, obs)?;
+        append_observation_jsonl(path, &clean_obs)?;
         logged_jsonl = true;
     }
 
-    let domain = if obs.domain.trim().is_empty() {
-        obs.tool_name.to_ascii_lowercase()
+    let domain = if clean_obs.domain.trim().is_empty() {
+        clean_obs.tool_name.to_ascii_lowercase()
     } else {
-        obs.domain.to_ascii_lowercase()
+        clean_obs.domain.to_ascii_lowercase()
     };
 
-    if obs.succeeded && !obs.summary.trim().is_empty() {
-        let trigger = format!("using {} for {}", obs.tool_name, domain);
+    if clean_obs.succeeded && !clean_obs.summary.trim().is_empty() {
+        let trigger = format!("using {} for {}", clean_obs.tool_name, domain);
         let out = observe_instinct(
             &mut wiki.store,
-            &obs.project_id,
+            &clean_obs.project_id,
             &domain,
             &trigger,
-            &obs.summary,
-            obs.timestamp,
+            &clean_obs.summary,
+            clean_obs.timestamp,
             InstinctConfig::default(),
         );
         return Ok(ObservationOutcome {

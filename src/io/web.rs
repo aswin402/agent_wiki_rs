@@ -1196,6 +1196,65 @@ pub fn handle_http_request(
                 ("rendered", JsonValue::String(tl.rendered)),
             ]))
         }
+        "/api/nodes" => {
+            let raw_ids = query_param(query_str, "ids").unwrap_or_default();
+            let ids: Vec<NodeId> = raw_ids
+                .split(',')
+                .filter_map(|part| {
+                    let s = part.trim();
+                    if s.is_empty() {
+                        return None;
+                    }
+                    s.strip_prefix('n')
+                        .or_else(|| s.strip_prefix('N'))
+                        .unwrap_or(s)
+                        .parse::<u64>()
+                        .ok()
+                        .map(NodeId)
+                })
+                .collect();
+            let agent = query_param(query_str, "agent");
+            let project = query_param(query_str, "project");
+            let rep = wiki.get_nodes(&ids, agent.as_deref(), project.as_deref(), now);
+            let rows: Vec<JsonValue> = rep
+                .nodes
+                .iter()
+                .map(|n| {
+                    JsonValue::object(vec![
+                        ("id", JsonValue::String(n.node_id.to_string())),
+                        ("kind", JsonValue::String(n.kind.clone())),
+                        ("status", JsonValue::String(n.status.clone())),
+                        ("title", JsonValue::String(n.title.clone())),
+                        ("digest", JsonValue::String(n.digest.clone())),
+                        ("body", JsonValue::String(n.body.clone())),
+                        (
+                            "signet_state",
+                            n.signet_state
+                                .as_ref()
+                                .map_or(JsonValue::Null, |s| JsonValue::String(s.clone())),
+                        ),
+                        (
+                            "prov_entity_uri",
+                            n.prov_entity_uri
+                                .as_ref()
+                                .map_or(JsonValue::Null, |s| JsonValue::String(s.clone())),
+                        ),
+                        ("belief", JsonValue::Number(n.belief)),
+                    ])
+                })
+                .collect();
+            let skipped: Vec<JsonValue> = rep
+                .skipped_ids
+                .iter()
+                .map(|id| JsonValue::String(id.to_string()))
+                .collect();
+            HttpResponse::json(&JsonValue::object(vec![
+                ("count", JsonValue::Number(rows.len() as f64)),
+                ("nodes", JsonValue::Array(rows)),
+                ("skipped_ids", JsonValue::Array(skipped)),
+                ("rendered", JsonValue::String(rep.rendered)),
+            ]))
+        }
         "/api/governance" => {
             let node_raw = query_param(query_str, "node").unwrap_or_default();
             let reviewer = query_param(query_str, "reviewer");
@@ -1221,11 +1280,11 @@ pub fn handle_http_request(
                 ),
                 (
                     "publications",
-                    JsonValue::Number(wiki.governance.publications.len() as f64),
+                    JsonValue::Number(wiki.store.governance().publications.len() as f64),
                 ),
                 (
                     "revoked_count",
-                    JsonValue::Number(wiki.governance.revoked_versions.len() as f64),
+                    JsonValue::Number(wiki.store.governance().revoked_versions.len() as f64),
                 ),
                 (
                     "checks",
@@ -1246,7 +1305,7 @@ pub fn handle_http_request(
             ]))
         }
         "/api/transparency-log" => {
-            let log = &wiki.governance.transparency_log;
+            let log = &wiki.store.governance().transparency_log;
             HttpResponse::json(&JsonValue::object(vec![
                 ("tree_size", JsonValue::Number(log.len() as f64)),
                 (

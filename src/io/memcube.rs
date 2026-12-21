@@ -148,7 +148,10 @@ pub fn export_memcube(
     let mut exported_ids = BTreeSet::new();
     let mut node_vals = Vec::new();
     for node in store.nodes() {
-        if node.status != NodeStatus::Active || node.is_expired_at(cfg.now) {
+        if node.status != NodeStatus::Active
+            || node.is_expired_at(cfg.now)
+            || store.governance().is_node_revoked(node.id)
+        {
             continue;
         }
         if !node.access.can_read(cfg.exporting_agent.as_deref()) {
@@ -238,6 +241,27 @@ pub fn export_memcube(
     ];
     if cfg.include_ontology && !store.ontology().is_empty() {
         payload_fields.push(("ontology", store.ontology().to_json()));
+    }
+    if !store.governance().is_empty() {
+        let envelopes: Vec<JsonValue> = exported_ids
+            .iter()
+            .filter_map(|&nid| store.governance().publication_for_node(nid))
+            .filter(|env| {
+                !store
+                    .governance()
+                    .is_revoked(&env.logical_id, Some(env.version))
+            })
+            .map(crate::evolve::SkillPublicationEnvelope::to_json)
+            .collect();
+        if !envelopes.is_empty() {
+            payload_fields.push(("governance_envelopes", JsonValue::Array(envelopes)));
+            payload_fields.push((
+                "transparency_root",
+                JsonValue::String(crate::io::crypto_log::hash_to_hex(
+                    &store.governance().transparency_log.root_hash(),
+                )),
+            ));
+        }
     }
     let payload = JsonValue::object(payload_fields);
     let payload_str = payload.to_json_string();

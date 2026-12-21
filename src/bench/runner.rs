@@ -739,7 +739,27 @@ pub struct SignetDistillPrivacyTimelineV0110Summary {
     pub chronological_timeline_acl_ok: bool,
 }
 
-/// Complete 34-track benchmark summary.
+/// Track 35 (`v0.12.0`) Production Closure: Pure-`std` RFC 8032 **Ed25519** asymmetric signing,
+/// full v8 Snapshot + WAL persistence of `GovernanceRegistry` & RFC 6962 `TransparencyLog`,
+/// `skill_packager`/`memcube` revocation & `PROV-O` enforcement, automatic write-time privacy
+/// redaction across `hook_observe`/`session_commit`/`ingest_transcript`, Step-3 batch `L2`
+/// `hydrate_nodes` with RBAC ACL isolation, and live subprocess clean-room `Skill-Distill` loop
+/// with automatic `EpisodeRecord` & Claude/Codex `.jsonl` extractors.
+#[derive(Debug, Clone)]
+pub struct SignetPersistenceEd25519LiveDistillV0120Summary {
+    /// Official RFC 8032 Ed25519 vectors + asymmetric `certify_skill_ed25519` / public-key-only `verify_publication_ed25519`.
+    pub rfc8032_ed25519_and_public_key_signet_ok: bool,
+    /// `GovernanceRegistry` + RFC 6962 `TransparencyLog` persist across v8 snapshot & WAL reloads, and `skill_packager` / `memcube` block revoked skills & embed `PROV-O`.
+    pub governance_v8_snapshot_wal_and_packaging_ok: bool,
+    /// Automatic write-time `<private>` & credential redaction inside `hook_observe`, `session_commit`, and `ingest_transcript_text`.
+    pub auto_privacy_redaction_hooks_session_transcript_ok: bool,
+    /// 3-step progressive retrieval (`search` -> `timeline` -> `get_nodes` batch L2 hydration) enforcing ACL, Signet provenance & revocation.
+    pub three_step_progressive_batch_hydrate_acl_ok: bool,
+    /// Auto-extraction from `EpisodeRecord` & harness `.jsonl` + real live subprocess clean-room `run_subprocess_distillation_loop` converging 3/3 after first-divergence pitfall patch!
+    pub live_subprocess_distill_and_extractors_ok: bool,
+}
+
+/// Complete 35-track benchmark summary.
 #[derive(Debug, Clone)]
 pub struct BenchmarkSummary {
     /// Track 1 rows.
@@ -812,9 +832,12 @@ pub struct BenchmarkSummary {
     pub track33_v0100_turbo_petgraph_ast_stack: TurboQuantPetgraphAstGrepStackGraphV010Summary,
     /// Track 34 `v0.11.0` `Signet` Governance + `Skill-Distill` + Write-Time Privacy Redaction + Diversity Cap + Chronological `timeline`.
     pub track34_v0110_signet_distill_privacy_timeline: SignetDistillPrivacyTimelineV0110Summary,
+    /// Track 35 `v0.12.0` RFC 8032 Ed25519 + Persisted v8/WAL Governance + Auto-Privacy + Batch L2 Hydration + Live Subprocess Distill.
+    pub track35_v0120_ed25519_persistence_live_distill:
+        SignetPersistenceEd25519LiveDistillV0120Summary,
 }
 
-/// Runs the entire 34-track benchmark suite comparing baselines against `AgentWiki`.
+/// Runs the entire 35-track benchmark suite comparing baselines against `AgentWiki`.
 #[must_use]
 pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSummary {
     let track1_multihop = run_track1_multihop(weights, label);
@@ -854,6 +877,8 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         run_track33_v0100_turbo_petgraph_ast_stack(weights);
     let track34_v0110_signet_distill_privacy_timeline =
         run_track34_v0110_signet_distill_privacy_timeline(weights);
+    let track35_v0120_ed25519_persistence_live_distill =
+        run_track35_v0120_ed25519_persistence_live_distill(weights);
 
     BenchmarkSummary {
         track1_multihop,
@@ -891,6 +916,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         track32_v090_leann_markitdown,
         track33_v0100_turbo_petgraph_ast_stack,
         track34_v0110_signet_distill_privacy_timeline,
+        track35_v0120_ed25519_persistence_live_distill,
     }
 }
 
@@ -10104,5 +10130,385 @@ fn run_track34_v0110_signet_distill_privacy_timeline(
         privacy_write_time_redaction_ok,
         diversity_cap_across_sessions_ok,
         chronological_timeline_acl_ok,
+    }
+}
+
+fn run_track35_v0120_ed25519_persistence_live_distill(
+    weights: RetrievalWeights,
+) -> SignetPersistenceEd25519LiveDistillV0120Summary {
+    use std::collections::BTreeSet;
+    use std::fs;
+
+    use crate::AgentWiki;
+    use crate::evolve::{
+        DistillConfig, GraphShapePolicy, PublicationState, SubprocessDistillConfig,
+        extract_reference_from_episode, extract_reference_from_jsonl,
+        run_subprocess_distillation_loop,
+    };
+    use crate::graph::{EpisodeOutcome, EpisodeRecord};
+    use crate::io::{
+        Ed25519Keypair, MemCubeExportConfig, SessionTurnInput, SkillPackageConfig,
+        SkillPackageTarget, ToolObservation, WalOp, bytes_to_hex, ed25519_verify, hex_to_hash,
+        hook_observe, render_llms_txt_pair, verify_consistency_proof,
+    };
+    use crate::model::{
+        AccessPolicy, AccessVisibility, EdgeKind, EpisodeId, NodeDraft, NodeKind, Participant,
+        ParticipantRole, SourceTrust, Timestamp,
+    };
+
+    let now = Timestamp(20_000);
+    let tmp = std::env::temp_dir().join(format!("agent_wiki_t35_v0120_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let _ = fs::create_dir_all(&tmp);
+
+    // 1. Official RFC 8032 Ed25519 Vector 1 + Asymmetric Signet Certification & Public-Key Verify!
+    let seed1 = hex_to_hash("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+        .expect("seed1");
+    let kp1 = Ed25519Keypair::from_seed(seed1);
+    let sig1 = kp1.sign(b"");
+    let rfc_vec_ok = kp1.public_key_hex()
+        == "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+        && bytes_to_hex(&sig1)
+            == "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+        && ed25519_verify(&kp1.public_key, b"", &sig1);
+
+    let mut wiki = AgentWiki::with_weights(weights);
+    let ev_id = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Production Release Grounding",
+                "Verified release gates require fmt, clippy, and all tests passing.",
+                now,
+            )
+            .with_trust(SourceTrust::VerifiedTest, 0.98),
+        )
+        .expect("ev")
+        .node_id;
+    let sk_id = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Skill,
+                "Ed25519 Certified Release Playbook",
+                "## Steps\nRun forge fmt and forge clippy.\n\n## Verification\nConfirm forge test exits 0.",
+                now,
+            )
+            .with_trust(SourceTrust::VerifiedTest, 0.96)
+            .with_tags(vec!["release".to_string()]),
+        )
+        .expect("sk")
+        .node_id;
+    let _ = wiki.link(
+        EdgeKind::Evidence,
+        "grounded_in",
+        vec![
+            Participant::new(sk_id, ParticipantRole::Subject),
+            Participant::new(ev_id, ParticipantRole::Object),
+        ],
+        1.0,
+        now,
+    );
+    let policy = GraphShapePolicy {
+        min_grounding_edges: 1,
+        require_human_signoff: true,
+        ..GraphShapePolicy::default()
+    };
+    let env = wiki
+        .certify_skill_ed25519(
+            sk_id,
+            "ops.ed25519.release",
+            &policy,
+            &kp1,
+            Some("alice"),
+            now,
+        )
+        .expect("certify ed25519");
+    let pk_hex = kp1.public_key_hex();
+    let other_kp = Ed25519Keypair::from_passphrase(b"different-signer");
+    let ver_ok = wiki.verify_publication_ed25519(&env, Some(&pk_hex));
+    let ver_wrong_pk = wiki.verify_publication_ed25519(&env, Some(&other_kp.public_key_hex()));
+    let rfc8032_ed25519_and_public_key_signet_ok = rfc_vec_ok
+        && env.state == PublicationState::Certified
+        && env.ed25519_public_key_hex.as_deref() == Some(pk_hex.as_str())
+        && ver_ok.valid
+        && !ver_wrong_pk.valid
+        && !ver_wrong_pk.signature_valid;
+
+    // 2. Full v8 Snapshot + WAL Persistence of GovernanceRegistry & RFC 6962 Log + Packager/MemCube!
+    let snap_path = tmp.join("store_v8.json");
+    wiki.save(&snap_path).expect("save v8");
+    let mut reloaded = AgentWiki::load(&snap_path).expect("reload v8");
+    let restored_env = reloaded
+        .governance()
+        .latest_publication("ops.ed25519.release")
+        .cloned();
+    let persisted_cert_valid = restored_env.as_ref().is_some_and(|e| {
+        reloaded.governance().transparency_log.len() == 1
+            && reloaded.verify_publication_ed25519(e, Some(&pk_hex)).valid
+    });
+    let root1 = reloaded.governance().transparency_log.root_hash();
+
+    // SkillPackager + MemCube embed Signet PROV-O metadata for active certified skill!
+    let (llms_before, _) = render_llms_txt_pair(&reloaded.store, "demo");
+    let pack_dir = tmp.join("pack_before");
+    let _ = reloaded
+        .package_skills(
+            &pack_dir,
+            &SkillPackageConfig {
+                project_name: "demo".to_string(),
+                target: SkillPackageTarget::Claude,
+                ..SkillPackageConfig::default()
+            },
+        )
+        .expect("pack before");
+    let cube_before = tmp.join("before.memcube.json");
+    let _ = reloaded
+        .export_cube(
+            &MemCubeExportConfig {
+                cube_id: "c1".to_string(),
+                now,
+                ..MemCubeExportConfig::default()
+            },
+            &cube_before,
+        )
+        .expect("cube before");
+    let cube_before_raw = fs::read_to_string(&cube_before).unwrap_or_default();
+    let prov_embedded_before = llms_before.contains("Signet certified: ops.ed25519.release@v1")
+        && cube_before_raw.contains("governance_envelopes")
+        && cube_before_raw.contains("ops.ed25519.release");
+
+    // Revoke -> persist via WAL `WalOp::SyncGovernance` -> reload via `load_with_wal`!
+    let rev_leaf = reloaded
+        .revoke_skill(
+            "ops.ed25519.release",
+            None,
+            "compromised dependency",
+            "secops",
+            &kp1.seed,
+            Timestamp(now.raw() + 10),
+        )
+        .expect("revoke");
+    let _ = AgentWiki::append_wal(
+        &snap_path,
+        &WalOp::SyncGovernance(Box::new(reloaded.governance().clone())),
+    )
+    .expect("wal governance");
+    let (wal_reloaded, _) = AgentWiki::load_with_wal(&snap_path).expect("reload wal");
+    let tlog2 = &wal_reloaded.governance().transparency_log;
+    let root2 = tlog2.root_hash();
+    let cons_ok = tlog2
+        .consistency_proof(1, 2)
+        .is_some_and(|cp| verify_consistency_proof(&cp, &root1, &root2));
+    let ver_after_wal_revoke = wal_reloaded
+        .governance()
+        .latest_publication("ops.ed25519.release")
+        .is_some_and(|e| {
+            !wal_reloaded
+                .verify_publication_ed25519(e, Some(&pk_hex))
+                .valid
+        });
+    let (llms_after, _) = render_llms_txt_pair(&wal_reloaded.store, "demo");
+    let cube_after = tmp.join("after.memcube.json");
+    let _ = wal_reloaded
+        .export_cube(
+            &MemCubeExportConfig {
+                cube_id: "c2".to_string(),
+                now,
+                ..MemCubeExportConfig::default()
+            },
+            &cube_after,
+        )
+        .expect("cube after");
+    let cube_after_raw = fs::read_to_string(&cube_after).unwrap_or_default();
+    let revoked_blocked_in_exports = !llms_after.contains("Ed25519 Certified Release Playbook")
+        && !cube_after_raw.contains("Ed25519 Certified Release Playbook");
+    let governance_v8_snapshot_wal_and_packaging_ok = persisted_cert_valid
+        && prov_embedded_before
+        && rev_leaf == 1
+        && tlog2.len() == 2
+        && tlog2.verify_all_integrity()
+        && cons_ok
+        && ver_after_wal_revoke
+        && revoked_blocked_in_exports;
+
+    // 3. Automatic Write-Time Privacy Redaction across `hook_observe`, `session_commit` & `ingest_transcript`!
+    let mut priv_wiki = AgentWiki::with_weights(weights);
+    let obs_path = tmp.join("observations.jsonl");
+    let secret_obs_text = concat!(
+        "Ran migration <private>salary=999k</private> using ",
+        "sk",
+        "-proj-1234567890abcdefghijklmnop"
+    );
+    let _ = hook_observe(
+        &mut priv_wiki,
+        &ToolObservation {
+            timestamp: now,
+            event: "PostToolUse".to_string(),
+            project_id: "p1".to_string(),
+            tool_name: "bash".to_string(),
+            domain: "ops".to_string(),
+            summary: secret_obs_text.to_string(),
+            succeeded: true,
+            error_note: Some("postgres://u:DbSecret99@host:5432/db".to_string()),
+        },
+        Some(&obs_path),
+    )
+    .expect("hook observe");
+    let obs_disk = fs::read_to_string(&obs_path).unwrap_or_default();
+    let _ = priv_wiki
+        .commit_session(
+            "sess-priv",
+            Some("p1"),
+            &[SessionTurnInput {
+                role: "user".to_string(),
+                content: concat!(
+                    "We switched cache to Valkey. <private>home address 42 Secret Ln</private> ",
+                    "ghp",
+                    "_1234567890abcdefghijklmnopqrstuvwxyz"
+                )
+                .to_string(),
+                timestamp: Some(now),
+            }],
+            None,
+            now,
+        )
+        .expect("session commit");
+    let _ = priv_wiki
+        .ingest_transcript(
+            "User: Production queue uses NATS. <private>pin code 9182</private> postgres://root:RootPass88@10.0.0.1:5432/q",
+            now,
+        )
+        .expect("transcript");
+    let all_bodies: String = priv_wiki
+        .store
+        .nodes()
+        .map(|n| n.content.full.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let auto_privacy_redaction_hooks_session_transcript_ok = !obs_disk.contains("salary=999k")
+        && !obs_disk.contains("1234567890abcdefghijklmnop")
+        && !obs_disk.contains("DbSecret99")
+        && !all_bodies.contains("42 Secret Ln")
+        && !all_bodies.contains("1234567890abcdefghijklmnopqrstuvwxyz")
+        && !all_bodies.contains("pin code 9182")
+        && !all_bodies.contains("RootPass88")
+        && all_bodies.contains("Valkey")
+        && priv_wiki.shield_scan().is_clean();
+
+    // 4. Step-3 Batch L2 Node Hydration (`get_nodes`) + Strict ACL & Revocation Enforcement!
+    let mut hyd_wiki = AgentWiki::with_weights(weights);
+    let pub_id = hyd_wiki
+        .retain(NodeDraft::new(
+            NodeKind::Fact,
+            "Public Design Note",
+            "Full L2 details about sharding protocol.",
+            now,
+        ))
+        .expect("pub")
+        .node_id;
+    let priv_id = hyd_wiki.store.insert_raw_node(
+        NodeDraft::new(
+            NodeKind::Fact,
+            "Alice Confidential Plan",
+            "Private roadmap details.",
+            Timestamp(now.raw() + 5),
+        )
+        .with_access(AccessPolicy {
+            owner: "alice".to_string(),
+            visibility: AccessVisibility::Private,
+            allowed_agents: BTreeSet::new(),
+        }),
+    );
+    let bob_hyd = hyd_wiki.get_nodes(
+        &[pub_id, priv_id],
+        Some("bob"),
+        None,
+        Timestamp(now.raw() + 20),
+    );
+    let alice_hyd = hyd_wiki.get_nodes(
+        &[pub_id, priv_id],
+        Some("alice"),
+        None,
+        Timestamp(now.raw() + 20),
+    );
+    let three_step_progressive_batch_hydrate_acl_ok = bob_hyd.nodes.len() == 1
+        && bob_hyd.nodes[0].node_id == pub_id
+        && bob_hyd.skipped_ids == vec![priv_id]
+        && alice_hyd.nodes.len() == 2
+        && alice_hyd.skipped_ids.is_empty();
+
+    // 5. Auto-Extraction (`EpisodeRecord` & `.jsonl`) + Live Subprocess Clean-Room `Skill-Distill`!
+    let mut ep_wiki = AgentWiki::with_weights(weights);
+    let ep_id = ep_wiki.store.push_episode(EpisodeRecord {
+        id: EpisodeId(1),
+        timestamp: now,
+        query: "Verify crate formatting, clippy, and unit tests.".to_string(),
+        context_tags: vec!["rust".to_string()],
+        retrieved_nodes: Vec::new(),
+        useful_nodes: Vec::new(),
+        action_sequence: vec![
+            "shell: forge fmt --check".to_string(),
+            "shell: forge clippy --all-targets".to_string(),
+            "shell: forge test".to_string(),
+        ],
+        invoked_procedures: Vec::new(),
+        outcome: EpisodeOutcome::Success,
+        efficiency: 0.95,
+        error_note: None,
+    });
+    let ref_from_ep = extract_reference_from_episode(&ep_wiki.store, ep_id, Some("Rust CI Gate"))
+        .expect("extract ep");
+    let sample_jsonl = concat!(
+        "{\"role\":\"user\",\"content\":\"Format, lint, and test the Rust workspace.\"}\n",
+        "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"name\":\"shell\",\"input\":{\"command\":\"forge fmt --check\"}}]}\n",
+        "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"name\":\"shell\",\"input\":{\"command\":\"forge clippy --all-targets\"}}]}\n",
+        "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"name\":\"shell\",\"input\":{\"command\":\"forge test\"}}]}\n",
+        "{\"role\":\"assistant\",\"content\":\"All checks green.\"}\n"
+    );
+    let ref_from_jsonl =
+        extract_reference_from_jsonl(sample_jsonl, Some("JSONL Rust Gate")).expect("extract jsonl");
+
+    // Live subprocess clean-room student:
+    // - Round 1: skips clippy (jumps from fmt straight to test) -> fails 0/3 -> engine patches pitfall!
+    // - Round 2: detects injected `"At step 2, avoid"` in `$AGENT_WIKI_SKILL_FILE` -> runs all 3 steps -> passes 3/3!
+    let student_cmd = concat!(
+        "if grep -q 'At step 2, avoid' \"$AGENT_WIKI_SKILL_FILE\"; then ",
+        "printf 'STEP: shell | forge fmt --check | ok\\nSTEP: shell | forge clippy --all-targets | ok\\nSTEP: shell | forge test | ok\\nAll checks green.\\n'; ",
+        "else ",
+        "printf 'STEP: shell | forge fmt --check | ok\\nSTEP: shell | forge test | ok\\nRan tests only.\\n'; ",
+        "fi"
+    );
+    let live_rep = run_subprocess_distillation_loop(
+        &ref_from_jsonl,
+        &DistillConfig {
+            max_rounds: 4,
+            trials_per_round: 3,
+            min_passes_required: 3,
+            ..DistillConfig::default()
+        },
+        &SubprocessDistillConfig {
+            student_cmd: student_cmd.to_string(),
+            work_root: Some(tmp.clone()),
+        },
+    )
+    .expect("live subprocess distill");
+
+    let live_subprocess_distill_and_extractors_ok = ref_from_ep.steps.len() == 3
+        && ref_from_jsonl.steps.len() == 3
+        && live_rep.ready_for_accept
+        && !live_rep.leak_report.leaked
+        && live_rep.rounds.len() == 2
+        && live_rep.rounds[0].passes == 0
+        && live_rep.rounds[0].applied_patch.is_some()
+        && live_rep.rounds[1].passes == 3;
+
+    let _ = fs::remove_dir_all(&tmp);
+
+    SignetPersistenceEd25519LiveDistillV0120Summary {
+        rfc8032_ed25519_and_public_key_signet_ok,
+        governance_v8_snapshot_wal_and_packaging_ok,
+        auto_privacy_redaction_hooks_session_transcript_ok,
+        three_step_progressive_batch_hydrate_acl_ok,
+        live_subprocess_distill_and_extractors_ok,
     }
 }

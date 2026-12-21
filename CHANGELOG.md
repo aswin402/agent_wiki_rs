@@ -6,6 +6,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.12.0] - 2026-12-21
+
+Major **End-to-End Production Closure Release (`RFC 8032 Ed25519` + Persisted `v8`/WAL `Signet` Governance + Automatic Write-Time Privacy + Step-3 Batch `L2` Hydration + Live Subprocess `Skill-Distill`)** — closing every remaining end-to-end persistence, cryptographic, ingestion, and execution gap from [`therandomsecurityguy/signet`](https://github.com/therandomsecurityguy/signet), [`sybil-solutions/skill-distill`](https://github.com/sybil-solutions/skill-distill), and [`rohitg00/agentmemory`](https://github.com/rohitg00/agentmemory), expanding the MCP server to **64 tools**, adding **2 new CLI commands** (`verify-cert`, `get`) plus full live `--student-cmd`/`--episode`/`--jsonl` distillation and `/api/nodes`, and shipping **Track 35** across **114 unit & integration tests** (`35/35` tracks green, 0 external crates, `#![forbid(unsafe_code)]`, **1.01 ms** p50 search at 25,000 nodes).
+
+### ✨ New `v0.12.0` Capabilities
+
+- **Pure-`std` FIPS 180-4 `SHA-512` & RFC 8032 `Ed25519` Asymmetric Signing (`src/io/crypto_log.rs`, `src/evolve/governance.rs`)**
+  - Implemented zero-dependency safe Rust `SHA-512` and Twisted Edwards `Ed25519` (`Ed25519Keypair`, `ed25519_public_key`, `ed25519_sign`, `ed25519_verify`, `verify_ed25519_hex`) over $\mathbb{F}_{2^{255}-19}$ with `OnceLock`-cached curve parameters (`53×` speedup in debug mode) and strict canonical $y < p$ / $S < L$ malleability checks — verified bit-for-bit against all 3 official **RFC 8032 §7.1 Test Vectors**.
+  - Added `certify_skill_ed25519` and public-key-only `verify_publication_ed25519` (CLI `verify-cert`, MCP `wiki_verify_cert`) so external agents and teams verify certified skills without holding any signing secret.
+- **Full Schema `v8` Snapshot & WAL Persistence for `GovernanceRegistry` & RFC 6962 `TransparencyLog` (`src/graph/store.rs`, `src/io/persistence.rs`, `src/io/wal.rs`, `src/io/skill_packager.rs`, `src/io/memcube.rs`)**
+  - Persists `publications`, `revoked_versions`, and the complete RFC 6962 `TransparencyLog` (entries + signed checkpoints) inside `HypergraphStore`, v8 JSON snapshots (backward-compatible with v1–v7), and `WalOp::SyncGovernance` — verified across fresh CLI restarts (`leaf #0 → leaf #1`, `consistency_proof(1, 2)` exact).
+  - Wired `skill_packager` (`llms.txt`, `SKILL.md`) and `export_memcube` to automatically exclude `Signet`-revoked skills and embed `PROV-O` / `Ed25519` certification envelopes on active certified skills.
+- **Automatic Write-Time Privacy Redaction Across All Ingestion Paths (`src/io/hooks.rs`, `src/io/session_commit.rs`, `src/ingest/transcript.rs`)**
+  - Wired `sanitize_for_memory` automatically into `hook_observe` (before writing `.agent_wiki/observations.jsonl` or distilling instincts), `commit_session` (before archiving transcripts, `ov_wm_v2` working memory, or 6-category memories), and `ingest_transcript_turns` so `<private>...</private>` blocks and leaked credentials never touch disk unredacted.
+- **Step-3 Progressive Batch `L2` Node Hydration (`src/retrieval/timeline.rs`, `AgentWiki::get_nodes`, CLI `get`, MCP `wiki_get_nodes`, Web `/api/nodes`)**
+  - Completes the token-efficient 3-step `agentmemory` MCP loop (`wiki_search` → `wiki_timeline` → `wiki_get_nodes`), hydrating full `L2` bodies, `Signet` `PROV-O` status, and visible graph neighbors for chosen node IDs while strictly enforcing RBAC ACLs, TTL expiration, revocation exclusion, and `project_scope` isolation.
+- **Live Clean-Room Subprocess `Skill-Distill` Loop & Real Session Extractors (`src/evolve/distill.rs`, CLI `distill`, MCP `wiki_distill`)**
+  - Added automatic `extract_reference_from_episode` (`distill --episode <id>`) and `extract_reference_from_jsonl` (`distill --jsonl <file>`, parsing Claude Code `tool_use`, Codex CLI, `OpenCode`, and `observations.jsonl`).
+  - Added `run_subprocess_distillation_loop` (`distill ... --student-cmd "<cmd>" --trials 3 --rounds 5 --accept`) executing isolated per-trial temp directories containing ONLY the verbatim `task_prompt.txt` and drafted `SKILL.md`, diagnosing First Divergence, auto-patching `## Pitfalls`, and gating acceptance on real $k$-of-$n$ clean-room passes.
+
+### 📊 Verification & 35-Track Benchmark Results (`v0.12.0`)
+
+- **Track 35 (`v0.12.0` Production Closure):** `RFC8032 Ed25519 + PubKey` `true` | `v8/WAL Persist + Pack/Cube` `true` | `Auto-Privacy (Hooks/Sess/Tr)` `true` | `3-Step Batch L2 + ACL` `true` | `Live Subprocess Distill+Log` `true`.
+- **114 unit & integration tests** (`93` unit + `21` integration) and **all 35 benchmark tracks** passing (`25K`-node search p50 **`1.01 ms`**, `Int8` HNSW `33.0 µs` / `10.2×`, `.rq4` cold load `38.0 µs`, 0 regressions), zero `clippy::pedantic` or `rustdoc` warnings, and full live multi-process CLI self-audit (`1,687` nodes, `AgentShield PASS (clean)`, Ed25519 `certify → audit-log (1 leaf) → verify-cert (valid=true) → get → live JSONL subprocess distill (R1 0/3 → patched → R2 3/3) → revoke → audit-log (2 leaves) → verify-cert (not_revoked=false)`).
+
+---
+
 ## [0.11.0] - 2026-12-21
 
 Major **`Signet` Cryptographic Governance + `Skill-Distill` + Write-Time Privacy Redaction + Diversity Cap + Chronological `timeline` Release** — bringing **6 zero-dependency, pure-`std` cryptographic trust, behavioral skill-distillation, privacy, and progressive-navigation capabilities** inspired by [`therandomsecurityguy/signet`](https://github.com/therandomsecurityguy/signet), [`sybil-solutions/skill-distill`](https://github.com/sybil-solutions/skill-distill), and [`rohitg00/agentmemory`](https://github.com/rohitg00/agentmemory) into `agent_wiki_rs`, expanding the MCP server to **62 tools**, adding **6 new CLI commands** (`certify`, `revoke`, `audit-log`, `distill`, `redact`, `timeline` + `retain --sanitize` / `search --max-per-source`) and **4 new Web API endpoints** (`/api/timeline`, `/api/governance`, `/api/transparency-log`, `/api/redact`), and shipping **Track 34** across **112 unit & integration tests** (`34/34` tracks green, 0 external crates, `#![forbid(unsafe_code)]`, **0.98 ms** p50 search at 25,000 nodes).

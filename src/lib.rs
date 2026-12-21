@@ -71,35 +71,36 @@ use crate::ingest::{
 };
 use crate::io::{
     AdoptReport, CompileWikiReport, DoxCompileReport, DoxComplianceReport, DoxResolution,
-    HarvestReport, MemCubeExportConfig, MemCubeExportReport, MemCubeMetadata, MemCubeMountReport,
-    OkfExportReport, OkfImportReport, OkfValidationReport, RollbackReport, SessionCommitReport,
-    SessionTurnInput, SkillPackageConfig, SkillPackageReport, StagedFile, StagedProposalManifest,
-    StaticSiteReport, WalCompactionReport, WalOp, WalReplayReport, WalStatus, WatchConfig,
-    WatchState, WatchTickReport, WikiVerbosity, commit_session,
+    Ed25519Keypair, HarvestReport, MemCubeExportConfig, MemCubeExportReport, MemCubeMetadata,
+    MemCubeMountReport, OkfExportReport, OkfImportReport, OkfValidationReport, RollbackReport,
+    SessionCommitReport, SessionTurnInput, SkillPackageConfig, SkillPackageReport, StagedFile,
+    StagedProposalManifest, StaticSiteReport, WalCompactionReport, WalOp, WalReplayReport,
+    WalStatus, WatchConfig, WatchState, WatchTickReport, WikiVerbosity, commit_session,
 };
 use crate::model::{
     BiTemporal, BlockEditOp, BlockEditOutcome, CoreMemoryBlock, EdgeId, EdgeKind, NodeDraft,
     NodeId, OntologySchema, Opinion, Participant, ResolutionTier, SourceTrust, Timestamp,
 };
 use crate::retrieval::{
-    AutoAskReport, CcrCache, CompressConfig, CompressedOutput, ContextPacket, DeepResearchConfig,
-    DeepResearchDossier, Embedder, GraphRagConfig, GraphRagResult, LeannConfig, LeannCsrIndex,
-    LeannSearchConfig, LeannSearchStats, LeannStorageStats, LogicExpr, LogicFormResult,
-    MemR3Config, MemR3Result, MetadataFilter, PackerConfig, PageIndexTree, PlannedQueryResult,
-    QueryRequest, RetrievalEngine, RetrievalResult, RetrievalWeights, SemanticCacheStats,
-    SessionContextWindow, SessionHit, SessionSearchConfig, SubgraphConfig, SubgraphExtraction,
-    TimelineWindow, TurboQuantConfig, TurboQuantIndex, TurboQuantStats, TurboSyncReport, VfsEntry,
-    VfsGrepHit, VfsSearchConfig, VfsSearchResult, auto_ask, build_timeline, execute_logic_form,
-    extract_pcst_and_paths, local_dense_embed, pack_context_dedup, run_deep_research,
-    run_graph_rag, run_graph_rag_cached, run_memr3, run_memr3_with_embedder, run_planned_ask,
-    run_rograg, vfs_cat, vfs_grep, vfs_ls, vfs_recursive_search, vfs_tree,
+    AutoAskReport, BatchHydrationReport, CcrCache, CompressConfig, CompressedOutput, ContextPacket,
+    DeepResearchConfig, DeepResearchDossier, Embedder, GraphRagConfig, GraphRagResult, LeannConfig,
+    LeannCsrIndex, LeannSearchConfig, LeannSearchStats, LeannStorageStats, LogicExpr,
+    LogicFormResult, MemR3Config, MemR3Result, MetadataFilter, PackerConfig, PageIndexTree,
+    PlannedQueryResult, QueryRequest, RetrievalEngine, RetrievalResult, RetrievalWeights,
+    SemanticCacheStats, SessionContextWindow, SessionHit, SessionSearchConfig, SubgraphConfig,
+    SubgraphExtraction, TimelineWindow, TurboQuantConfig, TurboQuantIndex, TurboQuantStats,
+    TurboSyncReport, VfsEntry, VfsGrepHit, VfsSearchConfig, VfsSearchResult, auto_ask,
+    build_timeline, execute_logic_form, extract_pcst_and_paths, hydrate_nodes, local_dense_embed,
+    pack_context_dedup, run_deep_research, run_graph_rag, run_graph_rag_cached, run_memr3,
+    run_memr3_with_embedder, run_planned_ask, run_rograg, vfs_cat, vfs_grep, vfs_ls,
+    vfs_recursive_search, vfs_tree,
 };
 
 /// High-level facade combining the bi-temporal hypergraph store, sync manifest, CCR cache,
-/// cryptographic skill governance registry, and cognitive engine.
+/// and cognitive engine (with persisted `Signet` governance inside `store.governance()`).
 #[derive(Debug, Clone, Default)]
 pub struct AgentWiki {
-    /// Underlying bi-temporal attributed hypergraph.
+    /// Underlying bi-temporal attributed hypergraph (including persisted `Signet` governance & ledger).
     pub store: HypergraphStore,
     /// Stateful 5-stage retrieval, semantic, and packing engine.
     pub engine: RetrievalEngine,
@@ -107,8 +108,6 @@ pub struct AgentWiki {
     pub sync_manifest: SyncManifest,
     /// Content-addressed reversible `CCR` (`Headroom` `SmartCrusher`) payload cache.
     pub ccr: CcrCache,
-    /// `Signet`-inspired cryptographic skill publication, SHACL validation, and RFC 6962 transparency registry.
-    pub governance: GovernanceRegistry,
 }
 
 impl AgentWiki {
@@ -126,8 +125,13 @@ impl AgentWiki {
             engine: RetrievalEngine::new(weights),
             sync_manifest: SyncManifest::default(),
             ccr: CcrCache::new(),
-            governance: GovernanceRegistry::new(),
         }
+    }
+
+    /// Read-only access to the persisted `Signet` [`GovernanceRegistry`].
+    #[must_use]
+    pub const fn governance(&self) -> &GovernanceRegistry {
+        self.store.governance()
     }
 
     /// Retains a node using formal bi-temporal AGM belief revision and Subjective Logic.
@@ -610,7 +614,6 @@ impl AgentWiki {
                 engine: RetrievalEngine::default(),
                 sync_manifest,
                 ccr: CcrCache::new(),
-                governance: GovernanceRegistry::new(),
             },
             replay,
         ))
@@ -1521,7 +1524,8 @@ impl AgentWiki {
     }
 
     /// Publishes and certifies a skill node into a JCS-canonicalized, `HMAC-SHA256`-signed,
-    /// RFC 6962 Merkle-anchored [`SkillPublicationEnvelope`] with W3C `PROV-O` lineage.
+    /// RFC 6962 Merkle-anchored [`SkillPublicationEnvelope`] with W3C `PROV-O` lineage
+    /// (persisted inside `self.store.governance()`).
     pub fn certify_skill(
         &mut self,
         node_id: NodeId,
@@ -1531,7 +1535,8 @@ impl AgentWiki {
         human_reviewer: Option<&str>,
         now: Timestamp,
     ) -> Result<SkillPublicationEnvelope> {
-        self.governance.publish_and_certify(
+        let mut gov = std::mem::take(self.store.governance_mut());
+        let res = gov.publish_and_certify(
             &self.store,
             node_id,
             logical_id,
@@ -1539,11 +1544,38 @@ impl AgentWiki {
             signing_key,
             human_reviewer,
             now,
-        )
+        );
+        self.store.set_governance(gov);
+        res
+    }
+
+    /// Publishes and certifies a skill node using asymmetric RFC 8032 **Ed25519** signing
+    /// (public-key verifiable without sharing signing secrets!).
+    pub fn certify_skill_ed25519(
+        &mut self,
+        node_id: NodeId,
+        logical_id: impl Into<String>,
+        policy: &GraphShapePolicy,
+        keypair: &Ed25519Keypair,
+        human_reviewer: Option<&str>,
+        now: Timestamp,
+    ) -> Result<SkillPublicationEnvelope> {
+        let mut gov = std::mem::take(self.store.governance_mut());
+        let res = gov.publish_and_certify_ed25519(
+            &self.store,
+            node_id,
+            logical_id,
+            policy,
+            keypair,
+            human_reviewer,
+            now,
+        );
+        self.store.set_governance(gov);
+        res
     }
 
     /// Executes the instant kill-switch revocation cascade for `logical_id` (optionally specific `version`),
-    /// archiving the hypergraph node and anchoring a signed revocation event in the RFC 6962 log.
+    /// archiving the hypergraph node and anchoring a signed revocation event in the persisted RFC 6962 log.
     pub fn revoke_skill(
         &mut self,
         logical_id: &str,
@@ -1553,7 +1585,8 @@ impl AgentWiki {
         signing_key: &[u8],
         now: Timestamp,
     ) -> Result<usize> {
-        self.governance.revoke_skill(
+        let mut gov = std::mem::take(self.store.governance_mut());
+        let res = gov.revoke_skill(
             &mut self.store,
             logical_id,
             version,
@@ -1561,19 +1594,35 @@ impl AgentWiki {
             revoker,
             signing_key,
             now,
-        )
+        );
+        self.store.set_governance(gov);
+        res
     }
 
-    /// Cryptographically verifies a [`SkillPublicationEnvelope`] (SHA-256 digest, `HMAC-SHA256`,
-    /// RFC 6962 Merkle inclusion proof, and live revocation status).
+    /// Cryptographically verifies an `HMAC-SHA256`-signed [`SkillPublicationEnvelope`]
+    /// (SHA-256 digest, `HMAC-SHA256`, RFC 6962 Merkle inclusion proof, and live revocation status).
     #[must_use]
     pub fn verify_publication(
         &self,
         env: &SkillPublicationEnvelope,
         signing_key: &[u8],
     ) -> EnvelopeVerificationReport {
-        self.governance
+        self.store
+            .governance()
             .verify_envelope(&self.store, env, signing_key)
+    }
+
+    /// Public-key-only RFC 8032 **Ed25519** verification of a [`SkillPublicationEnvelope`]
+    /// (zero shared secrets required!).
+    #[must_use]
+    pub fn verify_publication_ed25519(
+        &self,
+        env: &SkillPublicationEnvelope,
+        expected_public_key_hex: Option<&str>,
+    ) -> EnvelopeVerificationReport {
+        self.store
+            .governance()
+            .verify_envelope_ed25519(&self.store, env, expected_public_key_hex)
     }
 
     /// Builds a chronological `before` / `anchor` / `after` neighborhood timeline around `anchor_id`,
@@ -1597,6 +1646,20 @@ impl AgentWiki {
             project_scope,
             now,
         )
+    }
+
+    /// Step 3 of the progressive retrieval workflow (`search` -> `timeline` -> `get_nodes`):
+    /// batch-hydrates full `L2` bodies, provenance, and immediate neighbors for selected node IDs
+    /// while enforcing RBAC ACL, TTL, revocation, and `project_scope` isolation.
+    #[must_use]
+    pub fn get_nodes(
+        &self,
+        ids: &[NodeId],
+        agent_id: Option<&str>,
+        project_scope: Option<&str>,
+        now: Timestamp,
+    ) -> BatchHydrationReport {
+        hydrate_nodes(&self.store, ids, agent_id, project_scope, now)
     }
 
     /// Exports a Karpathy-style Markdown wiki + `SKILL.md` tree to `dir`.

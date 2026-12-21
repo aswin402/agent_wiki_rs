@@ -17,6 +17,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::error::Result;
+use crate::evolve::{PrivacyConfig, sanitize_for_memory};
 use crate::graph::{
     EntityResolutionConfig, HypergraphStore, RetainAction, resolve_duplicate_entities, retain_node,
 };
@@ -233,6 +234,18 @@ pub fn commit_session(
     } else {
         clean_sid
     };
+
+    // Write-time privacy & credential redaction across every turn BEFORE persistence!
+    let privacy = PrivacyConfig::default();
+    let clean_turns: Vec<SessionTurnInput> = turns
+        .iter()
+        .map(|t| SessionTurnInput {
+            role: t.role.clone(),
+            content: sanitize_for_memory(&t.content, &privacy).cleaned,
+            timestamp: t.timestamp,
+        })
+        .collect();
+    let turns = clean_turns.as_slice();
 
     // --- Phase 1: Synchronous Lossless Transcript Archive ---
     let mut raw_transcript = String::new();

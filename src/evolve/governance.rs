@@ -24,8 +24,8 @@ use crate::error::{Result, WikiError};
 use crate::evolve::shield::{SecuritySeverity, scan_text_security};
 use crate::graph::HypergraphStore;
 use crate::io::crypto_log::{
-    TransparencyLog, hash_to_hex, hmac_sha256_hex, jcs_canonicalize, sha256_hex,
-    verify_hmac_sha256_hex, verify_inclusion_proof,
+    Ed25519Keypair, TransparencyLog, hash_to_hex, hmac_sha256_hex, jcs_canonicalize, sha256_hex,
+    verify_ed25519_hex, verify_hmac_sha256_hex, verify_inclusion_proof,
 };
 use crate::io::json::JsonValue;
 use crate::model::{EdgeKind, NodeId, NodeKind, NodeStatus, Timestamp};
@@ -61,6 +61,21 @@ impl PublicationState {
             Self::Deprecated => "deprecated",
             Self::Revoked => "revoked",
             Self::Archived => "archived",
+        }
+    }
+
+    /// Parses a canonical lowercase state string back into [`PublicationState`].
+    #[must_use]
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "draft" => Some(Self::Draft),
+            "validated" => Some(Self::Validated),
+            "published" => Some(Self::Published),
+            "certified" => Some(Self::Certified),
+            "deprecated" => Some(Self::Deprecated),
+            "revoked" => Some(Self::Revoked),
+            "archived" => Some(Self::Archived),
+            _ => None,
         }
     }
 }
@@ -174,6 +189,38 @@ impl ProvBundle {
             ),
         ])
     }
+
+    /// Restores a [`ProvBundle`] from a persisted [`JsonValue`].
+    #[must_use]
+    pub fn from_json(val: &JsonValue) -> Option<Self> {
+        Some(Self {
+            entity_uri: val
+                .field("prov:Entity")
+                .and_then(JsonValue::as_str)?
+                .to_string(),
+            activity_id: val
+                .field("prov:wasGeneratedBy")
+                .and_then(JsonValue::as_str)?
+                .to_string(),
+            was_associated_with: val
+                .field("prov:wasAssociatedWith")
+                .and_then(JsonValue::as_str)?
+                .to_string(),
+            used_policy: val
+                .field("prov:used")
+                .and_then(JsonValue::as_str)?
+                .to_string(),
+            was_derived_from: val
+                .field("prov:wasDerivedFrom")
+                .and_then(JsonValue::as_str)
+                .map(ToString::to_string),
+            generated_at: Timestamp(
+                val.field("prov:generatedAtTime")
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(0),
+            ),
+        })
+    }
 }
 
 /// Immutable, cryptographically attested publication snapshot of a logical Skill or Agent artifact.
@@ -191,8 +238,12 @@ pub struct SkillPublicationEnvelope {
     pub content_sha256: String,
     /// RFC 8785 `JCS` canonical JSON envelope payload that was signed & transparency-logged.
     pub jcs_envelope: String,
-    /// Detached `HMAC-SHA256` hex signature over `jcs_envelope`.
+    /// Detached `HMAC-SHA256` hex signature over `jcs_envelope` (empty when Ed25519-only).
     pub signature_hex: String,
+    /// Optional RFC 8032 `Ed25519` public key hex (enables public-key-only verification!).
+    pub ed25519_public_key_hex: Option<String>,
+    /// Optional detached RFC 8032 `Ed25519` 128-hex-char signature over `jcs_envelope`.
+    pub ed25519_signature_hex: Option<String>,
     /// Leaf index inside [`GovernanceRegistry::transparency_log`].
     pub transparency_leaf_index: usize,
     /// Merkle root hex at publication checkpoint.
@@ -203,6 +254,151 @@ pub struct SkillPublicationEnvelope {
     pub validation_evidence: Vec<ShapeCheckResult>,
     /// Optional revocation reason when `state == PublicationState::Revoked`.
     pub revocation_reason: Option<String>,
+}
+
+impl SkillPublicationEnvelope {
+    /// Serializes this envelope losslessly to [`JsonValue`].
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        let evidence = self
+            .validation_evidence
+            .iter()
+            .map(|c| {
+                JsonValue::object(vec![
+                    ("rule_id", JsonValue::String(c.rule_id.clone())),
+                    ("passed", JsonValue::Bool(c.passed)),
+                    ("detail", JsonValue::String(c.detail.clone())),
+                ])
+            })
+            .collect();
+        JsonValue::object(vec![
+            ("logical_id", JsonValue::String(self.logical_id.clone())),
+            ("version", JsonValue::Number(f64::from(self.version))),
+            ("node_id", JsonValue::Number(self.node_id.raw() as f64)),
+            ("state", JsonValue::String(self.state.as_str().to_string())),
+            (
+                "content_sha256",
+                JsonValue::String(self.content_sha256.clone()),
+            ),
+            ("jcs_envelope", JsonValue::String(self.jcs_envelope.clone())),
+            (
+                "signature_hex",
+                JsonValue::String(self.signature_hex.clone()),
+            ),
+            (
+                "ed25519_public_key_hex",
+                self.ed25519_public_key_hex
+                    .as_ref()
+                    .map_or(JsonValue::Null, |s| JsonValue::String(s.clone())),
+            ),
+            (
+                "ed25519_signature_hex",
+                self.ed25519_signature_hex
+                    .as_ref()
+                    .map_or(JsonValue::Null, |s| JsonValue::String(s.clone())),
+            ),
+            (
+                "transparency_leaf_index",
+                JsonValue::Number(self.transparency_leaf_index as f64),
+            ),
+            (
+                "checkpoint_root_hex",
+                JsonValue::String(self.checkpoint_root_hex.clone()),
+            ),
+            ("prov_bundle", self.prov_bundle.to_json()),
+            ("validation_evidence", JsonValue::Array(evidence)),
+            (
+                "revocation_reason",
+                self.revocation_reason
+                    .as_ref()
+                    .map_or(JsonValue::Null, |s| JsonValue::String(s.clone())),
+            ),
+        ])
+    }
+
+    /// Restores a [`SkillPublicationEnvelope`] from a persisted [`JsonValue`].
+    #[must_use]
+    pub fn from_json(val: &JsonValue) -> Option<Self> {
+        let logical_id = val
+            .field("logical_id")
+            .and_then(JsonValue::as_str)?
+            .to_string();
+        let version = val.field("version").and_then(JsonValue::as_u64)? as u32;
+        let node_id = NodeId(val.field("node_id").and_then(JsonValue::as_u64)?);
+        let state = val
+            .field("state")
+            .and_then(JsonValue::as_str)
+            .and_then(PublicationState::parse_str)?;
+        let content_sha256 = val
+            .field("content_sha256")
+            .and_then(JsonValue::as_str)?
+            .to_string();
+        let jcs_envelope = val
+            .field("jcs_envelope")
+            .and_then(JsonValue::as_str)?
+            .to_string();
+        let signature_hex = val
+            .field("signature_hex")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("")
+            .to_string();
+        let ed25519_public_key_hex = val
+            .field("ed25519_public_key_hex")
+            .and_then(JsonValue::as_str)
+            .map(ToString::to_string);
+        let ed25519_signature_hex = val
+            .field("ed25519_signature_hex")
+            .and_then(JsonValue::as_str)
+            .map(ToString::to_string);
+        let transparency_leaf_index = val
+            .field("transparency_leaf_index")
+            .and_then(JsonValue::as_u64)? as usize;
+        let checkpoint_root_hex = val
+            .field("checkpoint_root_hex")
+            .and_then(JsonValue::as_str)?
+            .to_string();
+        let prov_bundle = val.field("prov_bundle").and_then(ProvBundle::from_json)?;
+        let validation_evidence = val
+            .field("validation_evidence")
+            .and_then(JsonValue::as_array)
+            .map_or_default(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        Some(ShapeCheckResult {
+                            rule_id: item
+                                .field("rule_id")
+                                .and_then(JsonValue::as_str)?
+                                .to_string(),
+                            passed: item.field("passed").and_then(JsonValue::as_bool)?,
+                            detail: item
+                                .field("detail")
+                                .and_then(JsonValue::as_str)?
+                                .to_string(),
+                        })
+                    })
+                    .collect()
+            });
+        let revocation_reason = val
+            .field("revocation_reason")
+            .and_then(JsonValue::as_str)
+            .map(ToString::to_string);
+        Some(Self {
+            logical_id,
+            version,
+            node_id,
+            state,
+            content_sha256,
+            jcs_envelope,
+            signature_hex,
+            ed25519_public_key_hex,
+            ed25519_signature_hex,
+            transparency_leaf_index,
+            checkpoint_root_hex,
+            prov_bundle,
+            validation_evidence,
+            revocation_reason,
+        })
+    }
 }
 
 /// Result of independently verifying a [`SkillPublicationEnvelope`] against live store, signing
@@ -340,6 +536,8 @@ impl GovernanceRegistry {
             content_sha256,
             jcs_envelope,
             signature_hex,
+            ed25519_public_key_hex: None,
+            ed25519_signature_hex: None,
             transparency_leaf_index: leaf_index,
             checkpoint_root_hex: hash_to_hex(&checkpoint.root_hash),
             prov_bundle,
@@ -347,6 +545,44 @@ impl GovernanceRegistry {
             revocation_reason: None,
         };
         versions.push(env.clone());
+        Ok(env)
+    }
+
+    /// Evaluates [`GraphShapePolicy`], canonicalizes via RFC 8785 `JCS`, signs asymmetrically with
+    /// pure-`std` RFC 8032 **Ed25519** (public-key verifiable without sharing secrets!), anchors
+    /// into the RFC 6962 [`TransparencyLog`], and returns the immutable [`SkillPublicationEnvelope`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn publish_and_certify_ed25519(
+        &mut self,
+        store: &HypergraphStore,
+        node_id: NodeId,
+        logical_id: impl Into<String>,
+        policy: &GraphShapePolicy,
+        keypair: &Ed25519Keypair,
+        human_reviewer: Option<&str>,
+        now: Timestamp,
+    ) -> Result<SkillPublicationEnvelope> {
+        let mut env = self.publish_and_certify(
+            store,
+            node_id,
+            logical_id,
+            policy,
+            &keypair.seed,
+            human_reviewer,
+            now,
+        )?;
+        let pk_hex = keypair.public_key_hex();
+        let ed_sig = keypair.sign_hex(env.jcs_envelope.as_bytes());
+        env.ed25519_public_key_hex = Some(pk_hex.clone());
+        env.ed25519_signature_hex = Some(ed_sig.clone());
+        if let Some(last) = self
+            .publications
+            .get_mut(&env.logical_id)
+            .and_then(|v| v.last_mut())
+        {
+            last.ed25519_public_key_hex = Some(pk_hex);
+            last.ed25519_signature_hex = Some(ed_sig);
+        }
         Ok(env)
     }
 
@@ -457,6 +693,82 @@ impl GovernanceRegistry {
         }
     }
 
+    /// Independently verifies an Ed25519-signed [`SkillPublicationEnvelope`] using **ONLY** the
+    /// signer's public key (zero shared secret required!), checking content digest, RFC 8032
+    /// Ed25519 signature, RFC 6962 Merkle inclusion proof, and live revocation status.
+    #[must_use]
+    pub fn verify_envelope_ed25519(
+        &self,
+        store: &HypergraphStore,
+        env: &SkillPublicationEnvelope,
+        expected_public_key_hex: Option<&str>,
+    ) -> EnvelopeVerificationReport {
+        let content_digest_match = store
+            .node(env.node_id)
+            .is_some_and(|n| node_content_sha256(n) == env.content_sha256);
+        let signature_valid = match (&env.ed25519_public_key_hex, &env.ed25519_signature_hex) {
+            (Some(pk), Some(sig)) => {
+                let key_ok = expected_public_key_hex.is_none_or(|exp| exp.eq_ignore_ascii_case(pk));
+                key_ok && verify_ed25519_hex(pk, env.jcs_envelope.as_bytes(), sig)
+            }
+            _ => false,
+        };
+        let current_root = self.transparency_log.root_hash();
+        let merkle_inclusion_valid = self
+            .transparency_log
+            .inclusion_proof(env.transparency_leaf_index, self.transparency_log.len())
+            .is_some_and(|proof| {
+                verify_inclusion_proof(env.jcs_envelope.as_bytes(), &proof, &current_root)
+            });
+        let not_revoked = env.state != PublicationState::Revoked
+            && !self
+                .revoked_versions
+                .contains(&(env.logical_id.clone(), env.version))
+            && !self.revoked_versions.contains(&(env.logical_id.clone(), 0));
+
+        let valid =
+            content_digest_match && signature_valid && merkle_inclusion_valid && not_revoked;
+        let summary = format!(
+            "{}@v{} [Ed25519]: valid={valid} (content={content_digest_match}, ed25519={signature_valid}, merkle={merkle_inclusion_valid}, not_revoked={not_revoked})",
+            env.logical_id, env.version
+        );
+        EnvelopeVerificationReport {
+            valid,
+            content_digest_match,
+            signature_valid,
+            merkle_inclusion_valid,
+            not_revoked,
+            summary,
+        }
+    }
+
+    /// Returns the latest published envelope for `logical_id`, if any.
+    #[must_use]
+    pub fn latest_publication(&self, logical_id: &str) -> Option<&SkillPublicationEnvelope> {
+        self.publications.get(logical_id).and_then(|v| v.last())
+    }
+
+    /// Finds the latest published envelope associated with `node_id`.
+    #[must_use]
+    pub fn publication_for_node(&self, node_id: NodeId) -> Option<&SkillPublicationEnvelope> {
+        self.publications
+            .values()
+            .flat_map(|v| v.iter().rev())
+            .find(|env| env.node_id == node_id)
+    }
+
+    /// Returns `true` if `node_id` has been revoked in this registry.
+    #[must_use]
+    pub fn is_node_revoked(&self, node_id: NodeId) -> bool {
+        self.publications.values().any(|envs| {
+            envs.iter().any(|env| {
+                env.node_id == node_id
+                    && (env.state == PublicationState::Revoked
+                        || self.is_revoked(&env.logical_id, Some(env.version)))
+            })
+        })
+    }
+
     /// Returns `true` if `logical_id` (optionally specific `version`) is currently revoked.
     #[must_use]
     pub fn is_revoked(&self, logical_id: &str, version: Option<u32>) -> bool {
@@ -464,6 +776,86 @@ impl GovernanceRegistry {
             return true;
         }
         version.is_some_and(|v| self.revoked_versions.contains(&(logical_id.to_string(), v)))
+    }
+
+    /// Returns `true` when no publications, revocations, or transparency entries exist.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.publications.is_empty()
+            && self.revoked_versions.is_empty()
+            && self.transparency_log.is_empty()
+    }
+
+    /// Serializes the entire [`GovernanceRegistry`] (envelopes, revocations, RFC 6962 log) to [`JsonValue`].
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        let pubs: Vec<(String, JsonValue)> = self
+            .publications
+            .iter()
+            .map(|(lid, envs)| {
+                (
+                    lid.clone(),
+                    JsonValue::Array(envs.iter().map(SkillPublicationEnvelope::to_json).collect()),
+                )
+            })
+            .collect();
+        let revoked: Vec<JsonValue> = self
+            .revoked_versions
+            .iter()
+            .map(|(lid, ver)| {
+                JsonValue::object(vec![
+                    ("logical_id", JsonValue::String(lid.clone())),
+                    ("version", JsonValue::Number(f64::from(*ver))),
+                ])
+            })
+            .collect();
+        JsonValue::object(vec![
+            (
+                "publications",
+                JsonValue::Object(pubs.into_iter().collect()),
+            ),
+            ("revoked_versions", JsonValue::Array(revoked)),
+            ("transparency_log", self.transparency_log.to_json()),
+        ])
+    }
+
+    /// Restores a [`GovernanceRegistry`] losslessly from a persisted [`JsonValue`].
+    #[must_use]
+    pub fn from_json(val: &JsonValue) -> Option<Self> {
+        let mut publications = BTreeMap::new();
+        if let Some(JsonValue::Object(map)) = val.field("publications") {
+            for (lid, arr_val) in map {
+                if let Some(arr) = arr_val.as_array() {
+                    let envs: Vec<SkillPublicationEnvelope> = arr
+                        .iter()
+                        .filter_map(SkillPublicationEnvelope::from_json)
+                        .collect();
+                    if !envs.is_empty() {
+                        publications.insert(lid.clone(), envs);
+                    }
+                }
+            }
+        }
+        let mut revoked_versions = BTreeSet::new();
+        if let Some(arr) = val.field("revoked_versions").and_then(JsonValue::as_array) {
+            for item in arr {
+                if let (Some(lid), Some(ver)) = (
+                    item.field("logical_id").and_then(JsonValue::as_str),
+                    item.field("version").and_then(JsonValue::as_u64),
+                ) {
+                    revoked_versions.insert((lid.to_string(), ver as u32));
+                }
+            }
+        }
+        let transparency_log = val
+            .field("transparency_log")
+            .and_then(TransparencyLog::from_json)
+            .unwrap_or_default();
+        Some(Self {
+            publications,
+            revoked_versions,
+            transparency_log,
+        })
     }
 }
 

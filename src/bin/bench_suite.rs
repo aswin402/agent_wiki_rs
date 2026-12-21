@@ -1,4 +1,4 @@
-//! CLI runner for the 34-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 35-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v0.11.0 (Signet+Distill)",
+        "AgentWiki v0.12.0 (Ed25519+LiveDistill)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 34-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 35-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -680,5 +680,22 @@ fn main() {
         t34.privacy_write_time_redaction_ok,
         t34.diversity_cap_across_sessions_ok,
         t34.chronological_timeline_acl_ok
+    );
+
+    let t35 = &summary.track35_v0120_ed25519_persistence_live_distill;
+    println!(
+        "\nTRACK 35: v0.12.0 RFC 8032 Ed25519, Persisted v8/WAL Governance, Auto-Privacy, Batch L2 & Live Distill"
+    );
+    println!("{}", "-".repeat(84));
+    println!(
+        "  RFC8032 Ed25519 + PubKey:   {} | v8/WAL Persist + Pack/Cube:  {} | Auto-Privacy (Hooks/Sess/Tr): {}",
+        t35.rfc8032_ed25519_and_public_key_signet_ok,
+        t35.governance_v8_snapshot_wal_and_packaging_ok,
+        t35.auto_privacy_redaction_hooks_session_transcript_ok
+    );
+    println!(
+        "  3-Step Batch L2 + ACL:      {} | Live Subprocess Distill+Log: {}",
+        t35.three_step_progressive_batch_hydrate_acl_ok,
+        t35.live_subprocess_distill_and_extractors_ok
     );
 }

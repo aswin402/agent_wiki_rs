@@ -65,7 +65,10 @@ pub use session_search::{
 pub use subgraph::{
     RelationalPath, SubgraphConfig, SubgraphExtraction, TypedEdgeHop, extract_pcst_and_paths,
 };
-pub use timeline::{TimelineEntry, TimelineWindow, build_timeline};
+pub use timeline::{
+    BatchHydrationReport, HydratedNode, TimelineEntry, TimelineWindow, build_timeline,
+    hydrate_nodes,
+};
 pub use turboquant::{
     TurboBitWidth, TurboQuantConfig, TurboQuantIndex, TurboQuantStats, TurboSyncReport,
 };

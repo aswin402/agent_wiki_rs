@@ -24,11 +24,12 @@ pub mod web;
 
 pub use compile_wiki::{CompileWikiReport, WikiVerbosity, compile_wiki_tree};
 pub use crypto_log::{
-    Hash32, LogCheckpoint, MerkleConsistencyProof, MerkleInclusionProof, TransparencyEntry,
-    TransparencyLog, hash_to_hex, hex_to_hash, hmac_sha256, hmac_sha256_hex, jcs_canonicalize,
-    rfc6962_leaf_hash, rfc6962_node_hash, sha256, sha256_hex, sign_checkpoint,
-    verify_checkpoint_sig, verify_consistency_proof, verify_hmac_sha256_hex,
-    verify_inclusion_proof,
+    Bytes64, Ed25519Keypair, Hash32, LogCheckpoint, MerkleConsistencyProof, MerkleInclusionProof,
+    TransparencyEntry, TransparencyLog, bytes_to_hex, ed25519_public_key, ed25519_sign,
+    ed25519_verify, hash_to_hex, hex_to_bytes, hex_to_bytes64, hex_to_hash, hmac_sha256,
+    hmac_sha256_hex, jcs_canonicalize, rfc6962_leaf_hash, rfc6962_node_hash, sha256, sha256_hex,
+    sha512, sign_checkpoint, verify_checkpoint_sig, verify_consistency_proof, verify_ed25519_hex,
+    verify_hmac_sha256_hex, verify_inclusion_proof,
 };
 pub use dox::{
     DoxCompileReport, DoxComplianceReport, DoxContract, DoxResolution, DoxViolation,

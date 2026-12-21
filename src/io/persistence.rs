@@ -7,8 +7,8 @@ use std::path::Path;
 
 use crate::error::{Result, WikiError};
 use crate::evolve::{
-    ApprovalStatus, Instinct, InstinctScope, MutationRecord, MutationTarget, PreferenceEntry,
-    RejectedEdit,
+    ApprovalStatus, GovernanceRegistry, Instinct, InstinctScope, MutationRecord, MutationTarget,
+    PreferenceEntry, RejectedEdit,
 };
 use crate::graph::{CorpusProfile, EpisodeOutcome, EpisodeRecord, HypergraphStore};
 use crate::ingest::SyncManifest;
@@ -502,7 +502,7 @@ pub fn save_full_snapshot(
     );
 
     let mut root_fields = vec![
-        ("schema_version", JsonValue::Number(7.0)),
+        ("schema_version", JsonValue::Number(8.0)),
         ("nodes", JsonValue::Array(nodes)),
         ("edges", JsonValue::Array(edges)),
         ("episodes", JsonValue::Array(episodes)),
@@ -548,6 +548,9 @@ pub fn save_full_snapshot(
                 ),
             ]),
         ));
+    }
+    if !store.governance().is_empty() {
+        root_fields.push(("governance", store.governance().to_json()));
     }
     let root = JsonValue::object(root_fields);
 
@@ -1235,6 +1238,19 @@ pub fn load_full_snapshot(path: impl AsRef<Path>) -> Result<(HypergraphStore, Sy
         if !profile.is_empty() {
             store.set_corpus_profile(profile);
         }
+    }
+
+    if let Some(gov_val) = root.field("governance")
+        && let Some(mut gov) = GovernanceRegistry::from_json(gov_val)
+    {
+        for envs in gov.publications.values_mut() {
+            for env in envs.iter_mut() {
+                if let Some(&mapped) = id_map.get(&env.node_id.raw()) {
+                    env.node_id = mapped;
+                }
+            }
+        }
+        store.set_governance(gov);
     }
 
     if let Some(JsonValue::Object(map)) = root.field("sync_manifest") {

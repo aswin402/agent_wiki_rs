@@ -48,6 +48,178 @@ pub struct TimelineWindow {
     pub rendered: String,
 }
 
+/// Full `L2` hydrated node returned by Step 3 of the progressive MCP workflow
+/// (`wiki_search` -> `wiki_timeline` -> `wiki_get_nodes`).
+#[derive(Debug, Clone)]
+pub struct HydratedNode {
+    /// Node ID.
+    pub node_id: NodeId,
+    /// Kind label.
+    pub kind: String,
+    /// Status label.
+    pub status: String,
+    /// Human-readable title.
+    pub title: String,
+    /// `L1` digest summary.
+    pub digest: String,
+    /// Full `L2` body text.
+    pub body: String,
+    /// Associated tags.
+    pub tags: Vec<String>,
+    /// Grounded source path / `file:line`.
+    pub source_loc: Option<String>,
+    /// Transaction timestamp.
+    pub tx_time: Timestamp,
+    /// Validity start timestamp.
+    pub valid_from: Timestamp,
+    /// Projected Subjective Logic trust probability in `[0, 1]`.
+    pub belief: f64,
+    /// Optional `Signet` publication state (`"certified"`, `"published"`, ...).
+    pub signet_state: Option<String>,
+    /// Optional `Signet` W3C `PROV-O` entity URI.
+    pub prov_entity_uri: Option<String>,
+    /// Immediate visible graph neighbors `(edge_kind, neighbor_id, neighbor_title)`.
+    pub neighbors: Vec<(String, NodeId, String)>,
+}
+
+/// Result of batch `L2` node hydration via [`hydrate_nodes`].
+#[derive(Debug, Clone)]
+pub struct BatchHydrationReport {
+    /// Hydrated nodes visible under the caller's RBAC ACL, TTL, and `project_scope`.
+    pub nodes: Vec<HydratedNode>,
+    /// Requested node IDs skipped because they were missing, expired, archived/revoked, or ACL-denied.
+    pub skipped_ids: Vec<NodeId>,
+    /// Compact structured Markdown rendering for agent consumption.
+    pub rendered: String,
+}
+
+/// Step 3 of the progressive retrieval loop: fetches full `L2` bodies, metadata, `Signet`
+/// provenance, and immediate neighbors for a batch of selected `ids` while strictly enforcing
+/// RBAC ACLs, TTL expiration, revocation status, and `project_scope` isolation.
+#[must_use]
+pub fn hydrate_nodes(
+    store: &HypergraphStore,
+    ids: &[NodeId],
+    agent_id: Option<&str>,
+    project_scope: Option<&str>,
+    now: Timestamp,
+) -> BatchHydrationReport {
+    let mut seen = BTreeSet::new();
+    let mut nodes = Vec::new();
+    let mut skipped_ids = Vec::new();
+    let mut md = String::new();
+
+    for &nid in ids {
+        if !seen.insert(nid) {
+            continue;
+        }
+        let Some(node) = store.node(nid) else {
+            skipped_ids.push(nid);
+            continue;
+        };
+        let visible = node.status != NodeStatus::Archived
+            && !store.governance().is_node_revoked(nid)
+            && node.access.can_read(agent_id)
+            && !node.is_expired_at(now)
+            && project_scope.is_none_or(|scope| {
+                node.project_scope
+                    .as_deref()
+                    .is_none_or(|ns| ns.eq_ignore_ascii_case(scope))
+            });
+        if !visible {
+            skipped_ids.push(nid);
+            continue;
+        }
+
+        let mut neighbors = Vec::new();
+        for &eid in store.incident_edges(nid) {
+            if let Some(edge) = store.edge(eid) {
+                for p in &edge.participants {
+                    if p.node != nid
+                        && let Some(other) = store.node(p.node)
+                        && other.status != NodeStatus::Archived
+                        && other.access.can_read(agent_id)
+                        && !other.is_expired_at(now)
+                    {
+                        neighbors.push((
+                            edge.kind.as_str().to_string(),
+                            other.id,
+                            other.title.clone(),
+                        ));
+                    }
+                }
+            }
+        }
+        neighbors.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        neighbors.dedup();
+        neighbors.truncate(12);
+
+        let pub_env = store.governance().publication_for_node(nid);
+        let signet_state = pub_env.map(|e| e.state.as_str().to_string());
+        let prov_entity_uri = pub_env.map(|e| e.prov_bundle.entity_uri.clone());
+
+        let _ = writeln!(
+            md,
+            "## `{}` [{} | {}] {}",
+            node.id,
+            node.kind.as_str(),
+            node.status.as_str(),
+            node.title
+        );
+        if let Some(ref loc) = node.source_loc {
+            let _ = writeln!(md, "- **Source:** `{loc}`");
+        }
+        if let (Some(st), Some(uri)) = (&signet_state, &prov_entity_uri) {
+            let _ = writeln!(md, "- **Signet:** `{st}` (`{uri}`)");
+        }
+        if !node.tags.is_empty() {
+            let _ = writeln!(md, "- **Tags:** {}", node.tags.join(", "));
+        }
+        let _ = writeln!(
+            md,
+            "- **Time:** tx={}, valid_from={}, belief={:.2}\n\n{}\n",
+            node.temporal.tx_from.raw(),
+            node.temporal.valid_from.raw(),
+            node.opinion.projected_probability(),
+            node.content.full
+        );
+        if !neighbors.is_empty() {
+            md.push_str("### Connected Neighbors\n");
+            for (ek, oid, otitle) in &neighbors {
+                let _ = writeln!(md, "- `[{ek}]` `{oid}` {otitle}");
+            }
+            md.push('\n');
+        }
+
+        nodes.push(HydratedNode {
+            node_id: node.id,
+            kind: node.kind.as_str().to_string(),
+            status: node.status.as_str().to_string(),
+            title: node.title.clone(),
+            digest: node.content.digest.clone(),
+            body: node.content.full.clone(),
+            tags: node.tags.clone(),
+            source_loc: node.source_loc.clone(),
+            tx_time: node.temporal.tx_from,
+            valid_from: node.temporal.valid_from,
+            belief: node.opinion.projected_probability(),
+            signet_state,
+            prov_entity_uri,
+            neighbors,
+        });
+    }
+
+    if nodes.is_empty() {
+        md.push_str("No visible nodes hydrated for the requested IDs.\n");
+    }
+
+    BatchHydrationReport {
+        nodes,
+        skipped_ids,
+        rendered: md,
+    }
+}
+
 /// Builds a chronological [`TimelineWindow`] around `anchor_id` returning up to `before_n`
 /// preceding entries and `after_n` succeeding entries while strictly enforcing RBAC ACL,
 /// TTL expiration, and `project_scope` isolation!

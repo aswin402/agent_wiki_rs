@@ -599,6 +599,14 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert!(t34.privacy_write_time_redaction_ok);
     assert!(t34.diversity_cap_across_sessions_ok);
     assert!(t34.chronological_timeline_acl_ok);
+
+    // Track 35: v0.12.0 RFC 8032 Ed25519, Persisted v8/WAL Governance, Auto-Privacy, Batch L2 & Live Distill.
+    let t35 = &summary.track35_v0120_ed25519_persistence_live_distill;
+    assert!(t35.rfc8032_ed25519_and_public_key_signet_ok);
+    assert!(t35.governance_v8_snapshot_wal_and_packaging_ok);
+    assert!(t35.auto_privacy_redaction_hooks_session_transcript_ok);
+    assert!(t35.three_step_progressive_batch_hydrate_acl_ok);
+    assert!(t35.live_subprocess_distill_and_extractors_ok);
 }
 
 #[test]
@@ -2483,4 +2491,104 @@ fn v0110_end_to_end_signet_distill_privacy_diversity_timeline_and_web_api() {
         .expect("revoke");
     assert_eq!(rev_leaf, 1);
     assert!(!wiki.verify_publication(&env, key).valid);
+}
+
+#[test]
+fn v0120_end_to_end_ed25519_v8_persistence_auto_privacy_batch_nodes_and_web_api() {
+    use agent_wiki_rs::evolve::GraphShapePolicy;
+    use agent_wiki_rs::io::{Ed25519Keypair, handle_http_request};
+    use agent_wiki_rs::model::{
+        AccessPolicy, AccessVisibility, EdgeKind, Participant, ParticipantRole,
+    };
+    use std::collections::BTreeSet;
+
+    let dir = temp_dir("v0120_e2e");
+    let snap = dir.join("store_v8.json");
+    let now = Timestamp(7_000);
+    let kp = Ed25519Keypair::from_passphrase(b"v0120-ed25519-test-key");
+
+    let mut wiki = AgentWiki::new();
+    let ev = wiki
+        .retain(
+            NodeDraft::new(NodeKind::Fact, "Spec Evidence", "Verified build spec.", now)
+                .with_trust(SourceTrust::VerifiedTest, 0.98),
+        )
+        .expect("ev")
+        .node_id;
+    let sk = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Skill,
+                "Ed25519 Governed Skill",
+                "## Workflow\nRun checks.\n\n## Verification\nAll checks pass.",
+                now,
+            )
+            .with_trust(SourceTrust::VerifiedTest, 0.96),
+        )
+        .expect("sk")
+        .node_id;
+    let priv_id = wiki.store.insert_raw_node(
+        NodeDraft::new(NodeKind::Fact, "Private Note", "Secret details", now).with_access(
+            AccessPolicy {
+                owner: "alice".to_string(),
+                visibility: AccessVisibility::Private,
+                allowed_agents: BTreeSet::new(),
+            },
+        ),
+    );
+    let _ = wiki.link(
+        EdgeKind::Evidence,
+        "grounded",
+        vec![
+            Participant::new(sk, ParticipantRole::Subject),
+            Participant::new(ev, ParticipantRole::Object),
+        ],
+        1.0,
+        now,
+    );
+
+    let env = wiki
+        .certify_skill_ed25519(
+            sk,
+            "ops.v0120.skill",
+            &GraphShapePolicy::default(),
+            &kp,
+            Some("maintainer"),
+            now,
+        )
+        .expect("certify ed25519");
+    assert_eq!(env.transparency_leaf_index, 0);
+    wiki.save(&snap).expect("save v8");
+
+    // Reload from disk in a brand-new AgentWiki instance -> Merkle log & Ed25519 cert persist!
+    let mut reloaded = AgentWiki::load(&snap).expect("reload v8");
+    assert_eq!(reloaded.governance().transparency_log.len(), 1);
+    let loaded_env = reloaded
+        .governance()
+        .latest_publication("ops.v0120.skill")
+        .expect("loaded env")
+        .clone();
+    assert!(
+        reloaded
+            .verify_publication_ed25519(&loaded_env, Some(&kp.public_key_hex()))
+            .valid
+    );
+
+    // Web `/api/nodes` Step-3 batch L2 hydration enforces ACL + surfaces Signet provenance!
+    let bob_nodes = handle_http_request(
+        &mut reloaded,
+        "GET",
+        &format!("/api/nodes?ids=n{},n{}&agent=bob", sk.raw(), priv_id.raw()),
+        now,
+    );
+    assert_eq!(bob_nodes.status, 200);
+    assert!(bob_nodes.body.contains("Ed25519 Governed Skill"));
+    assert!(bob_nodes.body.contains("ops.v0120.skill@v1"));
+    assert!(!bob_nodes.body.contains("Private Note"));
+
+    let tlog_web = handle_http_request(&mut reloaded, "GET", "/api/transparency-log", now);
+    assert_eq!(tlog_web.status, 200);
+    assert!(tlog_web.body.contains("\"tree_size\":1"));
+
+    let _ = fs::remove_dir_all(&dir);
 }
