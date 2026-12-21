@@ -8,6 +8,7 @@ pub mod co_access;
 pub mod communities;
 pub mod entity_resolution;
 pub mod motif;
+pub mod nodeset;
 pub mod stack_graph;
 pub mod store;
 pub mod topology;
@@ -47,6 +48,12 @@ pub use entity_resolution::{
 };
 pub use motif::{
     MotifEdge, MotifMatch, MotifNode, MotifPattern, MotifSearchReport, find_motif_matches,
+};
+pub use nodeset::{
+    DataPointDraft, MemifyConfig, MemifyReport, NODESET_ANCHOR_TAG, NodeSetMatchMode,
+    NodeSetSummary, add_to_node_sets, canonicalize_node_set_name, ensure_node_set,
+    find_node_set_anchor, is_node_set_anchor, list_node_sets, matches_node_set_filter,
+    node_sets_of, nodes_in_set, retain_data_point, run_memify_enrichment,
 };
 pub use stack_graph::{
     FileImportBinding, FileStackGraph, PartialPath, ResolvedDefinition, ResolvedReference, SgEdge,

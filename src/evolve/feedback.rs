@@ -49,10 +49,117 @@ pub struct FeedbackSummary {
     pub nodes_reinforced: usize,
     /// Number of hyperedges whose Hebbian weight was adjusted.
     pub edges_adjusted: usize,
+    /// Number of hyperedges whose `Cognee`-style `feedback_weight` was reinforced or attenuated.
+    pub feedback_edges_updated: usize,
     /// Number of individual ACE playbook bullets credited (`helpful++`) or blamed (`harmful++`).
     pub bullets_attributed: usize,
     /// Optional newly synthesized pitfall node ID created on failure.
     pub pitfall_node: Option<NodeId>,
+}
+
+/// Summary of an [`apply_edge_feedback_weights`] reinforcement / distractor-attenuation pass.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EdgeFeedbackReport {
+    /// Helpful path edges reinforced toward `2.5`.
+    pub reinforced: usize,
+    /// Misleading or failed path edges attenuated toward `0.25`.
+    pub attenuated: usize,
+}
+
+/// Applies `Cognee`-style dynamic retrieval `feedback_weight` updates across traversed hyperedges:
+/// - Edges connecting pairs of `useful_nodes` on `Success` are reinforced (`-> 2.5`).
+/// - Edges bridging from active context into `retrieved_nodes \ useful_nodes` (misleading
+///   distractors) are attenuated (`-> 0.25`), even when the episode ultimately succeeded.
+/// - On `Failure`, all edges touching retrieved/useful paths are attenuated.
+pub fn apply_edge_feedback_weights(
+    store: &mut HypergraphStore,
+    useful_nodes: &[NodeId],
+    retrieved_nodes: &[NodeId],
+    outcome: EpisodeOutcome,
+    learning_rate: f64,
+) -> EdgeFeedbackReport {
+    let lr = learning_rate.clamp(0.05, 0.80);
+    let useful: BTreeSet<NodeId> = useful_nodes.iter().copied().collect();
+    let retrieved: BTreeSet<NodeId> = retrieved_nodes.iter().copied().collect();
+    let distractors: BTreeSet<NodeId> = retrieved.difference(&useful).copied().collect();
+
+    let mut candidate_edges = BTreeSet::new();
+    for nid in useful.union(&retrieved) {
+        candidate_edges.extend(store.incident_edges(*nid).iter().copied());
+    }
+
+    let mut rep = EdgeFeedbackReport::default();
+    for eid in candidate_edges {
+        let Some(edge) = store.edge(eid) else {
+            continue;
+        };
+        if matches!(
+            edge.kind,
+            EdgeKind::BelongsToSet
+                | EdgeKind::SkillAppliesTo
+                | EdgeKind::SkillRequires
+                | EdgeKind::WorkflowStep
+                | EdgeKind::SkillFailsUnder
+        ) || edge.temporal.valid_to.is_some()
+        {
+            continue;
+        }
+        let u_cnt = edge
+            .participants
+            .iter()
+            .filter(|p| useful.contains(&p.node))
+            .count();
+        let d_cnt = edge
+            .participants
+            .iter()
+            .filter(|p| distractors.contains(&p.node))
+            .count();
+        let r_cnt = edge
+            .participants
+            .iter()
+            .filter(|p| retrieved.contains(&p.node))
+            .count();
+
+        let delta = match outcome {
+            EpisodeOutcome::Success => {
+                if u_cnt >= 2 {
+                    Some((1.0 + lr).min(1.65))
+                } else if d_cnt >= 1 && (u_cnt >= 1 || r_cnt >= 2) {
+                    Some((1.0 - 0.75 * lr).max(0.55))
+                } else {
+                    None
+                }
+            }
+            EpisodeOutcome::Partial => {
+                if u_cnt >= 2 {
+                    Some((1.0 + 0.35 * lr).min(1.30))
+                } else if d_cnt >= 1 && r_cnt >= 2 {
+                    Some((1.0 - 0.45 * lr).max(0.70))
+                } else {
+                    None
+                }
+            }
+            EpisodeOutcome::Failure => {
+                if r_cnt >= 2 || u_cnt >= 2 || d_cnt >= 1 {
+                    Some((1.0 - lr).max(0.50))
+                } else {
+                    None
+                }
+            }
+        };
+
+        if let Some(mult) = delta
+            && let Some(em) = store.edge_mut(eid)
+        {
+            em.feedback_weight = (em.feedback_weight * mult).clamp(0.25, 2.5);
+            if mult >= 1.0 {
+                rep.reinforced += 1;
+            } else {
+                rep.attenuated += 1;
+            }
+        }
+    }
+    rep
 }
 
 /// Applies online credit assignment from an executed agent episode into the hypergraph.
@@ -154,6 +261,12 @@ pub fn record_episode_feedback(
         }
     }
 
+    // 3B. `Cognee`-style hyperedge `feedback_weight` reinforcement & distractor-path attenuation.
+    let useful_for_fb: Vec<NodeId> = useful_set.iter().copied().collect();
+    let edge_fb_rep =
+        apply_edge_feedback_weights(store, &useful_for_fb, &fb.retrieved_nodes, fb.outcome, 0.25);
+    let feedback_edges_updated = edge_fb_rep.reinforced + edge_fb_rep.attenuated;
+
     // 4. Automatic pitfall synthesis & `SkillFailsUnder` hyperedge attachment on failure.
     let mut pitfall_node = None;
     if fb.outcome == EpisodeOutcome::Failure
@@ -228,6 +341,7 @@ pub fn record_episode_feedback(
         procedures_updated,
         nodes_reinforced: reinforced_set.len(),
         edges_adjusted,
+        feedback_edges_updated,
         bullets_attributed,
         pitfall_node,
     })

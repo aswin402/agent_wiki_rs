@@ -1,6 +1,7 @@
 //! Persistence, Karpathy-style Markdown wiki mirroring, deterministic Mermaid diagrams,
 //! auto-compiled codebase wikis, local HTTP viewer, deterministic JSON, and MCP server.
 
+pub mod agent_file;
 pub mod compile_wiki;
 pub mod crypto_log;
 pub mod dox;
@@ -12,6 +13,7 @@ pub mod local_models;
 pub mod markdown;
 pub mod mcp;
 pub mod memcube;
+pub mod memfs;
 pub mod mermaid;
 pub mod okf;
 pub mod persistence;
@@ -24,6 +26,11 @@ pub mod wal;
 pub mod watch;
 pub mod web;
 
+pub use agent_file::{
+    AGENT_FILE_SCHEMA, AgentFileConfig, AgentFileExport, AgentFileImportReport,
+    AgentFileInspection, export_agent_file, import_agent_file, inspect_agent_file,
+    write_agent_file,
+};
 pub use compile_wiki::{CompileWikiReport, WikiVerbosity, compile_wiki_tree};
 pub use crypto_log::{
     Bytes64, Ed25519Keypair, Hash32, LogCheckpoint, MerkleConsistencyProof, MerkleInclusionProof,
@@ -55,6 +62,10 @@ pub use mcp::{maybe_spill_to_sidechannel, run_mcp_stdio};
 pub use memcube::{
     MemCubeExportConfig, MemCubeExportReport, MemCubeMetadata, MemCubeMountReport, export_memcube,
     inspect_memcube, mount_memcube,
+};
+pub use memfs::{
+    MemFsConfig, MemFsPullReport, MemFsPushReport, memfs_pull, memfs_push,
+    render_memfs_system_prompt,
 };
 pub use mermaid::{
     render_architecture_mermaid, render_belief_timeline_mermaid, render_c4_architecture_mermaid,

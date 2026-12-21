@@ -20,6 +20,7 @@ use crate::ingest::examples::{
     parse_llms_txt, parse_openapi_spec,
 };
 use crate::ingest::graph_stanza::{GraphStanza, apply_stanzas_to_store, parse_stanzas_yaml};
+use crate::ingest::lineage::SourceMemoRecord;
 use crate::ingest::markdown_parser::parse_markdown_doc;
 use crate::ingest::markitdown::{
     DocumentConverterResult, MarkItDown, StreamInfo, is_markitdown_file,
@@ -93,6 +94,12 @@ pub struct SyncReport {
     pub edges_wired: usize,
     /// Unresolved dangling links recorded for structural linting.
     pub unresolved_links_recorded: usize,
+    /// Tracked source files deleted from disk and reconciled cleanly via `LineageTrackingTable`.
+    pub files_deleted: usize,
+    /// Orphaned derived nodes archived by `CocoIndex` incremental delete reconciliation.
+    pub orphaned_nodes_archived: usize,
+    /// Unchanged memoized units reused inside modified files without redundant churn.
+    pub memo_units_reused: usize,
 }
 
 struct SyncState<'a> {
@@ -106,6 +113,7 @@ struct SyncState<'a> {
     pending_calls: Vec<(NodeId, EdgeKind, String, String)>,
     pending_fks: Vec<(NodeId, String, String)>,
     pending_demos: Vec<(NodeId, Vec<String>)>,
+    emitted_by_source: BTreeMap<String, Vec<NodeId>>,
     report: SyncReport,
 }
 
@@ -160,6 +168,7 @@ pub fn sync_directory(
         pending_calls: Vec::new(),
         pending_fks: Vec::new(),
         pending_demos: Vec::new(),
+        emitted_by_source: BTreeMap::new(),
         report: SyncReport {
             files_scanned: files.len(),
             ..SyncReport::default()
@@ -185,6 +194,7 @@ pub fn sync_directory(
             .unwrap_or_default();
 
     // Pass 1B: Deterministic sequential mutation in sorted relative-path order.
+    let mut synced_source_hashes: Vec<(String, u64)> = Vec::new();
     for work in prepared {
         match work {
             PreparedFileWork::Unreadable => {}
@@ -197,6 +207,7 @@ pub fn sync_directory(
                 hash,
             } => {
                 sync_markdown_file(&mut state, &rel_path, &raw, hash);
+                synced_source_hashes.push((rel_path, hash));
             }
             PreparedFileWork::LlmsTxt {
                 rel_path,
@@ -204,6 +215,7 @@ pub fn sync_directory(
                 hash,
             } => {
                 sync_llms_txt_file(&mut state, &rel_path, &raw, hash);
+                synced_source_hashes.push((rel_path, hash));
             }
             PreparedFileWork::OpenApi {
                 rel_path,
@@ -211,6 +223,7 @@ pub fn sync_directory(
                 hash,
             } => {
                 sync_openapi_file(&mut state, &rel_path, &parsed, hash);
+                synced_source_hashes.push((rel_path, hash));
             }
             PreparedFileWork::Ipynb {
                 rel_path,
@@ -218,6 +231,7 @@ pub fn sync_directory(
                 hash,
             } => {
                 sync_ipynb_file(&mut state, &rel_path, &parsed, hash);
+                synced_source_hashes.push((rel_path, hash));
             }
             PreparedFileWork::Sql {
                 rel_path,
@@ -225,6 +239,7 @@ pub fn sync_directory(
                 hash,
             } => {
                 sync_sql_file(&mut state, &rel_path, &raw, hash);
+                synced_source_hashes.push((rel_path, hash));
             }
             PreparedFileWork::Artifact {
                 rel_path,
@@ -232,6 +247,7 @@ pub fn sync_directory(
                 hash,
             } => {
                 sync_artifact_file(&mut state, &rel_path, &parsed, hash);
+                synced_source_hashes.push((rel_path, hash));
             }
             PreparedFileWork::Code {
                 rel_path,
@@ -256,6 +272,7 @@ pub fn sync_directory(
                     state.report.stanza_edges_wired += srep.edges_created;
                     state.report.edges_wired += srep.edges_created;
                 }
+                synced_source_hashes.push((rel_path, hash));
             }
             PreparedFileWork::ConvertedDoc {
                 rel_path,
@@ -263,6 +280,7 @@ pub fn sync_directory(
                 hash,
             } => {
                 sync_converted_doc_file(&mut state, &rel_path, &converted, hash);
+                synced_source_hashes.push((rel_path, hash));
             }
         }
     }
@@ -483,7 +501,85 @@ pub fn sync_directory(
         }
     }
 
-    if state.report.files_synced > 0 {
+    // Pass 6: `CocoIndex`-style incremental lineage recording & exact cascading orphan deletion!
+    {
+        let present_sources: std::collections::BTreeSet<String> =
+            files.iter().map(|(rel, _)| rel.clone()).collect();
+        let mut lineage = state.store.take_lineage();
+
+        for (rel_path, src_hash) in synced_source_hashes {
+            let mut memos: BTreeMap<String, SourceMemoRecord> = BTreeMap::new();
+            let prefix_colon = format!("{rel_path}:");
+            let explicit_ids = state.emitted_by_source.remove(&rel_path);
+            let candidate_ids: Vec<NodeId> = if let Some(ids) = explicit_ids {
+                ids
+            } else {
+                state
+                    .store
+                    .nodes()
+                    .filter(|node| {
+                        node.status == NodeStatus::Active
+                            && (node.source_loc.as_deref().is_some_and(|loc| {
+                                loc == rel_path || loc.starts_with(&prefix_colon)
+                            }) || state
+                                .manifest
+                                .entries
+                                .get(&rel_path)
+                                .is_some_and(|&(_, fid)| fid == node.id))
+                    })
+                    .map(|n| n.id)
+                    .collect()
+            };
+            for nid in candidate_ids {
+                let Some(node) = state.store.node(nid) else {
+                    continue;
+                };
+                if node.status != NodeStatus::Active {
+                    continue;
+                }
+                let is_file = state
+                    .manifest
+                    .entries
+                    .get(&rel_path)
+                    .is_some_and(|&(_, fid)| fid == node.id);
+                let (memo_key, stage) = if is_file {
+                    ("file".to_string(), "file".to_string())
+                } else {
+                    (
+                        format!("{}:{}", node.kind.as_str(), node.title),
+                        "derived_node".to_string(),
+                    )
+                };
+                let unit_hash = fnv1a_64(node.content.full.as_bytes());
+                let entry = memos
+                    .entry(memo_key.clone())
+                    .or_insert_with(|| SourceMemoRecord {
+                        memo_key,
+                        content_hash: unit_hash,
+                        transform_stage: stage,
+                        target_nodes: Vec::new(),
+                        target_edges: Vec::new(),
+                    });
+                if !entry.target_nodes.contains(&node.id) {
+                    entry.target_nodes.push(node.id);
+                }
+            }
+            let r = lineage.record_source_run(state.store, &rel_path, src_hash, memos, state.now);
+            state.report.memo_units_reused += r.memo_hits;
+            state.report.orphaned_nodes_archived += r.nodes_orphaned_archived;
+        }
+
+        let deleted_reports =
+            lineage.reconcile_deleted_sources(state.store, &present_sources, state.now);
+        for drep in deleted_reports {
+            state.manifest.entries.remove(&drep.source_key);
+            state.report.files_deleted += 1;
+            state.report.orphaned_nodes_archived += drep.nodes_orphaned_archived;
+        }
+        state.store.set_lineage(lineage);
+    }
+
+    if state.report.files_synced > 0 || state.report.files_deleted > 0 {
         state.store.record_log(
             state.now,
             "sync",
@@ -659,29 +755,10 @@ fn sync_code_file_preparsed(
     .with_source_loc(format!("{rel_path}:1"))
     .with_complexity(u32::try_from(parsed.complexity).unwrap_or(u32::MAX));
 
-    let mod_id = upsert_synced_node(
-        state.store,
-        state.manifest,
-        rel_path,
-        draft,
-        SourceTrust::VerifiedTest,
-        state.now,
-    );
-    state
-        .manifest
-        .entries
-        .insert(rel_path.to_string(), (hash, mod_id));
-    state
-        .title_or_path_index
-        .insert(parsed.module_name.to_ascii_lowercase(), mod_id);
-    state.title_or_path_index.insert(
-        format!("module {}", parsed.module_name.to_ascii_lowercase()),
-        mod_id,
-    );
-    register_path_keys(&mut state.title_or_path_index, rel_path, mod_id);
-
-    // Materialize grounded public symbols (`file:line`) with compact struct/enum/const/Default
-    // bodies linked via `CodeDefines` hyperedges so coding agents answer directly from packed context.
+    // Pre-compute grounded public symbols (`file:line`) and identify memo-preserved symbols
+    // BEFORE superseding the module node so unchanged functions keep their exact `NodeId` & traces!
+    let mut prepared_syms = Vec::new();
+    let mut preserved_symbols = std::collections::BTreeSet::new();
     for sym in parsed.symbols.iter().take(24) {
         let loc = format!("{rel_path}:{}", sym.line);
         let code_excerpt = if sym.body.is_empty() {
@@ -715,13 +792,54 @@ fn sync_code_file_preparsed(
         } else {
             format!("{} `{}` at `{loc}`: {inline_summary}", sym.kind, sym.name)
         };
-        let sym_id = state.store.insert_raw_node(
-            NodeDraft::new(NodeKind::Entity, sym.name.clone(), sym_body, state.now)
-                .with_digest(sym_digest)
-                .with_tags(tags.clone())
-                .with_trust(SourceTrust::VerifiedTest, 0.96)
-                .with_source_loc(loc),
-        );
+        let memo_key = format!("entity:{}", sym.name);
+        let sym_hash = fnv1a_64(sym_body.as_bytes());
+        let memo_hit_id = state
+            .store
+            .lineage()
+            .lookup_memo(state.store, rel_path, &memo_key, sym_hash)
+            .and_then(|m| m.target_nodes.first().copied());
+        if let Some(id) = memo_hit_id {
+            preserved_symbols.insert(id);
+        }
+        prepared_syms.push((sym, loc, sym_body, sym_digest, memo_hit_id));
+    }
+
+    let mod_id = upsert_synced_node_preserving(
+        state.store,
+        state.manifest,
+        rel_path,
+        draft,
+        SourceTrust::VerifiedTest,
+        state.now,
+        &preserved_symbols,
+    );
+    state
+        .manifest
+        .entries
+        .insert(rel_path.to_string(), (hash, mod_id));
+    state
+        .title_or_path_index
+        .insert(parsed.module_name.to_ascii_lowercase(), mod_id);
+    state.title_or_path_index.insert(
+        format!("module {}", parsed.module_name.to_ascii_lowercase()),
+        mod_id,
+    );
+    register_path_keys(&mut state.title_or_path_index, rel_path, mod_id);
+    let mut emitted_nodes = vec![mod_id];
+
+    for (sym, loc, sym_body, sym_digest, memo_hit_id) in prepared_syms {
+        let sym_id = if let Some(existing_sym_id) = memo_hit_id {
+            existing_sym_id
+        } else {
+            state.store.insert_raw_node(
+                NodeDraft::new(NodeKind::Entity, sym.name.clone(), sym_body, state.now)
+                    .with_digest(sym_digest)
+                    .with_tags(tags.clone())
+                    .with_trust(SourceTrust::VerifiedTest, 0.96)
+                    .with_source_loc(loc),
+            )
+        };
         state
             .title_or_path_index
             .entry(sym.name.to_ascii_lowercase())
@@ -748,6 +866,7 @@ fn sync_code_file_preparsed(
         {
             state.report.edges_wired += 1;
         }
+        emitted_nodes.push(sym_id);
         state.report.symbols_extracted += 1;
     }
 
@@ -803,6 +922,7 @@ fn sync_code_file_preparsed(
         {
             state.report.edges_wired += 1;
         }
+        emitted_nodes.push(b_id);
         state.report.boundaries_extracted += 1;
     }
 
@@ -871,6 +991,9 @@ fn sync_code_file_preparsed(
             .pending_links
             .push((mod_id, EdgeKind::CodeImports, parsed.imports.clone()));
     }
+    state
+        .emitted_by_source
+        .insert(rel_path.to_string(), emitted_nodes);
     state.report.files_synced += 1;
     state.report.code_files_synced += 1;
 }
@@ -1279,9 +1402,29 @@ fn upsert_synced_node(
     store: &mut HypergraphStore,
     manifest: &SyncManifest,
     rel_path: &str,
+    draft: NodeDraft,
+    trust: SourceTrust,
+    now: Timestamp,
+) -> NodeId {
+    upsert_synced_node_preserving(
+        store,
+        manifest,
+        rel_path,
+        draft,
+        trust,
+        now,
+        &std::collections::BTreeSet::new(),
+    )
+}
+
+fn upsert_synced_node_preserving(
+    store: &mut HypergraphStore,
+    manifest: &SyncManifest,
+    rel_path: &str,
     mut draft: NodeDraft,
     trust: SourceTrust,
     now: Timestamp,
+    preserved_children: &std::collections::BTreeSet<NodeId>,
 ) -> NodeId {
     if let Some(&(_, old_id)) = manifest.entries.get(rel_path)
         && let Some(existing) = store.node(old_id).cloned()
@@ -1298,15 +1441,19 @@ fn upsert_synced_node(
             old_node.status = NodeStatus::Superseded;
             old_node.temporal.close_valid(now);
         }
-        // Supersede previous `CodeDefines` symbol nodes owned by `old_id` so edited source files
-        // never leave behind phantom duplicate symbol definitions!
+        // Supersede previous `CodeDefines` symbol nodes owned by `old_id` EXCEPT unchanged
+        // memo-preserved symbols (`CocoIndex` chunk/function memoization)!
         let old_symbols: Vec<NodeId> = store
             .incident_edges(old_id)
             .iter()
             .filter_map(|&eid| store.edge(eid))
             .filter(|e| e.kind == EdgeKind::CodeDefines)
             .flat_map(|e| e.participants.iter())
-            .filter(|p| p.role == ParticipantRole::Object && p.node != old_id)
+            .filter(|p| {
+                p.role == ParticipantRole::Object
+                    && p.node != old_id
+                    && !preserved_children.contains(&p.node)
+            })
             .map(|p| p.node)
             .collect();
         for sym_id in old_symbols {

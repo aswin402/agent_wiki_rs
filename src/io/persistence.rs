@@ -14,7 +14,7 @@ use crate::graph::{
     BranchSnapshot, ChartRegistry, CoAccessTracker, CorpusProfile, EpisodeOutcome, EpisodeRecord,
     HypergraphStore,
 };
-use crate::ingest::SyncManifest;
+use crate::ingest::{LineageTrackingTable, SyncManifest};
 use crate::io::json::JsonValue;
 use crate::model::{
     AccessPolicy, AccessVisibility, ActrTrace, BanditStats, BiTemporal, BlockVisibility, ClaimKey,
@@ -196,6 +196,18 @@ pub fn save_full_snapshot(
                     JsonValue::String(n.memory_tier.as_str().to_string()),
                 ));
             }
+            if !n.index_fields.is_empty() {
+                fields.push((
+                    "index_fields",
+                    JsonValue::Array(
+                        n.index_fields
+                            .iter()
+                            .cloned()
+                            .map(JsonValue::String)
+                            .collect(),
+                    ),
+                ));
+            }
             if let Some(ref c) = n.claim_key {
                 fields.push((
                     "claim",
@@ -225,7 +237,7 @@ pub fn save_full_snapshot(
                     ])
                 })
                 .collect();
-            JsonValue::object(vec![
+            let mut efields = vec![
                 ("kind", JsonValue::String(e.kind.as_str().to_string())),
                 ("label", JsonValue::String(e.label.clone())),
                 ("participants", JsonValue::Array(parts)),
@@ -239,7 +251,14 @@ pub fn save_full_snapshot(
                     "tx_from",
                     JsonValue::Number(e.temporal.tx_from.raw() as f64),
                 ),
-            ])
+            ];
+            if (e.feedback_weight - 1.0).abs() > 1e-9 {
+                efields.push(("feedback_weight", JsonValue::Number(e.feedback_weight)));
+            }
+            if let Some(vt) = e.temporal.valid_to {
+                efields.push(("valid_to", JsonValue::Number(vt.raw() as f64)));
+            }
+            JsonValue::object(efields)
         })
         .collect();
 
@@ -519,7 +538,7 @@ pub fn save_full_snapshot(
     );
 
     let mut root_fields = vec![
-        ("schema_version", JsonValue::Number(10.0)),
+        ("schema_version", JsonValue::Number(11.0)),
         ("nodes", JsonValue::Array(nodes)),
         ("edges", JsonValue::Array(edges)),
         ("episodes", JsonValue::Array(episodes)),
@@ -580,6 +599,9 @@ pub fn save_full_snapshot(
     }
     if !store.charts().is_empty() {
         root_fields.push(("charts", store.charts().to_json()));
+    }
+    if !store.lineage().is_empty() {
+        root_fields.push(("lineage", store.lineage().to_json()));
     }
     let root = JsonValue::object(root_fields);
 
@@ -815,6 +837,10 @@ pub fn load_full_snapshot(path: impl AsRef<Path>) -> Result<(HypergraphStore, Sy
                 if let Some(mt) = item.field("memory_tier").and_then(JsonValue::as_str) {
                     node.memory_tier = MemoryTier::parse_str(mt);
                 }
+                let idxf = extract_str_array(item.field("index_fields"));
+                if !idxf.is_empty() {
+                    node.index_fields = idxf;
+                }
             }
             id_map.insert(old_id, new_id);
         }
@@ -840,11 +866,19 @@ pub fn load_full_snapshot(path: impl AsRef<Path>) -> Result<(HypergraphStore, Sy
                 .field("hebbian_weight")
                 .and_then(JsonValue::as_f64)
                 .unwrap_or(1.0);
+            let feedback_w = item
+                .field("feedback_weight")
+                .and_then(JsonValue::as_f64)
+                .unwrap_or(1.0);
             let valid_from = Timestamp(
                 item.field("valid_from")
                     .and_then(JsonValue::as_u64)
                     .unwrap_or(0),
             );
+            let valid_to = item
+                .field("valid_to")
+                .and_then(JsonValue::as_u64)
+                .map(Timestamp);
             let tx_from = Timestamp(
                 item.field("tx_from")
                     .and_then(JsonValue::as_u64)
@@ -879,6 +913,8 @@ pub fn load_full_snapshot(path: impl AsRef<Path>) -> Result<(HypergraphStore, Sy
                 && let Some(edge) = store.edge_mut(eid)
             {
                 edge.hebbian_weight = hebbian;
+                edge.feedback_weight = feedback_w;
+                edge.temporal.valid_to = valid_to;
             }
         }
     }
@@ -1340,6 +1376,21 @@ pub fn load_full_snapshot(path: impl AsRef<Path>) -> Result<(HypergraphStore, Sy
         store.set_charts(charts);
     }
 
+    if let Some(lin_val) = root.field("lineage")
+        && let Some(mut lineage) = LineageTrackingTable::from_json(lin_val)
+    {
+        for entry in lineage.entries.values_mut() {
+            for memo in entry.memos.values_mut() {
+                memo.target_nodes = memo
+                    .target_nodes
+                    .iter()
+                    .filter_map(|old| id_map.get(&old.raw()).copied())
+                    .collect();
+            }
+        }
+        store.set_lineage(lineage);
+    }
+
     if let Some(JsonValue::Object(map)) = root.field("sync_manifest") {
         for (rel, val) in map {
             if let (Some(hash_hex), Some(old_nid)) = (
@@ -1430,6 +1481,7 @@ pub(crate) fn parse_edge_kind(s: &str) -> EdgeKind {
         "next_passage" => EdgeKind::NextPassage,
         "mentions_entity" => EdgeKind::MentionsEntity,
         "co_accessed" => EdgeKind::CoAccessed,
+        "belongs_to_set" => EdgeKind::BelongsToSet,
         _ => EdgeKind::WikiLink,
     }
 }
@@ -1639,6 +1691,7 @@ fn decode_node_record(item: &JsonValue) -> Option<(NodeId, Node)> {
             .field("memory_tier")
             .and_then(JsonValue::as_str)
             .map_or(MemoryTier::LongTermL2, MemoryTier::parse_str),
+        index_fields: extract_str_array(item.field("index_fields")),
         version: item
             .field("version")
             .and_then(JsonValue::as_u64)
@@ -1813,6 +1866,10 @@ fn decode_branch_registry(store: &mut HypergraphStore, val: &JsonValue) {
                         }
                     }
                     if participants.len() >= 2 {
+                        let feedback_weight = eval
+                            .field("feedback_weight")
+                            .and_then(JsonValue::as_f64)
+                            .unwrap_or(1.0);
                         edges.insert(
                             eid,
                             Hyperedge {
@@ -1822,6 +1879,7 @@ fn decode_branch_registry(store: &mut HypergraphStore, val: &JsonValue) {
                                 participants,
                                 base_weight,
                                 hebbian_weight,
+                                feedback_weight,
                                 temporal: BiTemporal::new(valid_from, tx_from),
                                 opinion: Opinion::default(),
                             },

@@ -19,20 +19,22 @@ use agent_wiki_rs::evolve::{
     sanitize_node_draft,
 };
 use agent_wiki_rs::graph::{
-    CoAccessConfig, CommunityConfig, EntityResolutionConfig, MergeStrategy, StackGraphIndex,
-    git_changed_files,
+    CoAccessConfig, CommunityConfig, DataPointDraft, EntityResolutionConfig, MemifyConfig,
+    MergeStrategy, StackGraphIndex, git_changed_files,
 };
 use agent_wiki_rs::ingest::{
-    ChunkerConfig, CstKind, MemReadConfig, MerkleFileLeaf, MerkleTree, parse_ast_rules_yaml,
-    render_ast_matches_markdown, scan_directory_ast_rules,
+    ChunkerConfig, CstKind, MemReadConfig, MerkleFileLeaf, MerkleTree, SplitRecursivelyConfig,
+    is_supported_code_file, parse_ast_rules_yaml, render_ast_matches_markdown,
+    scan_directory_ast_rules,
 };
 use agent_wiki_rs::io::{
-    Ed25519Keypair, HarnessTarget, JsonValue, MemCubeExportConfig, PreCompactRequest, ProxyConfig,
-    SkillPackageConfig, SkillPackageTarget, StagedFile, ToolObservation, WalOp, WatchConfig,
-    WatchState, WikiVerbosity, generate_harness_hooks_config, generate_mcp_server_config,
-    hash_to_hex, hook_observe, hook_pre_compact, hook_session_end_with_observations,
-    hook_session_start, list_staged_proposals, parse_session_transcript_text, run_mcp_stdio,
-    serve_context_proxy, serve_web_ui, wal_path_for, watch_loop,
+    AgentFileConfig, Ed25519Keypair, HarnessTarget, JsonValue, MemCubeExportConfig, MemFsConfig,
+    PreCompactRequest, ProxyConfig, SkillPackageConfig, SkillPackageTarget, StagedFile,
+    ToolObservation, WalOp, WatchConfig, WatchState, WikiVerbosity, generate_harness_hooks_config,
+    generate_mcp_server_config, hash_to_hex, hook_observe, hook_pre_compact,
+    hook_session_end_with_observations, hook_session_start, list_staged_proposals,
+    parse_session_transcript_text, run_mcp_stdio, serve_context_proxy, serve_web_ui, wal_path_for,
+    watch_loop,
 };
 use agent_wiki_rs::model::{
     AccessVisibility, BlockEditOp, BlockVisibility, ClaimKey, CoreMemoryBlock,
@@ -3643,6 +3645,255 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             wiki.save(&db_path)?;
             print!("{}", rep.rendered);
         }
+        "lineage" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki lineage <node_id_or_source_path>");
+                process::exit(2);
+            }
+            let wiki = load_or_new(&db_path)?;
+            let target = args[1].trim();
+            if let Some(num) = target
+                .strip_prefix('n')
+                .or_else(|| target.strip_prefix('N'))
+                .and_then(|s| s.parse::<u64>().ok())
+            {
+                let trace = wiki.inspect_node_lineage(NodeId(num));
+                print!("{}", trace.rendered);
+            } else {
+                let imp = wiki.preview_source_impact(target);
+                print!("{}", imp.rendered);
+            }
+        }
+        "split" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki split <file> [--max-chars N] [--overlap N]");
+                process::exit(2);
+            }
+            let path = std::path::Path::new(&args[1]);
+            let raw = fs::read_to_string(path)?;
+            let max_c = flag_value(&args[2..], "--max-chars")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(1_200);
+            let overlap = flag_value(&args[2..], "--overlap")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(120);
+            let is_code = is_supported_code_file(path);
+            let is_py = path.extension().and_then(|e| e.to_str()) == Some("py");
+            let chunks = AgentWiki::split_recursively(
+                &raw,
+                is_code,
+                &SplitRecursivelyConfig {
+                    max_chunk_chars: max_c,
+                    overlap_chars: overlap,
+                    is_python: is_py,
+                    ..SplitRecursivelyConfig::default()
+                },
+            );
+            println!(
+                "SplitRecursively `{}` (code={is_code}): {} chunk(s)",
+                args[1],
+                chunks.len()
+            );
+            for c in &chunks {
+                println!(
+                    "  [{}] L{}-L{} ({}..{}) kind={} memo=`{}` hash={:016x}",
+                    c.chunk_index,
+                    c.start_line,
+                    c.end_line,
+                    c.start_byte,
+                    c.end_byte,
+                    c.cst_kind,
+                    c.memo_key,
+                    c.content_hash
+                );
+            }
+        }
+        "nodeset" => {
+            let sub = args.get(1).map_or("list", String::as_str);
+            let mut wiki = load_or_new(&db_path)?;
+            match sub {
+                "add" => {
+                    if args.len() < 4 {
+                        eprintln!("Usage: agent-wiki nodeset add <node_id> <set1,set2>");
+                        process::exit(2);
+                    }
+                    let nid = NodeId(
+                        args[2]
+                            .strip_prefix('n')
+                            .or_else(|| args[2].strip_prefix('N'))
+                            .unwrap_or(&args[2])
+                            .parse::<u64>()
+                            .unwrap_or(0),
+                    );
+                    let sets: Vec<String> = args[3]
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    let linked = wiki.add_to_node_sets(nid, &sets, now_ts())?;
+                    wiki.save(&db_path)?;
+                    println!("Linked `{nid}` to {linked} new NodeSet(s)");
+                }
+                "members" => {
+                    let name = args.get(2).map_or("coding_rules", String::as_str);
+                    let members = wiki.nodes_in_set(name);
+                    println!("NodeSet `{name}` ({} active member(s)):", members.len());
+                    for nid in members {
+                        let title = wiki
+                            .store
+                            .node(nid)
+                            .map_or("<missing>", |n| n.title.as_str());
+                        println!("  {nid} — {title}");
+                    }
+                }
+                _ => {
+                    let sets = wiki.list_node_sets();
+                    println!("Materialized NodeSets ({}):", sets.len());
+                    for s in sets {
+                        println!(
+                            "  {} ({}) — {} member(s)",
+                            s.name, s.anchor_id, s.member_count
+                        );
+                    }
+                }
+            }
+        }
+        "datapoint" => {
+            if args.len() < 3 {
+                eprintln!(
+                    "Usage: agent-wiki datapoint <type> <title> --fields k=v,k2=v2 [--index f1,f2] [--sets s1,s2]"
+                );
+                process::exit(2);
+            }
+            let mut dp = DataPointDraft::new(&args[1], &args[2]);
+            if let Some(fraw) = flag_value(&args[3..], "--fields") {
+                for pair in fraw.split(',') {
+                    if let Some((k, v)) = pair.split_once('=') {
+                        let kt = k.trim();
+                        if !kt.is_empty() {
+                            dp.fields.insert(kt.to_string(), v.trim().to_string());
+                        }
+                    }
+                }
+            }
+            if let Some(iraw) = flag_value(&args[3..], "--index") {
+                dp.index_fields = iraw
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+            }
+            if let Some(sraw) = flag_value(&args[3..], "--sets") {
+                dp.node_sets = sraw
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+            }
+            let mut wiki = load_or_new(&db_path)?;
+            let (out, linked) = wiki.retain_data_point(dp, now_ts())?;
+            wiki.save(&db_path)?;
+            println!(
+                "Retained DataPoint `{}` (action={:?}, node_sets_linked={linked})",
+                out.node_id, out.action
+            );
+        }
+        "memify" => {
+            let min_occ = flag_value(&args[1..], "--min-occ")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(2);
+            let mut wiki = load_or_new(&db_path)?;
+            let rep = wiki.memify(
+                &MemifyConfig {
+                    min_error_occurrences: min_occ,
+                    ..MemifyConfig::default()
+                },
+                now_ts(),
+            )?;
+            wiki.save(&db_path)?;
+            print!("{}", rep.rendered);
+        }
+        "memfs" => {
+            if args.len() < 3 {
+                eprintln!(
+                    "Usage: agent-wiki memfs <push|pull|prompt> <dir> [--git] [--agent-edited]"
+                );
+                process::exit(2);
+            }
+            let sub = args[1].as_str();
+            let dir = &args[2];
+            let cfg = MemFsConfig {
+                git_auto_commit: args.iter().any(|a| a == "--git"),
+                agent_edited: args.iter().any(|a| a == "--agent-edited"),
+                ..MemFsConfig::default()
+            };
+            match sub {
+                "push" => {
+                    let wiki = load_or_new(&db_path)?;
+                    let rep = wiki.memfs_push(dir, &cfg)?;
+                    print!("{}", rep.rendered);
+                }
+                "pull" => {
+                    let mut wiki = load_or_new(&db_path)?;
+                    let rep = wiki.memfs_pull(dir, &cfg, now_ts())?;
+                    wiki.save(&db_path)?;
+                    print!("{}", rep.rendered);
+                }
+                "prompt" => {
+                    let prompt = AgentWiki::memfs_prompt(dir)?;
+                    print!("{prompt}");
+                }
+                _ => {
+                    eprintln!("Unknown memfs subcommand `{sub}` (expected push|pull|prompt)");
+                    process::exit(2);
+                }
+            }
+        }
+        "af" => {
+            if args.len() < 3 {
+                eprintln!(
+                    "Usage: agent-wiki af <export|inspect|import> <file.af> [--name <agent>]"
+                );
+                process::exit(2);
+            }
+            let sub = args[1].as_str();
+            let path = &args[2];
+            match sub {
+                "export" => {
+                    let wiki = load_or_new(&db_path)?;
+                    let mut cfg = AgentFileConfig::default();
+                    if let Some(name) = flag_value(&args[3..], "--name") {
+                        cfg.agent_name = name.to_string();
+                    }
+                    let exp = wiki.write_agent_file(path, &cfg, now_ts())?;
+                    println!(
+                        "Exported Agent File `{path}` (agent={}, blocks={}, tools={}, nodes={}, redacted={}, sha256={})",
+                        exp.agent_name,
+                        exp.blocks_exported,
+                        exp.tools_exported,
+                        exp.nodes_exported,
+                        exp.secrets_redacted,
+                        exp.sha256
+                    );
+                }
+                "inspect" => {
+                    let raw = fs::read_to_string(path)?;
+                    let insp = AgentWiki::inspect_agent_file(&raw)?;
+                    print!("{}", insp.rendered);
+                }
+                "import" => {
+                    let raw = fs::read_to_string(path)?;
+                    let mut wiki = load_or_new(&db_path)?;
+                    let rep = wiki.import_agent_file(&raw, now_ts())?;
+                    wiki.save(&db_path)?;
+                    print!("{}", rep.rendered);
+                }
+                _ => {
+                    eprintln!("Unknown af subcommand `{sub}` (expected export|inspect|import)");
+                    process::exit(2);
+                }
+            }
+        }
         "mcp" => {
             let mut wiki = load_with_local_model(&db_path)?;
             run_mcp_stdio(
@@ -3767,6 +4018,13 @@ fn print_usage() {
            proxy [--port 8787] [--upstream http://127.0.0.1:11434]   Run transparent local HTTP/1.1 LLM context-compression & KV-cache alignment proxy\n  \
            lifecycle [--no-pin]                                      Run MemOS 3-tier MemLifecycle sweep (WorkingL1 <-> LongTermL2 <-> ActivationL3 + L3 pin)\n  \
            mem-read <file_or_text> [--title <t>] [--tier <tier>]     Unified multi-modal MemReader front door (redact -> SmartCrusher -> upsert -> queue)\n  \
+           lineage <node_id_or_source_path>                          CocoInsight reverse/forward incremental dataflow lineage & delete-impact inspector\n  \
+           split <file> [--max-chars N] [--overlap N]                CocoIndex syntax-aware SplitRecursively CstTree code & prose chunker\n  \
+           nodeset <list|add <id> <s1,s2>|members <set>>             Cognee materialized graph NodeSets (EdgeKind::BelongsToSet) & membership scoping\n  \
+           datapoint <type> <title> --fields k=v [--index f1,f2]     Cognee typed DataPoint retention with field-selective BM25+/trigram indexing\n  \
+           memify [--min-occ N]                                      Cognee memify/improve() enrichment distilling CodingRules & pruning weak paths\n  \
+           memfs <push|pull|prompt> <dir> [--git] [--agent-edited]   Letta bi-directional Git-backed MemFS context repository (system/ vs reference/)\n  \
+           af <export|inspect|import> <file.af> [--name <agent>]     Letta open-standard SHA-256 .af (Agent File) whole-agent serialization\n  \
            okf-validate <bundle_dir>                                 Validate OKF v0.3 conformance (type, index.md, links, URIs)\n  \
            okf-import <bundle_dir>                                   Import OKF v0.3 bundle preserving resources & custom keys\n  \
            research <query> [--file-back] [budget]                   Run 3-pass DeepResearch with file:line citations & Mermaid\n  \
@@ -3794,7 +4052,7 @@ fn print_usage() {
            compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (drift, how-to guides, llms.txt, static HTML)\n  \
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (80 tools + Charts + Align/Proxy + OKF v0.3 + Lifecycle + MemReader)\n\n\
-         Run `forge run --release --bin agent-wiki-bench` for the 37-track benchmark suite."
+           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (88 tools + Lineage + NodeSets + MemFS + .af + Charts + Proxy)\n\n\
+         Run `forge run --release --bin agent-wiki-bench` for the 38-track benchmark suite."
     );
 }

@@ -785,6 +785,9 @@ pub struct Node {
     pub custom_category: Option<String>,
     /// Explicit 3-tier `MemLifecycle` tier (`WorkingL1` / `LongTermL2` / `ActivationL3`).
     pub memory_tier: MemoryTier,
+    /// Optional `Cognee` `DataPoint` field-selective indexing whitelist (`extra_frontmatter` keys
+    /// indexed into BM25+/trigrams; empty = index standard title/digest/body fields).
+    pub index_fields: Vec<String>,
     /// Monotonic version counter incremented on revision/refinement.
     pub version: u32,
 }
@@ -865,6 +868,8 @@ pub struct NodeDraft {
     pub custom_category: Option<String>,
     /// Initial `MemLifecycle` tier (`WorkingL1` / `LongTermL2` / `ActivationL3`, default `LongTermL2`).
     pub memory_tier: MemoryTier,
+    /// Optional `Cognee` `DataPoint` field-selective indexing whitelist.
+    pub index_fields: Vec<String>,
 }
 
 impl NodeDraft {
@@ -903,7 +908,20 @@ impl NodeDraft {
             immutable: false,
             custom_category: None,
             memory_tier: MemoryTier::LongTermL2,
+            index_fields: Vec::new(),
         }
+    }
+
+    /// Declares explicit `Cognee` `DataPoint` `index_fields` so only whitelisted structured
+    /// fields enter BM25+ / trigram search while noisy metadata stays stored losslessly.
+    #[must_use]
+    pub fn with_index_fields(mut self, fields: Vec<String>) -> Self {
+        self.index_fields = fields
+            .into_iter()
+            .map(|f| f.trim().to_string())
+            .filter(|f| !f.is_empty())
+            .collect();
+        self
     }
 
     /// Sets the initial 3-tier `MemLifecycle` residence tier (`WorkingL1` / `LongTermL2` / `ActivationL3`).

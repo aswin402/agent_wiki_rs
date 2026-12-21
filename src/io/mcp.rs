@@ -28,19 +28,25 @@ use crate::evolve::{
     sanitize_node_draft, scan_store_security,
 };
 use crate::graph::{
-    CoAccessConfig, DEFAULT_COMPLEXITY_THRESHOLD, EntityResolutionConfig, EpisodeOutcome,
-    HypergraphStore, MemAction, MergeStrategy, MotifPattern, StackGraphIndex, analyze_impact,
-    analyze_topology, chart_codebase_discovery, checkout_branch, cherry_pick_nodes,
-    compute_dominators, condensation_and_cycle_breakers, delete_branch, diff_branches,
-    drain_consolidation_queue, enqueue_consolidation_candidates, find_motif_matches, find_spof,
-    fork_branch, list_branches, mem_upsert, memory_history, merge_branch,
-    promote_co_accessed_edges, resolve_duplicate_entities, retain_node, why_connected,
+    CoAccessConfig, DEFAULT_COMPLEXITY_THRESHOLD, DataPointDraft, EntityResolutionConfig,
+    EpisodeOutcome, HypergraphStore, MemAction, MemifyConfig, MergeStrategy, MotifPattern,
+    StackGraphIndex, add_to_node_sets, analyze_impact, analyze_topology, chart_codebase_discovery,
+    checkout_branch, cherry_pick_nodes, compute_dominators, condensation_and_cycle_breakers,
+    delete_branch, diff_branches, drain_consolidation_queue, enqueue_consolidation_candidates,
+    find_motif_matches, find_spof, fork_branch, list_branches, list_node_sets, mem_upsert,
+    memory_history, merge_branch, nodes_in_set, promote_co_accessed_edges,
+    resolve_duplicate_entities, retain_data_point, retain_node, run_memify_enrichment,
+    why_connected,
 };
 use crate::ingest::{
-    ChunkerConfig, CstKind, MarkItDown, MemReadConfig, MerkleFileLeaf, MerkleTree, StreamInfo,
-    SyncManifest, ingest_document_graph_rag, ingest_transcript_text, parse_ast_rules_yaml,
-    read_and_ingest_file, read_and_ingest_text, render_ast_matches_markdown,
-    scan_directory_ast_rules, search_directory_ast_pattern, sync_directory,
+    ChunkerConfig, CstKind, MarkItDown, MemReadConfig, MerkleFileLeaf, MerkleTree,
+    SplitRecursivelyConfig, StreamInfo, SyncManifest, ingest_document_graph_rag,
+    ingest_transcript_text, parse_ast_rules_yaml, read_and_ingest_file, read_and_ingest_text,
+    render_ast_matches_markdown, scan_directory_ast_rules, search_directory_ast_pattern,
+    split_recursively, sync_directory,
+};
+use crate::io::agent_file::{
+    AgentFileConfig, export_agent_file, import_agent_file, inspect_agent_file,
 };
 use crate::io::compile_wiki::{WikiVerbosity, compile_wiki_tree};
 use crate::io::crypto_log::{Ed25519Keypair, hash_to_hex, verify_inclusion_proof};
@@ -48,6 +54,7 @@ use crate::io::dox::resolve_dox_chain;
 use crate::io::events::{MemoryEventBus, MemoryEventKind};
 use crate::io::json::JsonValue;
 use crate::io::memcube::{MemCubeExportConfig, export_memcube, inspect_memcube, mount_memcube};
+use crate::io::memfs::{MemFsConfig, memfs_pull, memfs_push, render_memfs_system_prompt};
 use crate::io::okf::{
     apply_okf_agent_edit_downgrade, attest_node_computation, audit_okf_trust, export_okf_bundle,
     export_okf_bundle_with_viz,
@@ -210,7 +217,7 @@ pub fn run_mcp_stdio(
                         "serverInfo",
                         JsonValue::object(vec![
                             ("name", JsonValue::String("agent-wiki-rs".to_string())),
-                            ("version", JsonValue::String("0.14.0".to_string())),
+                            ("version", JsonValue::String("0.15.0".to_string())),
                         ]),
                     ),
                 ]),
@@ -4095,6 +4102,295 @@ fn handle_tool_call(
             }
         }
         "wiki_proxy_stats" => proxy_stats.to_json().to_json_string(),
+        "wiki_lineage" => {
+            if let Some(nid) = args
+                .and_then(|a| a.field("node_id"))
+                .and_then(parse_node_id)
+            {
+                store.lineage().inspect_node_lineage(store, nid).rendered
+            } else if let Some(src) = args
+                .and_then(|a| a.field("source"))
+                .and_then(JsonValue::as_str)
+            {
+                store.lineage().preview_source_impact(src).rendered
+            } else {
+                format!(
+                    "LineageTrackingTable: {} tracked source(s), {} memo unit(s)",
+                    store.lineage().len(),
+                    store.lineage().total_memo_units()
+                )
+            }
+        }
+        "wiki_split_code" => {
+            let text = args
+                .and_then(|a| a.field("text"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let is_code = args
+                .and_then(|a| a.field("is_code"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(true);
+            let is_python = args
+                .and_then(|a| a.field("is_python"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let max_chars = args
+                .and_then(|a| a.field("max_chars"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(1_200) as usize;
+            let overlap = args
+                .and_then(|a| a.field("overlap_chars"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(120) as usize;
+            let chunks = split_recursively(
+                text,
+                is_code,
+                &SplitRecursivelyConfig {
+                    max_chunk_chars: max_chars,
+                    overlap_chars: overlap,
+                    is_python,
+                    ..SplitRecursivelyConfig::default()
+                },
+            );
+            let arr: Vec<JsonValue> = chunks
+                .into_iter()
+                .map(|c| {
+                    JsonValue::object(vec![
+                        ("chunk_index", JsonValue::Number(c.chunk_index as f64)),
+                        ("memo_key", JsonValue::String(c.memo_key)),
+                        (
+                            "content_hash",
+                            JsonValue::String(format!("{:016x}", c.content_hash)),
+                        ),
+                        ("cst_kind", JsonValue::String(c.cst_kind)),
+                        ("start_line", JsonValue::Number(c.start_line as f64)),
+                        ("end_line", JsonValue::Number(c.end_line as f64)),
+                        ("text", JsonValue::String(c.text)),
+                    ])
+                })
+                .collect();
+            JsonValue::object(vec![
+                ("count", JsonValue::Number(arr.len() as f64)),
+                ("chunks", JsonValue::Array(arr)),
+            ])
+            .to_json_string()
+        }
+        "wiki_nodeset" => {
+            let action = args
+                .and_then(|a| a.field("action"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("list");
+            match action {
+                "add" => {
+                    if let Some(nid) = args
+                        .and_then(|a| a.field("node_id"))
+                        .and_then(parse_node_id)
+                    {
+                        let sets = str_list(args.and_then(|a| a.field("sets")));
+                        match add_to_node_sets(store, nid, &sets, now) {
+                            Ok(n) => {
+                                if let Some(p) = snapshot_path {
+                                    let _ = save_full_snapshot(store, manifest, p);
+                                }
+                                format!("linked `{nid}` to {n} new NodeSet(s)")
+                            }
+                            Err(e) => format!("wiki_nodeset add error: {e}"),
+                        }
+                    } else {
+                        "wiki_nodeset add requires `node_id` and `sets`".to_string()
+                    }
+                }
+                "members" => {
+                    let name = args
+                        .and_then(|a| a.field("name"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("coding_rules");
+                    let members: Vec<JsonValue> = nodes_in_set(store, name)
+                        .into_iter()
+                        .map(|id| JsonValue::String(id.to_string()))
+                        .collect();
+                    JsonValue::object(vec![
+                        ("name", JsonValue::String(name.to_string())),
+                        ("members", JsonValue::Array(members)),
+                    ])
+                    .to_json_string()
+                }
+                _ => {
+                    let rows: Vec<JsonValue> = list_node_sets(store)
+                        .into_iter()
+                        .map(|s| {
+                            JsonValue::object(vec![
+                                ("name", JsonValue::String(s.name)),
+                                ("anchor_id", JsonValue::String(s.anchor_id.to_string())),
+                                ("member_count", JsonValue::Number(s.member_count as f64)),
+                            ])
+                        })
+                        .collect();
+                    JsonValue::object(vec![
+                        ("count", JsonValue::Number(rows.len() as f64)),
+                        ("node_sets", JsonValue::Array(rows)),
+                    ])
+                    .to_json_string()
+                }
+            }
+        }
+        "wiki_datapoint" => {
+            let type_name = args
+                .and_then(|a| a.field("type_name"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("Record");
+            let title = args
+                .and_then(|a| a.field("title"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let mut dp = DataPointDraft::new(type_name, title);
+            if let Some(JsonValue::Object(obj)) = args.and_then(|a| a.field("fields")) {
+                for (k, v) in obj {
+                    let s = v
+                        .as_str()
+                        .map_or_else(|| v.to_json_string(), ToString::to_string);
+                    dp.fields.insert(k.clone(), s);
+                }
+            }
+            dp.index_fields = str_list(args.and_then(|a| a.field("index_fields")));
+            dp.node_sets = str_list(args.and_then(|a| a.field("node_sets")));
+            dp.tags = str_list(args.and_then(|a| a.field("tags")));
+            match retain_data_point(store, dp, now) {
+                Ok((out, linked)) => {
+                    if let Some(p) = snapshot_path {
+                        let _ = save_full_snapshot(store, manifest, p);
+                    }
+                    format!(
+                        "retained DataPoint `{}` (action={:?}, node_sets_linked={linked})",
+                        out.node_id, out.action
+                    )
+                }
+                Err(e) => format!("wiki_datapoint error: {e}"),
+            }
+        }
+        "wiki_memify" => {
+            let min_occ = args
+                .and_then(|a| a.field("min_error_occurrences"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(2) as usize;
+            match run_memify_enrichment(
+                store,
+                &MemifyConfig {
+                    min_error_occurrences: min_occ,
+                    ..MemifyConfig::default()
+                },
+                now,
+            ) {
+                Ok(rep) => {
+                    if let Some(p) = snapshot_path {
+                        let _ = save_full_snapshot(store, manifest, p);
+                    }
+                    rep.rendered
+                }
+                Err(e) => format!("wiki_memify error: {e}"),
+            }
+        }
+        "wiki_memfs_push" => {
+            let dir = args
+                .and_then(|a| a.field("dir"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("./memfs");
+            let git = args
+                .and_then(|a| a.field("git_auto_commit"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let cfg = MemFsConfig {
+                git_auto_commit: git,
+                commit_message: args
+                    .and_then(|a| a.field("commit_message"))
+                    .and_then(JsonValue::as_str)
+                    .map(ToString::to_string),
+                ..MemFsConfig::default()
+            };
+            match memfs_push(store, dir, &cfg) {
+                Ok(rep) => rep.rendered,
+                Err(e) => format!("wiki_memfs_push error: {e}"),
+            }
+        }
+        "wiki_memfs_pull" => {
+            let dir = args
+                .and_then(|a| a.field("dir"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("./memfs");
+            let prompt_only = args
+                .and_then(|a| a.field("prompt_only"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            if prompt_only {
+                match render_memfs_system_prompt(dir) {
+                    Ok(p) => p,
+                    Err(e) => format!("wiki_memfs_pull prompt error: {e}"),
+                }
+            } else {
+                let cfg = MemFsConfig {
+                    agent_edited: args
+                        .and_then(|a| a.field("agent_edited"))
+                        .and_then(JsonValue::as_bool)
+                        .unwrap_or(true),
+                    ..MemFsConfig::default()
+                };
+                match memfs_pull(store, dir, &cfg, now) {
+                    Ok(rep) => {
+                        if let Some(p) = snapshot_path {
+                            let _ = save_full_snapshot(store, manifest, p);
+                        }
+                        rep.rendered
+                    }
+                    Err(e) => format!("wiki_memfs_pull error: {e}"),
+                }
+            }
+        }
+        "wiki_agent_file" => {
+            let action = args
+                .and_then(|a| a.field("action"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("export");
+            match action {
+                "inspect" => {
+                    let raw = args
+                        .and_then(|a| a.field("json"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    match inspect_agent_file(raw) {
+                        Ok(i) => i.rendered,
+                        Err(e) => format!("wiki_agent_file inspect error: {e}"),
+                    }
+                }
+                "import" => {
+                    let raw = args
+                        .and_then(|a| a.field("json"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    match import_agent_file(store, raw, now) {
+                        Ok(rep) => {
+                            if let Some(p) = snapshot_path {
+                                let _ = save_full_snapshot(store, manifest, p);
+                            }
+                            rep.rendered
+                        }
+                        Err(e) => format!("wiki_agent_file import error: {e}"),
+                    }
+                }
+                _ => {
+                    let mut cfg = AgentFileConfig::default();
+                    if let Some(name) = args
+                        .and_then(|a| a.field("agent_name"))
+                        .and_then(JsonValue::as_str)
+                    {
+                        cfg.agent_name = name.to_string();
+                    }
+                    match export_agent_file(store, &cfg, now) {
+                        Ok(exp) => exp.json,
+                        Err(e) => format!("wiki_agent_file export error: {e}"),
+                    }
+                }
+            }
+        }
         _ => format!("unknown tool: {tool}"),
     };
 
@@ -4428,6 +4724,38 @@ fn tool_manifest(store: &HypergraphStore) -> JsonValue {
         (
             "wiki_proxy_stats",
             "Inspect cumulative headroom context-proxy alignment, tool-canonicalization, token-savings, and reversible CCR cache telemetry.",
+        ),
+        (
+            "wiki_lineage",
+            "CocoInsight incremental dataflow lineage inspector: trace any derived node back to its tracked source/memo unit, or preview exact exclusive vs shared delete/edit impact for a source file.",
+        ),
+        (
+            "wiki_split_code",
+            "CocoIndex syntax-aware SplitRecursively chunker using pure-std CstTree boundaries and exact byte/line spans with deterministic memo keys and sliding overlap.",
+        ),
+        (
+            "wiki_nodeset",
+            "Manage Cognee materialized graph NodeSets (EdgeKind::BelongsToSet): list active sets, attach nodes to overlapping multi-membership sets, or inspect members.",
+        ),
+        (
+            "wiki_datapoint",
+            "Retain a typed Cognee DataPoint structured record with field-selective index_fields (preventing noisy metadata from polluting BM25+/trigram recall) and materialized NodeSet links.",
+        ),
+        (
+            "wiki_memify",
+            "Run Cognee post-ingestion memify/improve() graph enrichment distilling recurring episode errors & hard invariants into the coding_rules NodeSet and pruning dead low-feedback CoAccessed paths.",
+        ),
+        (
+            "wiki_memfs_push",
+            "Project live hypergraph state into a Letta-style Git-backed MemFS context repository (system/ always-loaded files vs reference/ progressive MEMORY.md tree) with optional atomic Git commit.",
+        ),
+        (
+            "wiki_memfs_pull",
+            "Pull human or agent edits from a MemFS directory back into the hypergraph (enforcing AgentShield, immutable locks, OKF agent-edit downgrade, and idempotent mem_upsert) or render progressive system prompt.",
+        ),
+        (
+            "wiki_agent_file",
+            "Export, inspect, or import a portable SHA-256-checksummed Letta .af (Agent File) whole-agent bundle (blocks, evolved tools, ontology, knowledge nodes, NodeSets, Signet public certs).",
         ),
     ];
     let tools: Vec<JsonValue> = base_tools

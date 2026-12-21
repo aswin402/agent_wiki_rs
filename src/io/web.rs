@@ -17,8 +17,9 @@ use crate::evolve::{
     AutoTuneConfig, DriftConfig, GraphShapePolicy, LifecycleConfig, LintConfig, PrivacyConfig,
     TestsetGenConfig,
 };
-use crate::graph::{CommunityConfig, StackGraphIndex};
+use crate::graph::{CommunityConfig, MemifyConfig, StackGraphIndex};
 use crate::ingest::{CstKind, MemReadConfig};
+use crate::io::AgentFileConfig;
 use crate::io::crypto_log::hash_to_hex;
 use crate::io::dox::lint_store_dox_contracts;
 use crate::io::json::JsonValue;
@@ -1614,6 +1615,154 @@ pub fn handle_http_request(
                         JsonValue::Number(rep.compression_savings_ratio),
                     ),
                     ("rendered", JsonValue::String(rep.rendered)),
+                ])),
+                Err(e) => HttpResponse::json(&JsonValue::object(vec![(
+                    "error",
+                    JsonValue::String(e.to_string()),
+                )])),
+            }
+        }
+        "/api/lineage" => {
+            if let Some(node_raw) = query_param(query_str, "node") {
+                let nid = NodeId(
+                    node_raw
+                        .strip_prefix('n')
+                        .or_else(|| node_raw.strip_prefix('N'))
+                        .unwrap_or(&node_raw)
+                        .parse::<u64>()
+                        .unwrap_or(0),
+                );
+                let tr = wiki.inspect_node_lineage(nid);
+                HttpResponse::json(&JsonValue::object(vec![
+                    ("node_id", JsonValue::String(tr.node_id.to_string())),
+                    ("title", JsonValue::String(tr.title)),
+                    ("origin_count", JsonValue::Number(tr.origins.len() as f64)),
+                    ("rendered", JsonValue::String(tr.rendered)),
+                ]))
+            } else if let Some(src) = query_param(query_str, "source") {
+                let imp = wiki.preview_source_impact(&src);
+                HttpResponse::json(&JsonValue::object(vec![
+                    ("source_key", JsonValue::String(imp.source_key)),
+                    ("tracked", JsonValue::Bool(imp.tracked)),
+                    ("memo_units", JsonValue::Number(imp.memo_units as f64)),
+                    (
+                        "exclusive_nodes",
+                        JsonValue::Number(imp.exclusive_nodes.len() as f64),
+                    ),
+                    (
+                        "shared_nodes",
+                        JsonValue::Number(imp.shared_nodes.len() as f64),
+                    ),
+                    ("rendered", JsonValue::String(imp.rendered)),
+                ]))
+            } else {
+                HttpResponse::json(&JsonValue::object(vec![
+                    (
+                        "tracked_sources",
+                        JsonValue::Number(wiki.store.lineage().len() as f64),
+                    ),
+                    (
+                        "total_memo_units",
+                        JsonValue::Number(wiki.store.lineage().total_memo_units() as f64),
+                    ),
+                ]))
+            }
+        }
+        "/api/nodesets" => {
+            if let Some(name) = query_param(query_str, "set") {
+                let members: Vec<JsonValue> = wiki
+                    .nodes_in_set(&name)
+                    .into_iter()
+                    .map(|id| JsonValue::String(id.to_string()))
+                    .collect();
+                HttpResponse::json(&JsonValue::object(vec![
+                    ("name", JsonValue::String(name)),
+                    ("count", JsonValue::Number(members.len() as f64)),
+                    ("members", JsonValue::Array(members)),
+                ]))
+            } else {
+                let rows: Vec<JsonValue> = wiki
+                    .list_node_sets()
+                    .into_iter()
+                    .map(|s| {
+                        JsonValue::object(vec![
+                            ("name", JsonValue::String(s.name)),
+                            ("anchor_id", JsonValue::String(s.anchor_id.to_string())),
+                            ("member_count", JsonValue::Number(s.member_count as f64)),
+                        ])
+                    })
+                    .collect();
+                HttpResponse::json(&JsonValue::object(vec![
+                    ("count", JsonValue::Number(rows.len() as f64)),
+                    ("node_sets", JsonValue::Array(rows)),
+                ]))
+            }
+        }
+        "/api/memify" => match wiki.memify(&MemifyConfig::default(), now) {
+            Ok(rep) => HttpResponse::json(&JsonValue::object(vec![
+                (
+                    "coding_rules_distilled",
+                    JsonValue::Number(rep.coding_rules_distilled.len() as f64),
+                ),
+                (
+                    "rules_linked_to_set",
+                    JsonValue::Number(rep.rules_linked_to_set as f64),
+                ),
+                (
+                    "weak_edges_pruned",
+                    JsonValue::Number(rep.weak_edges_pruned as f64),
+                ),
+                (
+                    "strong_edges_reinforced",
+                    JsonValue::Number(rep.strong_edges_reinforced as f64),
+                ),
+                ("rendered", JsonValue::String(rep.rendered)),
+            ])),
+            Err(e) => HttpResponse::json(&JsonValue::object(vec![(
+                "error",
+                JsonValue::String(e.to_string()),
+            )])),
+        },
+        "/api/memfs" => {
+            let dir =
+                query_param(query_str, "dir").unwrap_or_else(|| ".agent_wiki/memfs".to_string());
+            match AgentWiki::memfs_prompt(&dir) {
+                Ok(prompt) => HttpResponse::json(&JsonValue::object(vec![
+                    ("dir", JsonValue::String(dir)),
+                    ("prompt_chars", JsonValue::Number(prompt.len() as f64)),
+                    ("prompt", JsonValue::String(prompt)),
+                ])),
+                Err(e) => HttpResponse::json(&JsonValue::object(vec![(
+                    "error",
+                    JsonValue::String(e.to_string()),
+                )])),
+            }
+        }
+        "/api/agent-file" => {
+            let mut cfg = AgentFileConfig::default();
+            if let Some(name) = query_param(query_str, "name") {
+                cfg.agent_name = name;
+            }
+            match wiki.export_agent_file(&cfg, now) {
+                Ok(exp) => HttpResponse::json(&JsonValue::object(vec![
+                    ("agent_name", JsonValue::String(exp.agent_name)),
+                    ("sha256", JsonValue::String(exp.sha256)),
+                    (
+                        "blocks_exported",
+                        JsonValue::Number(exp.blocks_exported as f64),
+                    ),
+                    (
+                        "tools_exported",
+                        JsonValue::Number(exp.tools_exported as f64),
+                    ),
+                    (
+                        "nodes_exported",
+                        JsonValue::Number(exp.nodes_exported as f64),
+                    ),
+                    (
+                        "secrets_redacted",
+                        JsonValue::Number(exp.secrets_redacted as f64),
+                    ),
                 ])),
                 Err(e) => HttpResponse::json(&JsonValue::object(vec![(
                     "error",

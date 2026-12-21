@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 use crate::error::{Result, WikiError};
 use crate::evolve::{DialecticModel, EvolutionLedger, GovernanceRegistry, Instinct, RejectedEdit};
 use crate::graph::{BranchRegistry, ChartRegistry, CoAccessTracker, ConsolidationQueue};
+use crate::ingest::LineageTrackingTable;
 use crate::model::{
     ActrTrace, BanditStats, BiTemporal, BlockEditOp, BlockEditOutcome, CoreMemoryBlock, EdgeId,
     EdgeKind, EpisodeId, Hyperedge, Node, NodeDraft, NodeId, NodeKind, NodeStatus, OntologySchema,
@@ -159,6 +160,8 @@ pub struct HypergraphStore {
     custom_categories: CustomCategoryRegistry,
     /// Hash-pinned, self-invalidating navigational codebase charts (`capn-hook`-inspired).
     charts: ChartRegistry,
+    /// `CocoIndex`-style incremental dataflow lineage tracking table (`source -> memos -> targets`).
+    lineage: LineageTrackingTable,
     /// Monotonic revision counter bumped on mutations (used for index invalidation).
     revision: u64,
 }
@@ -584,6 +587,7 @@ impl HypergraphStore {
             immutable: draft.immutable,
             custom_category,
             memory_tier: draft.memory_tier,
+            index_fields: draft.index_fields,
             version: 1,
         };
         self.nodes.insert(id, node);
@@ -627,6 +631,7 @@ impl HypergraphStore {
             participants,
             base_weight: base_weight.max(0.05),
             hebbian_weight: 1.0,
+            feedback_weight: 1.0,
             temporal,
             opinion,
         };
@@ -930,5 +935,26 @@ impl HypergraphStore {
     /// Replaces the persisted [`ChartRegistry`] (e.g. during Schema v10 snapshot restore).
     pub fn set_charts(&mut self, charts: ChartRegistry) {
         self.charts = charts;
+    }
+
+    /// Returns a read-only reference to the persisted `CocoIndex` [`LineageTrackingTable`].
+    #[must_use]
+    pub const fn lineage(&self) -> &LineageTrackingTable {
+        &self.lineage
+    }
+
+    /// Mutably accesses [`LineageTrackingTable`] without invalidating lexical/hypergraph caches.
+    pub fn lineage_mut(&mut self) -> &mut LineageTrackingTable {
+        &mut self.lineage
+    }
+
+    /// Replaces the persisted [`LineageTrackingTable`] (e.g. during Schema v11 restore or sync).
+    pub fn set_lineage(&mut self, lineage: LineageTrackingTable) {
+        self.lineage = lineage;
+    }
+
+    /// Temporarily takes ownership of [`LineageTrackingTable`] so reconciliation can mutate `store`.
+    pub fn take_lineage(&mut self) -> LineageTrackingTable {
+        std::mem::take(&mut self.lineage)
     }
 }

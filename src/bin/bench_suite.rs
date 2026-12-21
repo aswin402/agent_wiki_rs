@@ -1,4 +1,4 @@
-//! CLI runner for the 37-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 38-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v0.14.0 (Charts+Proxy+OKFv0.3+MemOS)",
+        "AgentWiki v0.15.0 (Coco+Cognee+Letta)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 37-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 38-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -733,5 +733,23 @@ fn main() {
         t37.mem_lifecycle_three_tier_pin_and_immutable_guard_ok,
         t37.priority_budgeted_mem_scheduler_preemption_ok,
         t37.unified_mem_reader_multimodal_redact_crush_and_noop_ok
+    );
+
+    let t38 = &summary.track38_v0150_coco_cognee_letta;
+    println!(
+        "\nTRACK 38: v0.15.0 CocoIndex + Cognee + Letta Frontier (Lineage/Delete, SplitRecursively, Edge Feedback/memify, NodeSets/DataPoint, MemFS, .af)"
+    );
+    println!("{}", "-".repeat(84));
+    println!(
+        "  Coco Lineage+Memo+Delete:   {} | SplitRecursively CST+Spans:  {} | Edge Feedback+memify Rules: {}",
+        t38.cocoindex_lineage_memoization_and_orphan_delete_ok,
+        t38.cocoindex_split_recursively_cst_spans_and_memo_ok,
+        t38.cognee_edge_feedback_weight_and_memify_rules_ok
+    );
+    println!(
+        "  NodeSets+DataPoint Index:   {} | Git MemFS Push/Prompt/Pull:  {} | Portable .af Export/Import: {}",
+        t38.cognee_nodesets_and_datapoint_index_fields_ok,
+        t38.letta_memfs_git_push_prompt_and_guarded_pull_ok,
+        t38.letta_agent_file_export_tamper_and_import_ok
     );
 }

@@ -8,7 +8,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::graph::{CommunityHierarchy, ConflictAlert, HypergraphStore};
+use crate::graph::{
+    CommunityHierarchy, ConflictAlert, HypergraphStore, NodeSetMatchMode, is_node_set_anchor,
+    matches_node_set_filter,
+};
 use crate::model::{NodeId, NodeKind, NodeStatus, RoutingMode, TemporalQuery, Timestamp};
 use crate::retrieval::criteria::{ProjectScopeMode, RetrievalCriteria};
 use crate::retrieval::filter::MetadataFilter;
@@ -89,6 +92,12 @@ pub struct QueryRequest {
     /// Optional per-source / per-session diversity cap (`agentmemory`-style) limiting how many
     /// hits any single `source_loc` or session bucket may contribute to `top_k`.
     pub max_per_source: Option<usize>,
+    /// Optional materialized `Cognee` `NodeSet` filter names (e.g., `["payments", "prod"]`).
+    pub node_sets: Vec<String>,
+    /// Matching semantics for [`Self::node_sets`] (`Any` union, `All` intersection, `Exclude` diff).
+    pub node_set_mode: NodeSetMatchMode,
+    /// Dynamic `Hyperedge::feedback_weight` influence exponent (`1.0` default, `0.0` disables bias).
+    pub feedback_influence: f64,
     /// Maximum ranked results returned by `search`.
     pub top_k: usize,
 }
@@ -111,8 +120,26 @@ impl QueryRequest {
             agent_id: None,
             metadata_filter: None,
             max_per_source: None,
+            node_sets: Vec::new(),
+            node_set_mode: NodeSetMatchMode::Any,
+            feedback_influence: 1.0,
             top_k: 12,
         }
+    }
+
+    /// Scopes retrieval to materialized `Cognee` `NodeSet`s under `mode` (`Any`/`All`/`Exclude`).
+    #[must_use]
+    pub fn with_node_sets(mut self, sets: Vec<String>, mode: NodeSetMatchMode) -> Self {
+        self.node_sets = sets;
+        self.node_set_mode = mode;
+        self
+    }
+
+    /// Sets the `Hyperedge::feedback_weight` influence exponent (`0.0` disables feedback weighting).
+    #[must_use]
+    pub const fn with_feedback_influence(mut self, influence: f64) -> Self {
+        self.feedback_influence = influence;
+        self
     }
 
     /// Attaches context/domain tags.
@@ -361,6 +388,9 @@ impl RetrievalEngine {
             .criteria
             .as_ref()
             .map_or(0_u64, RetrievalCriteria::fingerprint);
+        let mut ns = req.node_sets.clone();
+        ns.sort();
+        let fb_bits = req.feedback_influence.to_bits();
         let scope = QueryCacheScope {
             store_revision: store.revision(),
             agent_id: req.agent_id.clone(),
@@ -370,10 +400,12 @@ impl RetrievalEngine {
             tags_key: tags.join(","),
             budget_or_top_k: req.top_k,
             mode_tag: format!(
-                "search:cand={}:flt={flt_fp:016x}:mps={}:psm={psm_tag}:exp={}:crit={crit_fp:016x}",
+                "search:cand={}:flt={flt_fp:016x}:mps={}:psm={psm_tag}:exp={}:crit={crit_fp:016x}:ns={}:{}:fb={fb_bits:016x}",
                 req.include_candidates,
                 req.max_per_source.unwrap_or(0),
-                req.show_expired
+                req.show_expired,
+                req.node_set_mode.as_str(),
+                ns.join(",")
             ),
         };
         let q_emb = self
@@ -563,12 +595,14 @@ impl RetrievalEngine {
             seed_signals.iter().map(|(&id, s)| (id, s.fused)).collect();
 
         // Stage 2: Sparse-frontier Heat Kernel Hypergraph Diffusion (k >= 1).
+        let mut ppr_cfg = self.weights.ppr;
+        ppr_cfg.feedback_influence = req.feedback_influence;
         let ppr_scores = run_hypergraph_diffusion_cached(
             store,
             &mut self.graph_cache,
             &raw_seed_map,
             req.temporal,
-            self.weights.ppr,
+            ppr_cfg,
         );
 
         let activated_context: BTreeSet<NodeId> = seed_signals
@@ -662,6 +696,14 @@ impl RetrievalEngine {
                 continue;
             }
             if node.kind == NodeKind::Episode && req.kind_filter.is_empty() {
+                continue;
+            }
+            if is_node_set_anchor(node) {
+                continue;
+            }
+            if !req.node_sets.is_empty()
+                && !matches_node_set_filter(store, nid, &req.node_sets, req.node_set_mode)
+            {
                 continue;
             }
             if let Some(ref flt) = req.metadata_filter

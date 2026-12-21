@@ -188,16 +188,36 @@ impl LexicalIndex {
             for tag in &node.tags {
                 accumulate_field(&mut tf, tag, 2.4);
             }
-            accumulate_field(&mut tf, &node.content.digest, 1.5);
-            accumulate_field(&mut tf, &node.content.full, 1.0);
-            if let Some(ref claim) = node.claim_key {
-                accumulate_field(&mut tf, &claim.subject, 2.6);
-                accumulate_field(&mut tf, &claim.predicate, 2.2);
-                accumulate_field(&mut tf, &claim.value, 2.2);
-            }
-            for step in &node.workflow_steps {
-                accumulate_field(&mut tf, step, 1.8);
-            }
+            let combined_text = if node.index_fields.is_empty() {
+                accumulate_field(&mut tf, &node.content.digest, 1.5);
+                accumulate_field(&mut tf, &node.content.full, 1.0);
+                if let Some(ref claim) = node.claim_key {
+                    accumulate_field(&mut tf, &claim.subject, 2.6);
+                    accumulate_field(&mut tf, &claim.predicate, 2.2);
+                    accumulate_field(&mut tf, &claim.value, 2.2);
+                }
+                for step in &node.workflow_steps {
+                    accumulate_field(&mut tf, step, 1.8);
+                }
+                format!(
+                    "{} {} {} {}",
+                    node.title,
+                    node.tags.join(" "),
+                    node.triggers.join(" "),
+                    node.content.digest
+                )
+            } else {
+                // `Cognee` `DataPoint` field-selective indexing: ONLY whitelisted `extra_frontmatter`
+                // keys enter BM25+ & trigrams, preventing noisy metadata fields from diluting recall!
+                let mut selective_parts = vec![node.title.clone(), node.tags.join(" ")];
+                for key in &node.index_fields {
+                    if let Some(val) = node.extra_frontmatter.get(key) {
+                        accumulate_field(&mut tf, val, 2.0);
+                        selective_parts.push(val.clone());
+                    }
+                }
+                selective_parts.join(" ")
+            };
 
             let weighted_len: f64 = tf.values().sum::<f64>().max(1.0);
             total_len += weighted_len;
@@ -209,13 +229,6 @@ impl LexicalIndex {
                     .push((doc_idx, weight));
             }
 
-            let combined_text = format!(
-                "{} {} {} {}",
-                node.title,
-                node.tags.join(" "),
-                node.triggers.join(" "),
-                node.content.digest
-            );
             let trigrams = char_trigram_weights(&combined_text);
             for (&tg, &w) in &trigrams {
                 self.trigram_postings

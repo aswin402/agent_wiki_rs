@@ -30,7 +30,7 @@ use std::path::Path;
 use crate::error::Result;
 use crate::evolve::{
     AbEvalConfig, AbEvalReport, AutoTuneConfig, AutoTuneReport, CurationReport,
-    DialecticSyncReport, DreamConfig, DreamReport, DriftConfig, DriftReport,
+    DialecticSyncReport, DreamConfig, DreamReport, DriftConfig, DriftReport, EdgeFeedbackReport,
     EnvelopeVerificationReport, EpisodeFeedback, EvalCase, EvalSuiteReport, EvolutionEvalCase,
     EvolutionTarget, ExternalDatasetReport, ExternalQaCase, ExternalQaEvalReport,
     FaithfulnessReport, FeedbackSummary, FileBackOutcome, FileBackRequest, FrozenSessionSnapshot,
@@ -43,49 +43,55 @@ use crate::evolve::{
     ShapeValidationReport, ShieldReport, SkillEvalCase, SkillLifecycleReport, SkillOptConfig,
     SkillOptReport, SkillPatch, SkillPublicationEnvelope, SleepCycleConfig, SleepCycleReport,
     TaskDispatchReport, TaskPriority, TestsetGenConfig, TurnObservation, TurnReviewReport,
-    approve_pending_mutation, attach_drift_edges, auto_tune_corpus, curate_node_playbook,
-    decay_and_prune_instincts, detect_doc_code_drift, enforce_shield_quarantine,
-    evaluate_external_qa, evaluate_paired_ab, evaluate_ragas, evolve_instincts_to_skills,
-    evolve_skill_from_traces, evolve_target_gepa, faithfulness_critic, file_back_synthesis,
-    generate_eval_testset, ingest_locomo_json, ingest_longmemeval_jsonl, meta_tune_weights,
-    mine_eval_cases_from_episodes, observe_instinct, optimize_skill_text, predict_next_turn,
-    prefetch_and_pin_hot_block, record_episode_feedback, reject_pending_mutation,
-    review_turn_and_nudge, rollback_mutation, run_dream_cycle, run_eval_suite, run_live_ab_suite,
-    run_memory_lifecycle, run_sleep_cycle, run_structural_lint, sanitize_for_memory,
-    sanitize_node_draft, scan_store_security, sweep_stale_skills, sync_dialectic_blocks,
-    validate_and_promote_candidates, validate_graph_shape,
+    apply_edge_feedback_weights, approve_pending_mutation, attach_drift_edges, auto_tune_corpus,
+    curate_node_playbook, decay_and_prune_instincts, detect_doc_code_drift,
+    enforce_shield_quarantine, evaluate_external_qa, evaluate_paired_ab, evaluate_ragas,
+    evolve_instincts_to_skills, evolve_skill_from_traces, evolve_target_gepa, faithfulness_critic,
+    file_back_synthesis, generate_eval_testset, ingest_locomo_json, ingest_longmemeval_jsonl,
+    meta_tune_weights, mine_eval_cases_from_episodes, observe_instinct, optimize_skill_text,
+    predict_next_turn, prefetch_and_pin_hot_block, record_episode_feedback,
+    reject_pending_mutation, review_turn_and_nudge, rollback_mutation, run_dream_cycle,
+    run_eval_suite, run_live_ab_suite, run_memory_lifecycle, run_sleep_cycle, run_structural_lint,
+    sanitize_for_memory, sanitize_node_draft, scan_store_security, sweep_stale_skills,
+    sync_dialectic_blocks, validate_and_promote_candidates, validate_graph_shape,
 };
 use crate::graph::{
     ArchitectureTopology, BranchDiffReport, BranchInfo, BranchMergeReport, ChartAskResult,
     CherryPickReport, CoAccessConfig, CoAccessPromoteReport, CommunityConfig, CommunityHierarchy,
-    CondensationReport, ConsolidationDrainReport, DEFAULT_COMPLEXITY_THRESHOLD, DominatorTree,
-    EntityResolutionConfig, EntityResolutionReport, HypergraphStore, ImpactReport, MemAction,
-    MemUpsertOutcome, MemoryHistoryReport, MergeStrategy, MotifPattern, MotifSearchReport,
-    NavChart, PathExplanation, RetainOutcome, SpofReport, StackGraphIndex, analyze_impact,
-    analyze_topology, build_attributed_community_hierarchy, chart_codebase_discovery,
-    checkout_branch, cherry_pick_nodes, compute_dominators, condensation_and_cycle_breakers,
-    delete_branch, diff_branches, drain_consolidation_queue, enqueue_consolidation_candidates,
-    find_motif_matches, find_spof, fork_branch, git_changed_files, list_branches, mem_upsert,
-    memory_history, merge_branch, promote_co_accessed_edges, resolve_duplicate_entities,
-    restore_expired_node, retain_node, set_node_immutable, why_connected,
+    CondensationReport, ConsolidationDrainReport, DEFAULT_COMPLEXITY_THRESHOLD, DataPointDraft,
+    DominatorTree, EntityResolutionConfig, EntityResolutionReport, EpisodeOutcome, HypergraphStore,
+    ImpactReport, MemAction, MemUpsertOutcome, MemifyConfig, MemifyReport, MemoryHistoryReport,
+    MergeStrategy, MotifPattern, MotifSearchReport, NavChart, NodeSetSummary, PathExplanation,
+    RetainOutcome, SpofReport, StackGraphIndex, add_to_node_sets, analyze_impact, analyze_topology,
+    build_attributed_community_hierarchy, chart_codebase_discovery, checkout_branch,
+    cherry_pick_nodes, compute_dominators, condensation_and_cycle_breakers, delete_branch,
+    diff_branches, drain_consolidation_queue, enqueue_consolidation_candidates, find_motif_matches,
+    find_spof, fork_branch, git_changed_files, list_branches, list_node_sets, mem_upsert,
+    memory_history, merge_branch, nodes_in_set, promote_co_accessed_edges,
+    resolve_duplicate_entities, restore_expired_node, retain_data_point, retain_node,
+    run_memify_enrichment, set_node_immutable, why_connected,
 };
 use crate::ingest::{
     AstMatch, ChunkIngestReport, ChunkerConfig, CstKind, DocumentConverterResult, GraphStanza,
-    MarkItDown, MemReadConfig, MemReadReport, MerkleTree, StanzaApplyReport, StreamInfo,
-    SyncManifest, SyncReport, TranscriptIngestReport, TranscriptTurn, apply_stanzas_to_store,
-    ingest_document_graph_rag, ingest_transcript_text, ingest_transcript_turns,
-    read_and_ingest_file, read_and_ingest_text, search_directory_ast_pattern, sync_directory,
+    MarkItDown, MemReadConfig, MemReadReport, MerkleTree, NodeLineageTrace, SourceLineageImpact,
+    SplitRecursivelyConfig, StanzaApplyReport, StreamInfo, SyncManifest, SyncReport, SyntaxChunk,
+    TranscriptIngestReport, TranscriptTurn, apply_stanzas_to_store, ingest_document_graph_rag,
+    ingest_transcript_text, ingest_transcript_turns, read_and_ingest_file, read_and_ingest_text,
+    search_directory_ast_pattern, split_recursively, sync_directory,
 };
 use crate::io::{
-    AdoptReport, AttestedComputationReceipt, CompileWikiReport, DoxCompileReport,
-    DoxComplianceReport, DoxResolution, Ed25519Keypair, HarvestReport, MemCubeExportConfig,
-    MemCubeExportReport, MemCubeMetadata, MemCubeMountReport, MemoryEventBus, MemoryEventKind,
-    OkfExportReport, OkfImportReport, OkfTrustAuditEntry, OkfTrustTier, OkfValidationReport,
-    ProxyStats, RollbackReport, SessionCommitReport, SessionTurnInput, SkillPackageConfig,
-    SkillPackageReport, StagedFile, StagedProposalManifest, StaticSiteReport, WalCompactionReport,
-    WalOp, WalReplayReport, WalStatus, WatchConfig, WatchState, WatchTickReport, WikiVerbosity,
-    apply_okf_agent_edit_downgrade, attest_node_computation, audit_okf_trust, commit_session,
-    export_okf_bundle_with_viz,
+    AdoptReport, AgentFileConfig, AgentFileExport, AgentFileImportReport, AgentFileInspection,
+    AttestedComputationReceipt, CompileWikiReport, DoxCompileReport, DoxComplianceReport,
+    DoxResolution, Ed25519Keypair, HarvestReport, MemCubeExportConfig, MemCubeExportReport,
+    MemCubeMetadata, MemCubeMountReport, MemFsConfig, MemFsPullReport, MemFsPushReport,
+    MemoryEventBus, MemoryEventKind, OkfExportReport, OkfImportReport, OkfTrustAuditEntry,
+    OkfTrustTier, OkfValidationReport, ProxyStats, RollbackReport, SessionCommitReport,
+    SessionTurnInput, SkillPackageConfig, SkillPackageReport, StagedFile, StagedProposalManifest,
+    StaticSiteReport, WalCompactionReport, WalOp, WalReplayReport, WalStatus, WatchConfig,
+    WatchState, WatchTickReport, WikiVerbosity, apply_okf_agent_edit_downgrade,
+    attest_node_computation, audit_okf_trust, commit_session, export_agent_file,
+    export_okf_bundle_with_viz, import_agent_file, inspect_agent_file, memfs_pull, memfs_push,
+    render_memfs_system_prompt, write_agent_file,
 };
 use crate::model::{
     BiTemporal, BlockEditOp, BlockEditOutcome, CoreMemoryBlock, EdgeId, EdgeKind, NodeDraft,
@@ -2078,6 +2084,136 @@ impl AgentWiki {
         now: Timestamp,
     ) -> Result<MemReadReport> {
         read_and_ingest_file(&mut self.store, &mut self.ccr, path, cfg, now)
+    }
+
+    /// `CocoInsight`-style reverse lookup tracing any derived node back to its tracked source origin(s).
+    #[must_use]
+    pub fn inspect_node_lineage(&self, node_id: NodeId) -> NodeLineageTrace {
+        self.store
+            .lineage()
+            .inspect_node_lineage(&self.store, node_id)
+    }
+
+    /// `CocoInsight`-style forward lookup previewing exclusive vs shared nodes owned by `source_key`.
+    #[must_use]
+    pub fn preview_source_impact(&self, source_key: &str) -> SourceLineageImpact {
+        self.store.lineage().preview_source_impact(source_key)
+    }
+
+    /// `CocoIndex`-style syntax-aware recursive code/prose splitter returning memo-keyed chunks.
+    #[must_use]
+    pub fn split_recursively(
+        source: &str,
+        is_code: bool,
+        cfg: &SplitRecursivelyConfig,
+    ) -> Vec<SyntaxChunk> {
+        split_recursively(source, is_code, cfg)
+    }
+
+    /// Attaches `node_id` to one or more materialized `Cognee` `NodeSet`s (`EdgeKind::BelongsToSet`).
+    pub fn add_to_node_sets(
+        &mut self,
+        node_id: NodeId,
+        sets: &[String],
+        now: Timestamp,
+    ) -> Result<usize> {
+        add_to_node_sets(&mut self.store, node_id, sets, now)
+    }
+
+    /// Lists all materialized `Cognee` `NodeSet`s and their active member counts.
+    #[must_use]
+    pub fn list_node_sets(&self) -> Vec<NodeSetSummary> {
+        list_node_sets(&self.store)
+    }
+
+    /// Returns all active member `NodeId`s attached to `set_name`.
+    #[must_use]
+    pub fn nodes_in_set(&self, set_name: &str) -> std::collections::BTreeSet<NodeId> {
+        nodes_in_set(&self.store, set_name)
+    }
+
+    /// Retains a typed `Cognee` `DataPoint` with field-selective `index_fields` & `NodeSet` links.
+    pub fn retain_data_point(
+        &mut self,
+        dp: DataPointDraft,
+        now: Timestamp,
+    ) -> Result<(RetainOutcome, usize)> {
+        retain_data_point(&mut self.store, dp, now)
+    }
+
+    /// Applies `Cognee`-style dynamic retrieval `feedback_weight` updates to traversed hyperedges.
+    pub fn apply_edge_feedback(
+        &mut self,
+        useful_nodes: &[NodeId],
+        retrieved_nodes: &[NodeId],
+        outcome: EpisodeOutcome,
+        learning_rate: f64,
+    ) -> EdgeFeedbackReport {
+        apply_edge_feedback_weights(
+            &mut self.store,
+            useful_nodes,
+            retrieved_nodes,
+            outcome,
+            learning_rate,
+        )
+    }
+
+    /// Runs `Cognee`-style `memify` / `improve()` enrichment (`CodingRules` distillation + weak-edge pruning).
+    pub fn memify(&mut self, cfg: &MemifyConfig, now: Timestamp) -> Result<MemifyReport> {
+        run_memify_enrichment(&mut self.store, cfg, now)
+    }
+
+    /// Projects live hypergraph state to a bi-directional Git-backed `Letta` `MemFS` directory.
+    pub fn memfs_push(&self, dir: impl AsRef<Path>, cfg: &MemFsConfig) -> Result<MemFsPushReport> {
+        memfs_push(&self.store, dir, cfg)
+    }
+
+    /// Pulls human/agent edits from a `Letta` `MemFS` directory back into the hypergraph (Shield + immutable + OKF guarded).
+    pub fn memfs_pull(
+        &mut self,
+        dir: impl AsRef<Path>,
+        cfg: &MemFsConfig,
+        now: Timestamp,
+    ) -> Result<MemFsPullReport> {
+        memfs_pull(&mut self.store, dir, cfg, now)
+    }
+
+    /// Renders the progressive system prompt payload (`system/` bodies + `reference/` signpost) from `MemFS`.
+    pub fn memfs_prompt(dir: impl AsRef<Path>) -> Result<String> {
+        render_memfs_system_prompt(dir)
+    }
+
+    /// Exports a portable, SHA-256-checksummed `Letta` `.af` Agent File bundle in memory.
+    pub fn export_agent_file(
+        &self,
+        cfg: &AgentFileConfig,
+        now: Timestamp,
+    ) -> Result<AgentFileExport> {
+        export_agent_file(&self.store, cfg, now)
+    }
+
+    /// Exports and writes a portable `Letta` `.af` Agent File bundle to disk.
+    pub fn write_agent_file(
+        &self,
+        path: impl AsRef<Path>,
+        cfg: &AgentFileConfig,
+        now: Timestamp,
+    ) -> Result<AgentFileExport> {
+        write_agent_file(&self.store, path, cfg, now)
+    }
+
+    /// Inspects a `.af` Agent File JSON payload (checksum + `AgentShield` dry run).
+    pub fn inspect_agent_file(raw_json: &str) -> Result<AgentFileInspection> {
+        inspect_agent_file(raw_json)
+    }
+
+    /// Verifies and imports a portable `.af` Agent File JSON bundle into the store.
+    pub fn import_agent_file(
+        &mut self,
+        raw_json: &str,
+        now: Timestamp,
+    ) -> Result<AgentFileImportReport> {
+        import_agent_file(&mut self.store, raw_json, now)
     }
 
     /// Exports a Karpathy-style Markdown wiki + `SKILL.md` tree to `dir`.

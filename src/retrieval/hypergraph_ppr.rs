@@ -32,6 +32,8 @@ pub struct HypergraphPprConfig {
     pub seed_power: f64,
     /// Conjunctive synergy factor `beta_syn` for multi-input n-ary hyperedges (`1 + beta_syn * ln(c)`).
     pub nary_synergy: f64,
+    /// `Cognee`-style exponent scaling `Hyperedge::feedback_weight` (`0.0` disables feedback bias, `1.0` default).
+    pub feedback_influence: f64,
 }
 
 impl Default for HypergraphPprConfig {
@@ -44,6 +46,7 @@ impl Default for HypergraphPprConfig {
             max_seeds: 14,
             seed_power: 2.0,
             nary_synergy: 0.65,
+            feedback_influence: 1.0,
         }
     }
 }
@@ -53,6 +56,7 @@ impl Default for HypergraphPprConfig {
 pub struct HypergraphCache {
     built_revision: u64,
     built_gamma_bits: u64,
+    built_fb_bits: u64,
     node_ids: Vec<NodeId>,
     id_to_idx: HashMap<NodeId, usize>,
     node_out_deg: Vec<f64>,
@@ -91,17 +95,26 @@ impl HypergraphCache {
         store: &HypergraphStore,
         now: crate::model::Timestamp,
         gamma: f64,
+        feedback_influence: f64,
     ) {
         let gamma_bits = gamma.to_bits();
+        let fb_bits = feedback_influence.to_bits();
         if self.built_revision == store.revision()
             && self.built_gamma_bits == gamma_bits
+            && self.built_fb_bits == fb_bits
             && self.node_ids.len() == store.node_count()
         {
             return;
         }
-        *self = build_topology(store, TemporalQuery::Current(now), gamma);
+        *self = build_topology(
+            store,
+            TemporalQuery::Current(now),
+            gamma,
+            feedback_influence,
+        );
         self.built_revision = store.revision();
         self.built_gamma_bits = gamma_bits;
+        self.built_fb_bits = fb_bits;
     }
 }
 
@@ -119,11 +132,12 @@ pub fn run_hypergraph_diffusion_cached(
     }
     match temporal {
         TemporalQuery::Current(now) => {
-            cache.sync_current(store, now, cfg.edge_size_gamma);
+            cache.sync_current(store, now, cfg.edge_size_gamma, cfg.feedback_influence);
             run_flat_heat_kernel(cache, seed_scores, cfg)
         }
         TemporalQuery::PointInTime { .. } | TemporalQuery::AllHistory => {
-            let mut tmp = build_topology(store, temporal, cfg.edge_size_gamma);
+            let mut tmp =
+                build_topology(store, temporal, cfg.edge_size_gamma, cfg.feedback_influence);
             run_flat_heat_kernel(&mut tmp, seed_scores, cfg)
         }
     }
@@ -145,6 +159,7 @@ fn build_topology(
     store: &HypergraphStore,
     temporal: TemporalQuery,
     edge_size_gamma: f64,
+    feedback_influence: f64,
 ) -> HypergraphCache {
     let node_ids: Vec<NodeId> = store.nodes().map(|n| n.id).collect();
     let n = node_ids.len();
@@ -172,7 +187,8 @@ fn build_topology(
         if card < 2.0 {
             continue;
         }
-        let eff_w = edge.effective_weight() * card.powf(-edge_size_gamma);
+        let eff_w =
+            edge.effective_weight_with_feedback(feedback_influence) * card.powf(-edge_size_gamma);
 
         let mut members = Vec::with_capacity(edge.participants.len());
         let mut in_sum = 0.0;
@@ -239,6 +255,7 @@ fn build_topology(
     HypergraphCache {
         built_revision: store.revision(),
         built_gamma_bits: edge_size_gamma.to_bits(),
+        built_fb_bits: feedback_influence.to_bits(),
         node_ids,
         id_to_idx,
         node_out_deg,

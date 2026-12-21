@@ -1,6 +1,6 @@
-# Iterative Benchmark Log (`v1` → `v28`)
+# Iterative Benchmark Log (`v1` → `v29`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 37-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 38-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
@@ -36,6 +36,19 @@ Every architectural decision in `agent_wiki_rs` was verified through a repeatabl
 | **T35: `v0.12.0` Production Closure (`RFC 8032 Ed25519`+PubKey, v8+WAL Persist+Pack/Cube, Auto-Privacy Hooks/Sess/Tr, 3-Step Batch `L2`+ACL, Live Subprocess Distill+JSONL/Ep)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact (`3/3`)** |
 | **T36: `v0.13.0` `mem0` + `sediment` + `axonio-sdk` Frontier (Branch+AGM Merge+Pick, PMI `CoAccessed`+Queue, `SoftPenalty`+RBAC, `immutable`+History+Upsert, Criteria+Categories+Export, EventBus+v9)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
 | **T37: `v0.14.0` `capn-hook` + `headroom` + `OKF` v0.3 + `MemOS` Frontier (Charts+Worktree+v10, Align+Diff+Proxy, OKF Trust+Attest+Viz, 3-Tier Lifecycle+Pin, Priority-Budgeted Scheduler, Multi-Modal `MemReader`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
+| **T38: `v0.15.0` `CocoIndex` + `Cognee` + `Letta` Frontier (Lineage+Memo+Delete, `SplitRecursively` CST, Edge `feedback_weight`+`memify`, `NodeSet`s+`DataPoint` `index_fields`, Git `MemFS`, Portable `.af`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
+
+## v28 → v29 (`v0.14.0` → `v0.15.0`): `CocoIndex` Incremental Lineage & `SplitRecursively`, `Cognee` Edge `feedback_weight` / `NodeSet`s / `DataPoint`s / `memify()`, and `Letta` Git `MemFS` & `.af` Agent File (Track 38)
+
+Synthesized 6 zero-dependency, pure-`std` incremental-dataflow, graph-plasticity, and stateful-agent-portability capabilities from `cocoindex-io/cocoindex`, `topoteretes/cognee`, and `letta-ai/letta`, verified across **38/38 tracks** (`25K`-node search p50 **`0.98 ms`**, `Int8` HNSW `29.0 µs` / `11.7×`, `RaBitQ-4bit` HNSW `35.0 µs`, `.rq4` cold load `34.0 µs`, `136/136` unit & integration tests, 0 warnings) and live CLI + 88-tool MCP self-audit across `141` files / `2,003` repo nodes (`AgentShield PASS (clean, 0 findings)`):
+
+- **Diagnosed & Fixed During Track 38 Benchmark Loop:**
+  1. `upsert_synced_node` in `src/ingest/sync.rs` previously superseded ALL old `CodeDefines` symbols before symbol memoization could run; upgrading to `upsert_synced_node_preserving` preserved unchanged symbol `NodeId`s and traces untouched during file edits while still cascading exact orphan archival for deleted files and removed functions.
+  2. Initial `apply_edge_feedback_weights` penalized procedural `SkillAppliesTo` edges alongside the dedicated Beta-Bernoulli bandit, shifting Track 4 by `-1.6%` (`88.3% -> 86.7%`); scoping `feedback_weight` strictly to associative knowledge edges restored Track 4 identically to **`88.3% / 85.0% / 5.62 / 0.7ep`** with zero regressions across all 38 tracks!
+- **Verified Track 38 Results:**
+  - **`CocoIndex` Lineage Tracking Table + `SplitRecursively` (`src/ingest/lineage.rs`, `src/ingest/chunker.rs`, `src/ingest/sync.rs`):** Enforces `Target = F(Source)` with function-level memoization, cascading delete reconciliation (preserving shared entities & `immutable` locks), `CocoInsight` reverse/forward inspection (`21` memo units tracked live for `lineage.rs`), Schema `v11` persistence, and CST-backed `SplitRecursively` (`97` chunks with invariant hashes for unchanged functions).
+  - **`Cognee` Associative Edge `feedback_weight` + `memify()` + Materialized `NodeSet`s + `DataPoint` `index_fields` (`src/model/edge.rs`, `src/evolve/feedback.rs`, `src/graph/nodeset.rs`, `src/retrieval/lexical.rs`):** Reinforces useful paths (`>1.5×`), attenuates misleading distractors (`<0.40×`), distills recurring failures into `"coding_rules"`, scopes queries via `EdgeKind::BelongsToSet` (`Any`/`All`/`Exclude`, cache-isolated), and excludes non-indexed `DataPoint` noise from BM25+.
+  - **`Letta` Bi-Directional Git `MemFS` & `.af` Agent File (`src/io/memfs.rs`, `src/io/agent_file.rs`):** Projects `system/` vs `reference/` (`MEMORY.md` signposts) with atomic Git commits and `AgentShield` + `immutable` + `OKF` guarded pull; exports/inspects/imports tamper-evident SHA-256 `.af` bundles restoring blocks, tools, ontology, nodes, and `NodeSet`s cleanly.
 
 ## v27 → v28 (`v0.13.0` → `v0.14.0`): `capn-hook` Hash-Pinned Charts, `headroom` KV-Aligned Proxy, `OKF` v0.3 Attestation & `viz.html`, `MemOS` 3-Tier Lifecycle, Priority Scheduler & `MemReader` (Track 37)
 

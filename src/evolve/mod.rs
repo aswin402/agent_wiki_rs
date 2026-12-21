@@ -59,7 +59,10 @@ pub use evolution_archive::{
     evolve_target_gepa, mine_eval_cases_from_episodes, score_candidate_on_cases,
     verify_anti_goodhart,
 };
-pub use feedback::{EpisodeFeedback, FeedbackSummary, record_episode_feedback};
+pub use feedback::{
+    EdgeFeedbackReport, EpisodeFeedback, FeedbackSummary, apply_edge_feedback_weights,
+    record_episode_feedback,
+};
 pub use file_back::{FileBackOutcome, FileBackRequest, file_back_synthesis};
 pub use gate::{
     GateDecision, MetaTuneReport, ReplayCase, ReplayMetrics, evaluate_replay, meta_tune_weights,

@@ -625,6 +625,15 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert!(t37.mem_lifecycle_three_tier_pin_and_immutable_guard_ok);
     assert!(t37.priority_budgeted_mem_scheduler_preemption_ok);
     assert!(t37.unified_mem_reader_multimodal_redact_crush_and_noop_ok);
+
+    // Track 38: v0.15.0 CocoIndex + Cognee + Letta Frontier.
+    let t38 = &summary.track38_v0150_coco_cognee_letta;
+    assert!(t38.cocoindex_lineage_memoization_and_orphan_delete_ok);
+    assert!(t38.cocoindex_split_recursively_cst_spans_and_memo_ok);
+    assert!(t38.cognee_edge_feedback_weight_and_memify_rules_ok);
+    assert!(t38.cognee_nodesets_and_datapoint_index_fields_ok);
+    assert!(t38.letta_memfs_git_push_prompt_and_guarded_pull_ok);
+    assert!(t38.letta_agent_file_export_tamper_and_import_ok);
 }
 
 #[test]
@@ -2838,6 +2847,87 @@ fn v0140_end_to_end_charts_proxy_okf_v03_lifecycle_mem_reader_and_web_api() {
             .any(|n| n.title == "Zero-Dep Core Invariant"
                 && n.memory_tier == MemoryTier::ActivationL3)
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v0150_end_to_end_lineage_split_nodesets_datapoint_memfs_af_and_web_api() {
+    use agent_wiki_rs::graph::DataPointDraft;
+    use agent_wiki_rs::io::{MemFsConfig, handle_http_request};
+    use agent_wiki_rs::model::CoreMemoryBlock;
+
+    let dir = temp_dir("v0150_e2e");
+    let repo = dir.join("repo");
+    let memfs_dir = dir.join("memfs");
+    let snap = dir.join("store_v11.json");
+    fs::create_dir_all(repo.join("src")).expect("mkdir src");
+    fs::write(
+        repo.join("src/pay.rs"),
+        "pub fn capture_payment(cents: u64) -> bool { cents > 0 }\n",
+    )
+    .expect("w pay.rs");
+
+    let now = Timestamp(1_850_000_000);
+    let mut wiki = AgentWiki::new();
+    let _ = wiki.sync_dir(&repo, now).expect("sync");
+    wiki.store.upsert_block(
+        CoreMemoryBlock::new("persona", "Identity", "Pure-std Rust architect.", 800, now)
+            .expect("blk"),
+    );
+
+    let mut dp = DataPointDraft::new("Contract", "Settlement SLA");
+    dp.fields
+        .insert("sla".to_string(), "p99 under 50ms".to_string());
+    dp.fields
+        .insert("opaque_id".to_string(), "hidden-key-7744".to_string());
+    dp.index_fields = vec!["sla".to_string()];
+    dp.node_sets = vec!["payments".to_string()];
+    let (dp_out, _) = wiki.retain_data_point(dp, now).expect("dp");
+    let _ = wiki
+        .memfs_push(&memfs_dir, &MemFsConfig::default())
+        .expect("memfs push");
+
+    // Web API checks for all 5 new v0.15.0 routes!
+    let lin_resp = handle_http_request(&mut wiki, "GET", "/api/lineage?source=src/pay.rs", now);
+    assert_eq!(lin_resp.status, 200);
+    assert!(lin_resp.body.contains("\"tracked\":true"));
+
+    let ns_resp = handle_http_request(&mut wiki, "GET", "/api/nodesets", now);
+    assert_eq!(ns_resp.status, 200);
+    assert!(ns_resp.body.contains("payments"));
+
+    let memify_resp = handle_http_request(&mut wiki, "GET", "/api/memify", now);
+    assert_eq!(memify_resp.status, 200);
+    assert!(memify_resp.body.contains("coding_rules_distilled"));
+
+    let mfs_resp = handle_http_request(
+        &mut wiki,
+        "GET",
+        &format!("/api/memfs?dir={}", memfs_dir.display()),
+        now,
+    );
+    assert_eq!(mfs_resp.status, 200);
+    assert!(mfs_resp.body.contains("Pure-std Rust architect."));
+
+    let af_resp = handle_http_request(&mut wiki, "GET", "/api/agent-file?name=v15_agent", now);
+    assert_eq!(af_resp.status, 200);
+    assert!(af_resp.body.contains("\"agent_name\":\"v15_agent\""));
+    assert!(af_resp.body.contains("\"blocks_exported\":1"));
+
+    // Schema v11 persistence check (`lineage`, `index_fields`, `BelongsToSet`)!
+    wiki.save(&snap).expect("save v11");
+    let reloaded = AgentWiki::load(&snap).expect("load v11");
+    assert!(!reloaded.store.lineage().is_empty());
+    assert_eq!(
+        reloaded
+            .store
+            .node(dp_out.node_id)
+            .expect("dp")
+            .index_fields,
+        vec!["sla".to_string()]
+    );
+    assert!(reloaded.nodes_in_set("payments").contains(&dp_out.node_id));
 
     let _ = fs::remove_dir_all(&dir);
 }

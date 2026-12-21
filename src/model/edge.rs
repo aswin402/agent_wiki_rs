@@ -51,6 +51,8 @@ pub enum EdgeKind {
     MentionsEntity,
     /// Implicit PMI-normalized co-access associative edge (`sediment`-inspired Hebbian recall link).
     CoAccessed,
+    /// Materialized `Cognee`-style `NodeSet` membership (`node --belongs_to_set--> NodeSet::name`).
+    BelongsToSet,
 }
 
 impl EdgeKind {
@@ -73,6 +75,7 @@ impl EdgeKind {
             Self::Community => 0.55,
             Self::SkillFailsUnder => 0.70,
             Self::DocDriftsFrom => 0.65,
+            Self::BelongsToSet => 0.72,
             Self::Contradicts => 0.35,
         }
     }
@@ -104,6 +107,7 @@ impl EdgeKind {
             Self::NextPassage => "next_passage",
             Self::MentionsEntity => "mentions_entity",
             Self::CoAccessed => "co_accessed",
+            Self::BelongsToSet => "belongs_to_set",
         }
     }
 }
@@ -200,6 +204,9 @@ pub struct Hyperedge {
     pub base_weight: f64,
     /// Hebbian plasticity multiplier reinforced on successful episodes.
     pub hebbian_weight: f64,
+    /// `Cognee`-style dynamic retrieval-feedback weight (`[0.25, 2.5]`, default `1.0`)
+    /// reinforced on helpful retrieval paths and attenuated on misleading distractor paths.
+    pub feedback_weight: f64,
     /// Bi-temporal coordinates.
     pub temporal: BiTemporal,
     /// Epistemic confidence of this hyperedge.
@@ -207,13 +214,25 @@ pub struct Hyperedge {
 }
 
 impl Hyperedge {
-    /// Effective active weight combining edge kind, base weight, Hebbian strength, and belief.
+    /// Effective active weight combining edge kind, base weight, Hebbian strength, feedback weight, and belief.
     #[must_use]
     pub fn effective_weight(&self) -> f64 {
+        self.effective_weight_with_feedback(1.0)
+    }
+
+    /// Effective active weight scaled by `feedback_weight.powf(feedback_influence)`.
+    ///
+    /// Setting `feedback_influence = 0.0` cleanly disables dynamic feedback bias while preserving
+    /// baseline structural weights.
+    #[must_use]
+    pub fn effective_weight_with_feedback(&self, feedback_influence: f64) -> f64 {
         let belief_factor = 0.25 + 0.75 * self.opinion.projected_probability();
+        let fb_inf = feedback_influence.clamp(0.0, 2.0);
+        let fb_mult = self.feedback_weight.clamp(0.25, 2.5).powf(fb_inf);
         self.kind.default_ppr_weight()
             * self.base_weight.max(0.05)
             * self.hebbian_weight.clamp(0.15, 4.0)
+            * fb_mult
             * belief_factor
     }
 }

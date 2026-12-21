@@ -1053,9 +1053,408 @@ fn is_generic_entity_stopword(low: &str) -> bool {
     )
 }
 
+// =============================================================================
+// `CocoIndex`-Inspired Syntax-Aware `SplitRecursively` Code & Prose Chunker
+// =============================================================================
+
+/// Configuration for [`split_recursively`] (`CocoIndex`-style syntax-aware recursive chunking).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SplitRecursivelyConfig {
+    /// Soft maximum characters per emitted chunk.
+    pub max_chunk_chars: usize,
+    /// Minimum characters before small adjacent chunks are coalesced.
+    pub min_chunk_chars: usize,
+    /// Trailing character overlap carried into the next chunk when splitting oversized nodes.
+    pub overlap_chars: usize,
+    /// Whether to parse code using Python indentation-sensitive rules in `CstTree`.
+    pub is_python: bool,
+}
+
+impl Default for SplitRecursivelyConfig {
+    fn default() -> Self {
+        Self {
+            max_chunk_chars: 1_200,
+            min_chunk_chars: 160,
+            overlap_chars: 120,
+            is_python: false,
+        }
+    }
+}
+
+/// One syntax-aware chunk emitted by [`split_recursively`] with exact byte/line spans
+/// and a stable content-addressed memo key for `CocoIndex`-style incremental memoization.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyntaxChunk {
+    /// Zero-based sequential chunk index within the source file.
+    pub chunk_index: usize,
+    /// Stable memo key (`"split:<cst_kind>:<symbol_or_idx>"`) for incremental reuse.
+    pub memo_key: String,
+    /// Deterministic FNV-1a 64-bit hash of the chunk text.
+    pub content_hash: u64,
+    /// Structural CST category (`"function_decl"`, `"type_decl"`, `"block"`, `"prose"`, etc.).
+    pub cst_kind: String,
+    /// Optional detected enclosing symbol/heading hint.
+    pub symbol_hint: Option<String>,
+    /// Inclusive UTF-8 start byte offset in the original source.
+    pub start_byte: usize,
+    /// Exclusive UTF-8 end byte offset in the original source.
+    pub end_byte: usize,
+    /// 1-indexed inclusive start line.
+    pub start_line: usize,
+    /// 1-indexed inclusive end line.
+    pub end_line: usize,
+    /// Chunk text (including any carried overlap or enclosing header hint).
+    pub text: String,
+}
+
+/// Recursively splits source code (via pure-`std` `CstTree` syntactic boundaries) or Markdown/prose
+/// (via heading -> paragraph -> line -> sentence boundaries) into byte-exact, memo-keyed chunks.
+#[must_use]
+pub fn split_recursively(
+    source: &str,
+    is_code: bool,
+    cfg: &SplitRecursivelyConfig,
+) -> Vec<SyntaxChunk> {
+    if source.trim().is_empty() {
+        return Vec::new();
+    }
+    let max_c = cfg.max_chunk_chars.max(64);
+    let min_c = cfg.min_chunk_chars.min(max_c / 2);
+    let overlap = cfg.overlap_chars.min(max_c / 3);
+    let line_starts = compute_line_starts(source);
+
+    let mut raw_spans: Vec<(usize, usize, String, Option<String>)> = Vec::new();
+    if is_code {
+        let tree = crate::ingest::ast_grep::CstTree::parse(source, cfg.is_python);
+        collect_cst_spans(source, &tree, 0, max_c, &mut raw_spans);
+        if raw_spans.is_empty() {
+            collect_prose_spans(source, 0, source.len(), max_c, &mut raw_spans);
+        }
+    } else {
+        collect_prose_spans(source, 0, source.len(), max_c, &mut raw_spans);
+    }
+
+    // Coalesce tiny adjacent sibling spans so micro-statements don't create noisy 1-line chunks.
+    let mut merged: Vec<(usize, usize, String, Option<String>)> = Vec::new();
+    for (start, end, kind, hint) in raw_spans {
+        if start >= end || end > source.len() {
+            continue;
+        }
+        let span_chars = source[start..end].chars().count();
+        if let Some(last) = merged.last_mut() {
+            let last_chars = source[last.0..last.1].chars().count();
+            let gap = start.saturating_sub(last.1);
+            let combined_chars = source[last.0..end].chars().count();
+            if gap <= 8 && (last_chars < min_c || span_chars < min_c) && combined_chars <= max_c {
+                last.1 = end;
+                if last.3.is_none() {
+                    last.3 = hint;
+                }
+                continue;
+            }
+        }
+        merged.push((start, end, kind, hint));
+    }
+
+    // Emit final chunks with sliding character overlap for oversized splits + memo keys!
+    let mut chunks = Vec::with_capacity(merged.len());
+    let mut seen_keys: BTreeMap<String, usize> = BTreeMap::new();
+    for (idx, (raw_start, raw_end, kind, hint)) in merged.into_iter().enumerate() {
+        let start = if idx > 0 && overlap > 0 {
+            rewind_chars(source, raw_start, overlap)
+        } else {
+            raw_start
+        };
+        let end = clamp_char_boundary(source, raw_end);
+        if start >= end {
+            continue;
+        }
+        let slice = &source[start..end];
+        if slice.trim().is_empty() {
+            continue;
+        }
+        let base_key = hint.as_deref().map_or_else(
+            || format!("split:{kind}:{idx}"),
+            |h| format!("split:{kind}:{h}"),
+        );
+        let occ = seen_keys.entry(base_key.clone()).or_insert(0);
+        let memo_key = if *occ == 0 {
+            base_key
+        } else {
+            format!("{base_key}#{}", *occ)
+        };
+        *occ += 1;
+
+        let start_line = byte_to_line(&line_starts, start);
+        let end_line = byte_to_line(&line_starts, end.saturating_sub(1));
+        let content_hash = crate::ingest::sync::fnv1a_64(slice.trim().as_bytes());
+
+        chunks.push(SyntaxChunk {
+            chunk_index: chunks.len(),
+            memo_key,
+            content_hash,
+            cst_kind: kind,
+            symbol_hint: hint,
+            start_byte: start,
+            end_byte: end,
+            start_line,
+            end_line,
+            text: slice.to_string(),
+        });
+    }
+    chunks
+}
+
+fn collect_cst_spans(
+    source: &str,
+    tree: &crate::ingest::ast_grep::CstTree,
+    node_idx: usize,
+    max_chars: usize,
+    out: &mut Vec<(usize, usize, String, Option<String>)>,
+) {
+    let Some(node) = tree.nodes.get(node_idx) else {
+        return;
+    };
+    let start = clamp_char_boundary(source, node.start.min(source.len()));
+    let end = clamp_char_boundary(source, node.end.min(source.len()));
+    if start >= end {
+        return;
+    }
+    let slice = &source[start..end];
+    let char_len = slice.chars().count();
+
+    if node.kind != crate::ingest::ast_grep::CstKind::File && char_len <= max_chars {
+        let hint = extract_cst_symbol_hint(slice);
+        out.push((start, end, node.kind.as_str().to_string(), hint));
+        return;
+    }
+
+    if !node.children.is_empty() {
+        let mut cursor = start;
+        for &child_idx in &node.children {
+            let Some(child) = tree.nodes.get(child_idx) else {
+                continue;
+            };
+            let cs = clamp_char_boundary(source, child.start.min(source.len()));
+            let ce = clamp_char_boundary(source, child.end.min(source.len()));
+            if cs > cursor && !source[cursor..cs].trim().is_empty() {
+                collect_prose_spans(source, cursor, cs, max_chars, out);
+            }
+            collect_cst_spans(source, tree, child_idx, max_chars, out);
+            cursor = cursor.max(ce);
+        }
+        if end > cursor && !source[cursor..end].trim().is_empty() {
+            collect_prose_spans(source, cursor, end, max_chars, out);
+        }
+        return;
+    }
+
+    collect_prose_spans(source, start, end, max_chars, out);
+}
+
+fn collect_prose_spans(
+    source: &str,
+    start: usize,
+    end: usize,
+    max_chars: usize,
+    out: &mut Vec<(usize, usize, String, Option<String>)>,
+) {
+    let start = clamp_char_boundary(source, start.min(source.len()));
+    let end = clamp_char_boundary(source, end.min(source.len()));
+    if start >= end {
+        return;
+    }
+    let slice = &source[start..end];
+    if slice.trim().is_empty() {
+        return;
+    }
+    if slice.chars().count() <= max_chars {
+        let hint = slice
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .and_then(|l| l.trim().strip_prefix('#'))
+            .map(|h| h.trim_start_matches('#').trim().to_string())
+            .filter(|h| !h.is_empty());
+        out.push((start, end, "prose".to_string(), hint));
+        return;
+    }
+
+    // Try progressive semantic separators: Markdown headings -> blank lines -> newlines -> sentences -> spaces.
+    for sep in ["\n## ", "\n### ", "\n\n", "\n", ". ", " "] {
+        if let Some(split_rel) = find_balanced_split(slice, sep, max_chars) {
+            let mid = start + split_rel;
+            if mid > start && mid < end {
+                collect_prose_spans(source, start, mid, max_chars, out);
+                collect_prose_spans(source, mid, end, max_chars, out);
+                return;
+            }
+        }
+    }
+
+    // Guaranteed UTF-8 character-boundary fallback when a single token exceeds `max_chars`.
+    let mut mid = start;
+    for (count, (off, _)) in slice.char_indices().enumerate() {
+        if count >= max_chars {
+            mid = start + off;
+            break;
+        }
+    }
+    if mid <= start || mid >= end {
+        out.push((start, end, "prose".to_string(), None));
+    } else {
+        out.push((start, mid, "prose".to_string(), None));
+        collect_prose_spans(source, mid, end, max_chars, out);
+    }
+}
+
+fn find_balanced_split(slice: &str, sep: &str, max_chars: usize) -> Option<usize> {
+    let mut best: Option<usize> = None;
+    let target_byte = slice
+        .char_indices()
+        .nth(max_chars)
+        .map_or(slice.len(), |(i, _)| i);
+    for (pos, _) in slice.match_indices(sep) {
+        let split_at = if sep.starts_with("\n#") {
+            pos + 1
+        } else {
+            pos + sep.len()
+        };
+        if split_at == 0 || split_at >= slice.len() {
+            continue;
+        }
+        if split_at <= target_byte {
+            best = Some(split_at);
+        } else if best.is_some() {
+            break;
+        } else {
+            return Some(split_at);
+        }
+    }
+    best
+}
+
+fn extract_cst_symbol_hint(slice: &str) -> Option<String> {
+    let first_line = slice.lines().find(|l| !l.trim().is_empty())?.trim();
+    let tokens: Vec<&str> = first_line
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|t| !t.is_empty())
+        .collect();
+    for (i, &tok) in tokens.iter().enumerate() {
+        if matches!(
+            tok,
+            "fn" | "def" | "function" | "func" | "struct" | "enum" | "trait" | "class" | "impl"
+        ) && let Some(&name) = tokens.get(i + 1)
+        {
+            return Some(name.to_string());
+        }
+    }
+    None
+}
+
+fn compute_line_starts(s: &str) -> Vec<usize> {
+    let mut starts = vec![0];
+    for (idx, b) in s.bytes().enumerate() {
+        if b == b'\n' {
+            starts.push(idx + 1);
+        }
+    }
+    starts
+}
+
+fn byte_to_line(line_starts: &[usize], byte_offset: usize) -> usize {
+    line_starts.partition_point(|&s| s <= byte_offset).max(1)
+}
+
+fn clamp_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn rewind_chars(s: &str, byte_pos: usize, max_chars: usize) -> usize {
+    let pos = clamp_char_boundary(s, byte_pos);
+    let prefix = &s[..pos];
+    prefix
+        .char_indices()
+        .rev()
+        .nth(max_chars.saturating_sub(1))
+        .map_or(0, |(i, _)| i)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_recursively_preserves_syntax_boundaries_spans_and_memo_hashes() {
+        let code = r"
+pub struct AuthConfig {
+    pub secret: String,
+    pub ttl_secs: u64,
+}
+
+pub fn verify_token(cfg: &AuthConfig, token: &str) -> bool {
+    let expected = cfg.secret.len();
+    token.len() >= expected && cfg.ttl_secs > 0
+}
+
+pub fn rotate_secret(cfg: &mut AuthConfig, next: &str) {
+    cfg.secret = next.to_string();
+    cfg.ttl_secs = 3600;
+}
+";
+        let chunks = split_recursively(
+            code,
+            true,
+            &SplitRecursivelyConfig {
+                max_chunk_chars: 180,
+                min_chunk_chars: 40,
+                overlap_chars: 0,
+                is_python: false,
+            },
+        );
+        assert!(
+            chunks.len() >= 3,
+            "expected >=3 syntactic chunks, got {}",
+            chunks.len()
+        );
+        assert!(
+            chunks
+                .iter()
+                .any(|c| c.symbol_hint.as_deref() == Some("verify_token")
+                    && c.text.contains("token.len()"))
+        );
+        assert!(
+            chunks
+                .iter()
+                .any(|c| c.symbol_hint.as_deref() == Some("rotate_secret") && c.start_line > 8)
+        );
+        // Editing only `rotate_secret` MUST keep `verify_token`'s content_hash identical!
+        let edited = code.replace("3600", "7200");
+        let chunks2 = split_recursively(
+            &edited,
+            true,
+            &SplitRecursivelyConfig {
+                max_chunk_chars: 180,
+                min_chunk_chars: 40,
+                overlap_chars: 0,
+                is_python: false,
+            },
+        );
+        let h1 = chunks
+            .iter()
+            .find(|c| c.symbol_hint.as_deref() == Some("verify_token"))
+            .expect("v1")
+            .content_hash;
+        let h2 = chunks2
+            .iter()
+            .find(|c| c.symbol_hint.as_deref() == Some("verify_token"))
+            .expect("v2")
+            .content_hash;
+        assert_eq!(h1, h2);
+    }
 
     #[test]
     fn structural_chunker_prepends_breadcrumbs_preserves_code_and_links_shared_entities() {

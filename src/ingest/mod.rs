@@ -9,6 +9,7 @@ pub mod code_parser;
 pub mod deflate_zip;
 pub mod examples;
 pub mod graph_stanza;
+pub mod lineage;
 pub mod markdown_parser;
 pub mod markitdown;
 pub mod mem_reader;
@@ -29,8 +30,9 @@ pub use boundaries::{
     is_sql_file, parse_sql_schema,
 };
 pub use chunker::{
-    ChunkIngestReport, ChunkerConfig, ExtractedPassage, chunk_document_structurally,
-    extract_prose_entities, ingest_document_graph_rag,
+    ChunkIngestReport, ChunkerConfig, ExtractedPassage, SplitRecursivelyConfig, SyntaxChunk,
+    chunk_document_structurally, extract_prose_entities, ingest_document_graph_rag,
+    split_recursively,
 };
 pub use code_parser::{CodeSymbol, ParsedCodeFile, is_supported_code_file, parse_code_file};
 pub use deflate_zip::{
@@ -45,6 +47,10 @@ pub use examples::{
 pub use graph_stanza::{
     GraphStanza, StanzaApplyReport, StanzaEdgeSpec, StanzaNodeSpec, apply_stanzas_to_store,
     default_framework_stanzas, parse_stanzas_yaml,
+};
+pub use lineage::{
+    LineageOrigin, LineageReconcileReport, LineageTrackingTable, NodeLineageTrace,
+    SourceLineageEntry, SourceLineageImpact, SourceMemoRecord,
 };
 pub use markdown_parser::{ParsedDoc, parse_markdown_doc};
 pub use markitdown::{
