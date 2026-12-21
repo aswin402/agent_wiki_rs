@@ -51,6 +51,7 @@ pub use graph_rag::{
     CovariateClaim, GraphRagConfig, GraphRagMode, GraphRagResult, decompose_compound_query,
     run_graph_rag, run_graph_rag_cached, select_graph_rag_mode,
 };
+pub use hypergraph_ppr::{HypergraphPprConfig, SignalEdgeWeights};
 pub use leann::{
     LeannConfig, LeannCsrIndex, LeannSearchConfig, LeannSearchStats, LeannStorageStats,
 };

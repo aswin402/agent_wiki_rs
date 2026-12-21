@@ -17,10 +17,10 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Result, WikiError};
 use crate::evolve::{
-    ApprovalStatus, EpisodeFeedback, GovernanceRegistry, InstinctConfig, MutationRecord,
-    MutationTarget, RejectedEdit, observe_instinct, record_episode_feedback,
+    ApprovalStatus, EpisodeFeedback, GovernanceRegistry, InstinctConfig, MentalModelRegistry,
+    MutationRecord, MutationTarget, RejectedEdit, observe_instinct, record_episode_feedback,
 };
-use crate::graph::{EpisodeOutcome, HypergraphStore, retain_node};
+use crate::graph::{EpisodeOutcome, HypergraphStore, SemanticCatalog, retain_node};
 use crate::ingest::SyncManifest;
 use crate::io::json::JsonValue;
 use crate::io::persistence::{
@@ -29,7 +29,7 @@ use crate::io::persistence::{
 };
 use crate::model::{
     AccessPolicy, AccessVisibility, BiTemporal, BlockVisibility, ClaimKey, CoreMemoryBlock,
-    EdgeKind, NodeDraft, NodeId, OntologySchema, Opinion, Participant, Timestamp,
+    EdgeKind, GeoLocation, NodeDraft, NodeId, OntologySchema, Opinion, Participant, Timestamp,
 };
 
 const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
@@ -105,6 +105,10 @@ pub enum WalOp {
     },
     /// Persists an updated `Signet` [`GovernanceRegistry`] (publications, revocations, RFC 6962 log).
     SyncGovernance(Box<GovernanceRegistry>),
+    /// Persists an updated compiled relational [`SemanticCatalog`] (tables, terms, certified metrics).
+    SyncSemanticCatalog(Box<SemanticCatalog>),
+    /// Persists an updated standing [`MentalModelRegistry`] snapshot.
+    SyncMentalModels(Box<MentalModelRegistry>),
 }
 
 /// Read-only inspection summary of snapshot + WAL files on disk.
@@ -383,6 +387,12 @@ fn apply_wal_op(store: &mut HypergraphStore, op: WalOp) -> Result<()> {
         WalOp::SyncGovernance(gov) => {
             store.set_governance(*gov);
         }
+        WalOp::SyncSemanticCatalog(cat) => {
+            store.set_semantic_catalog(*cat);
+        }
+        WalOp::SyncMentalModels(reg) => {
+            store.set_mental_models(*reg);
+        }
     }
     Ok(())
 }
@@ -557,6 +567,8 @@ fn encode_wal_record(op: &WalOp) -> String {
             ]),
         ),
         WalOp::SyncGovernance(gov) => ("sync_governance", gov.to_json()),
+        WalOp::SyncSemanticCatalog(cat) => ("sync_semantic_catalog", cat.to_json()),
+        WalOp::SyncMentalModels(reg) => ("sync_mental_models", reg.to_json()),
     };
 
     let payload_str = payload.to_json_string();
@@ -874,6 +886,14 @@ fn decode_wal_record(line: &str) -> Result<WalOp> {
             })?;
             Ok(WalOp::SyncGovernance(Box::new(gov)))
         }
+        "sync_semantic_catalog" => {
+            let cat = SemanticCatalog::from_json(payload);
+            Ok(WalOp::SyncSemanticCatalog(Box::new(cat)))
+        }
+        "sync_mental_models" => {
+            let reg = MentalModelRegistry::from_json(payload);
+            Ok(WalOp::SyncMentalModels(Box::new(reg)))
+        }
         other => Err(WikiError::Parse(format!("unknown WAL op '{other}'"))),
     }
 }
@@ -982,6 +1002,9 @@ fn encode_node_draft(d: &NodeDraft) -> JsonValue {
             "memory_tier",
             JsonValue::String(d.memory_tier.as_str().to_string()),
         ));
+    }
+    if let Some(ref geo) = d.geo_location {
+        fields.push(("geo_location", geo.to_json()));
     }
     JsonValue::object(fields)
 }
@@ -1117,6 +1140,9 @@ fn decode_node_draft(item: &JsonValue) -> Result<NodeDraft> {
     }
     if let Some(cc) = item.field("custom_category").and_then(JsonValue::as_str) {
         draft = draft.with_custom_category(cc);
+    }
+    if let Some(geo) = item.field("geo_location").and_then(GeoLocation::from_json) {
+        draft = draft.with_geo_location(geo);
     }
     if let Some(mt) = item.field("memory_tier").and_then(JsonValue::as_str) {
         draft = draft.with_memory_tier(crate::model::MemoryTier::parse_str(mt));

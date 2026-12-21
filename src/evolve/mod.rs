@@ -20,6 +20,7 @@ pub mod ledger;
 pub mod lifecycle;
 pub mod lint;
 pub mod live_ab;
+pub mod mental_models;
 pub mod nudge;
 pub mod poison_guard;
 pub mod privacy;
@@ -108,6 +109,11 @@ pub use live_ab::{
     extract_patch_files, ingest_locomo_json, ingest_longmemeval_jsonl, parse_live_ab_manifest_json,
     parse_swebench_tasks_json, run_live_ab_suite, run_live_ab_suite_with_timeout,
     swebench_to_live_ab_tasks,
+};
+pub use mental_models::{
+    DispositionProfile, MentalModel, MentalModelReadResult, MentalModelRegistry, MentalModelStatus,
+    compile_mental_model, compute_evidence_fingerprint, read_or_refresh_mental_model,
+    refresh_stale_mental_models,
 };
 pub use nudge::{
     NudgeConfig, NudgeKind, ProposedNudge, SkillLifecycleReport, ToolCallTrace, TurnObservation,

@@ -1,6 +1,6 @@
-# Iterative Benchmark Log (`v1` → `v32`)
+# Iterative Benchmark Log (`v1` → `v33`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 41-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 42-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
@@ -40,6 +40,22 @@ Every architectural decision in `agent_wiki_rs` was verified through a repeatabl
 | **T39: `v0.16.0` `iwe` + `TencentDB-Agent-Memory` + `OpenKB` Frontier (Pure-`std` Wiki LSP 3.17, Squash/Refactor/DOT, Mermaid Canvas+CCR Drill, Team RBAC+Bindings+4-Layer Pyramid+v12, Multi-Doc `PageIndexForest`, Cross-Page Synthesis+Skill Factory)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
 | **T40: `v0.17.0` Hardening, Interned Incremental IR, `.awbin` & 2026 Anti-Poisoning / Cognitive Frontier (LSP/CSRF/SSRF/MCP Sandbox, Interned Incr Lex `15µs`, `.awbin` `0.52×`+SHA-256, Taint+`PoEM`+`MIND`, `StateMem`+`Kumiho`, `JAM`+`MemSkill`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact (`15µs`, 25K `1.03ms`) / Exact (`0.52×`) / Exact / Exact / Exact** |
 | **T41: `v0.18.0` `Semantica` + `LlamaIndex` + `pgContext` + `Graphiti` Frontier (Allen-13+Decisions+v14, Semi-Naive `Datalog`+Proofs, Focal+EdgeInval+Recipes, `SentenceWindow`+`AutoMerge`+`LongContextReorder`, Exact FP32 ANN+Live ACL, `Facets`+`Group-By`+Keyset `Scroll`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
+| **T42: `v0.19.0` `auto-ontology` + `Hindsight` + `Hyper-Extract` + `graphrag-rs` Frontier (Steiner SQL Join+FanOut+`check_answerable`, `MentalModel` $O(1)$ `2µs`+`CARA`, YAML $n$-ary+Haversine Spatial, Allen-13 Causal+Anchors+Dynamic Signal Weights, Schema `v15`+`.awbin`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact (`2µs`) / Exact / Exact / Exact** |
+
+## v32 → v33 (`v0.18.0` → `v0.19.0`): `NVIDIA/auto-ontology` Semantic SQL Layer & Steiner Join Planner, `Hindsight` Standing `MentalModel`s & `CARA` Dispositions, `Hyper-Extract` YAML $n$-ary Templates & WGS84 Spatial Filtering, and `graphrag-rs` Allen-13 Causal Chains + Dynamic Multi-Signal Edge Weighting (Track 42)
+
+Synthesized 6 zero-dependency, pure-`std` relational-semantics, compiled-reflection, spatio-temporal, and causal-analysis capabilities from `NVIDIA/auto-ontology`, `hindsightai/hindsight`, `yifanfeng97/Hyper-Extract`, and `automataIA/graphrag-rs`, verified across **42/42 tracks** (`2 µs` $O(1)$ standing `MentalModel` reads, `5K`-node p50 `1.08 ms`, `10K`-node p50 `1.48 ms`, `25K`-node p50 `1.20 ms`, Track 4 `88.3% / 85.0% / 5.62 / 0.7ep` exact zero-regression, `163/163` unit & integration tests, 0 warnings) and live repo CLI + **114-tool MCP** self-audit (`156` files / `2,324` nodes, `AgentShield PASS (clean, 0 findings)`):
+
+- **Diagnosed & Fixed During Track 42 Verification Loop:**
+  1. Initial `plan_join_path` rooted disconnected-table checks at alphabetically first terminal `[0]` (`audit_logs`), falsely marking `invoices` disconnected instead of `audit_logs`; computing Union-Find connected components and selecting the largest / highest-FK-degree primary component cleanly isolates schema islands regardless of alphabetical ordering.
+  2. `parse_sql_schema` originally only parsed multi-line `CREATE TABLE (\n...\n);` migrations, missing compact single-line DDL strings sent over MCP; adding top-level balanced-paren + comma splitting enabled lossless single-line and multi-statement DDL ingestion.
+  3. `extract_with_template` originally applied epoch `Date: 2026-08-14` (`1_786_665_600`) to `BiTemporal.valid_from` even under small logical tick clocks (`now < 1_000_000_000`), hiding freshly extracted records from `Current(now)`; gating epoch `valid_from` on real Unix-epoch clocks while always storing `extra_frontmatter["extracted_date"]` preserves both real-time bi-temporality and logical-clock queryability.
+- **Verified Track 42 Results:**
+  - **`NVIDIA/auto-ontology` (`src/graph/semantic_layer.rs`):** 7-table e-commerce DDL compiled into 5-table Steiner SQL join plan (`4` joins, `0` warnings), chasm fan-out trap detected on `customers` (`invoices` vs `support_tickets`), `audit_logs` flagged disconnected, and `check_answerable` cleanly enforces `Draft → Certified` + missing-concept abstention with ranked suggestions.
+  - **`Hindsight` (`src/evolve/mental_models.rs`, `src/evolve/sleep_cycle.rs`):** Standing `MentalModel` serves fresh reads in **`2 µs`** ($O(1)$), detects supersession via SHA-256 evidence fingerprint and refreshes automatically during `Sleep-Time Compute`, while `CARA` `DispositionProfile::auditor()` rejects unverified `AgentInferred` guesses that `explorer()` surfaces.
+  - **`Hyper-Extract` (`src/ingest/domain_extract.rs`, `src/model/spatial.rs`, `src/retrieval/filter.rs`):** Built-in & custom YAML templates emit true 5-ary and 3-ary hyperedges + WGS84 coordinates + hierarchical `eu-west/frankfurt` regions, verified by Haversine `geo_within(50.11,8.68,25) AND region==eu-west` filtering.
+  - **`graphrag-rs` (`src/graph/causal.rs`, `src/retrieval/hypergraph_ppr.rs`):** Allen-13 causal chain analyzer prunes backwards-in-time anachronistic hops (`pruned_anachronistic_hops == 1`), anchors chains to concrete `file:line` symbols, and `SignalEdgeWeights` (`causal_boost`) lifts `CodeCalls` targets above `WikiLink` distractors with zero regression at neutral `1.0`.
+  - **Persistence:** Schema `v15` JSON, WAL (`SyncSemanticCatalog`/`SyncMentalModels`), and `.awbin` binary snapshots round-trip `GeoLocation`, `SemanticCatalog`, and `MentalModelRegistry` losslessly.
 
 ## v31 → v32 (`v0.17.0` → `v0.18.0`): `Semantica` Decision Precedents / Allen-13 / Semi-Naive `Datalog`, `Graphiti` Focal Reranker & Edge `invalid_at`, `LlamaIndex` `AutoMerging` / `SentenceWindow` / `LongContextReorder`, and `pgContext` Exact ANN / `Facets` / `Scroll` (Track 41)
 

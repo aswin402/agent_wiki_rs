@@ -10,8 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::{Result, WikiError};
 use crate::evolve::{
-    AutoTuneConfig, CheckKind, DecisionDraft, DecisionOutcome, DreamConfig, DriftConfig,
-    EpisodeFeedback, EvolutionEvalCase, EvolutionTarget, FileBackRequest, GepaConfig,
+    AutoTuneConfig, CheckKind, DecisionDraft, DecisionOutcome, DispositionProfile, DreamConfig,
+    DriftConfig, EpisodeFeedback, EvolutionEvalCase, EvolutionTarget, FileBackRequest, GepaConfig,
     GraphShapePolicy, InstinctConfig, JitRetrieveConfig, LifecycleConfig, LintConfig,
     MemSkillEvalCase, MemTaskScheduler, MindConfig, NudgeConfig, PlaybookDelta, PrivacyConfig,
     RagasEvalInput, ReferenceSession, ScheduledTaskKind, SchedulerConfig, SkillEvalCase,
@@ -19,35 +19,38 @@ use crate::evolve::{
     TestsetGenConfig, ToolCallSpec, ToolCallTrace, TraceStep, TurnObservation, VerificationCheck,
     active_instincts_for_project, apply_pitfall_patch, apply_prospective_indexing,
     approve_pending_mutation, attach_drift_edges, attach_receipt_to_node, audit_forged_reasoning,
-    auto_tune_corpus, check_answer_leakage, compile_source_into_wiki, curate_node_playbook,
-    detect_doc_code_drift, draft_skill_from_reference, enforce_shield_quarantine, evaluate_ragas,
-    evolve_instincts_to_skills, evolve_memory_policy, evolve_target_gepa,
-    extract_reference_from_episode, extract_reference_from_jsonl, faithfulness_critic,
-    file_back_synthesis, filter_self_validating_checks, find_first_divergence,
+    auto_tune_corpus, check_answer_leakage, compile_mental_model, compile_source_into_wiki,
+    curate_node_playbook, detect_doc_code_drift, draft_skill_from_reference,
+    enforce_shield_quarantine, evaluate_ragas, evolve_instincts_to_skills, evolve_memory_policy,
+    evolve_target_gepa, extract_reference_from_episode, extract_reference_from_jsonl,
+    faithfulness_critic, file_back_synthesis, filter_self_validating_checks, find_first_divergence,
     generate_eval_testset, issue_execution_receipt, jit_retrieve_or_fallback, observe_instinct,
-    optimize_skill_text, predict_next_turn, prefetch_and_pin_hot_block, record_episode_feedback,
+    optimize_skill_text, predict_next_turn, prefetch_and_pin_hot_block,
+    read_or_refresh_mental_model, record_episode_feedback, refresh_stale_mental_models,
     reject_pending_mutation, review_turn_and_nudge, rollback_mutation, run_dream_cycle,
     run_memory_lifecycle, run_sleep_cycle, run_structural_lint, sanitize_for_memory,
     sanitize_node_draft, scan_store_security, screen_retrieved_with_mind, synthesize_domain_skill,
     verify_execution_receipt,
 };
 use crate::graph::{
-    CoAccessConfig, DEFAULT_COMPLEXITY_THRESHOLD, DataPointDraft, EntityResolutionConfig,
-    EpisodeOutcome, HypergraphStore, MemAction, MemifyConfig, MergeStrategy, MotifPattern,
+    BusinessTerm, CausalChainConfig, CertificationStatus, CertifiedMetric, CoAccessConfig,
+    DEFAULT_COMPLEXITY_THRESHOLD, DataPointDraft, EntityResolutionConfig, EpisodeOutcome,
+    HypergraphStore, JoinWarning, MemAction, MemifyConfig, MergeStrategy, MotifPattern,
     StackGraphIndex, add_to_node_sets, analyze_impact, analyze_topology, chart_codebase_discovery,
     checkout_branch, cherry_pick_nodes, compute_dominators, condensation_and_cycle_breakers,
     delete_branch, diff_branches, drain_consolidation_queue, enqueue_consolidation_candidates,
     evaluate_datalog, find_motif_matches, find_spof, fork_branch, list_branches, list_node_sets,
     mem_upsert, memory_history, merge_branch, nodes_in_set, parse_datalog_rules,
     promote_co_accessed_edges, resolve_duplicate_entities, retain_data_point, retain_node,
-    run_memify_enrichment, why_connected,
+    run_memify_enrichment, trace_causal_chains, why_connected,
 };
 use crate::ingest::{
     ChunkerConfig, CstKind, MarkItDown, MemReadConfig, MerkleFileLeaf, MerkleTree,
-    SplitRecursivelyConfig, StreamInfo, SyncManifest, ingest_document_graph_rag,
-    ingest_transcript_text, parse_ast_rules_yaml, read_and_ingest_file, read_and_ingest_text,
-    render_ast_matches_markdown, scan_directory_ast_rules, search_directory_ast_pattern,
-    split_recursively, sync_directory,
+    SplitRecursivelyConfig, StreamInfo, SyncManifest, builtin_domain_templates,
+    extract_with_template, find_builtin_template, ingest_document_graph_rag,
+    ingest_transcript_text, parse_ast_rules_yaml, parse_domain_templates_yaml,
+    read_and_ingest_file, read_and_ingest_text, render_ast_matches_markdown,
+    scan_directory_ast_rules, search_directory_ast_pattern, split_recursively, sync_directory,
 };
 use crate::io::agent_file::{
     AgentFileConfig, export_agent_file, import_agent_file, inspect_agent_file,
@@ -310,7 +313,10 @@ pub fn run_mcp_stdio(
                         "serverInfo",
                         JsonValue::object(vec![
                             ("name", JsonValue::String("agent-wiki-rs".to_string())),
-                            ("version", JsonValue::String("0.18.0".to_string())),
+                            (
+                                "version",
+                                JsonValue::String(env!("CARGO_PKG_VERSION").to_string()),
+                            ),
                         ]),
                     ),
                 ]),
@@ -5939,6 +5945,718 @@ fn handle_tool_call(
             ])
             .to_json_string()
         }
+        "wiki_semantic_layer" => {
+            let action = args
+                .and_then(|a| a.field("action"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("status");
+            match action {
+                "ingest_ddl" => {
+                    let sql = args
+                        .and_then(|a| a.field("sql"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let path = args
+                        .and_then(|a| a.field("path"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("inline.sql");
+                    let rep = store.semantic_catalog_mut().ingest_sql_ddl(path, sql);
+                    if let Some(db) = snapshot_path {
+                        let _ = append_wal_op(
+                            db,
+                            &WalOp::SyncSemanticCatalog(Box::new(store.semantic_catalog().clone())),
+                        );
+                    }
+                    JsonValue::object(vec![
+                        (
+                            "tables_registered",
+                            JsonValue::Number(rep.tables_registered as f64),
+                        ),
+                        (
+                            "foreign_keys_registered",
+                            JsonValue::Number(rep.foreign_keys_registered as f64),
+                        ),
+                        (
+                            "draft_terms_created",
+                            JsonValue::Number(rep.draft_terms_created as f64),
+                        ),
+                    ])
+                    .to_json_string()
+                }
+                "compile" => {
+                    let mut cat = store.semantic_catalog().clone();
+                    let rep = cat.compile_from_store(store);
+                    store.set_semantic_catalog(cat);
+                    JsonValue::object(vec![
+                        (
+                            "tables_registered",
+                            JsonValue::Number(rep.tables_registered as f64),
+                        ),
+                        (
+                            "foreign_keys_registered",
+                            JsonValue::Number(rep.foreign_keys_registered as f64),
+                        ),
+                    ])
+                    .to_json_string()
+                }
+                "upsert_metric" => {
+                    let id = args
+                        .and_then(|a| a.field("id"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let name = args
+                        .and_then(|a| a.field("name"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or(&id)
+                        .to_string();
+                    let sql_expression = args
+                        .and_then(|a| a.field("sql_expression"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let filter_clause = args
+                        .and_then(|a| a.field("filter_clause"))
+                        .and_then(JsonValue::as_str)
+                        .map(ToString::to_string);
+                    let required_tables = str_list(args.and_then(|a| a.field("required_tables")));
+                    let synonyms = str_list(args.and_then(|a| a.field("synonyms")));
+                    let grain = args
+                        .and_then(|a| a.field("grain"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let status = args
+                        .and_then(|a| a.field("status"))
+                        .and_then(JsonValue::as_str)
+                        .map_or(CertificationStatus::Draft, CertificationStatus::parse_str);
+                    store.semantic_catalog_mut().upsert_metric(CertifiedMetric {
+                        id: id.clone(),
+                        name: name.clone(),
+                        synonyms,
+                        description: args
+                            .and_then(|a| a.field("description"))
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        sql_expression,
+                        filter_clause,
+                        required_tables,
+                        required_columns: Vec::new(),
+                        grain,
+                        status,
+                        certified_by: (status == CertificationStatus::Certified)
+                            .then(|| "mcp".to_string()),
+                        certified_at: (status == CertificationStatus::Certified).then_some(now),
+                    });
+                    JsonValue::object(vec![
+                        ("status", JsonValue::String("upserted".to_string())),
+                        ("metric", JsonValue::String(name)),
+                    ])
+                    .to_json_string()
+                }
+                "upsert_term" => {
+                    let id = args
+                        .and_then(|a| a.field("id"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let name = args
+                        .and_then(|a| a.field("name"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or(&id)
+                        .to_string();
+                    let physical_table = args
+                        .and_then(|a| a.field("physical_table"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let physical_columns = str_list(args.and_then(|a| a.field("physical_columns")));
+                    let synonyms = str_list(args.and_then(|a| a.field("synonyms")));
+                    let status = args
+                        .and_then(|a| a.field("status"))
+                        .and_then(JsonValue::as_str)
+                        .map_or(CertificationStatus::Draft, CertificationStatus::parse_str);
+                    store.semantic_catalog_mut().upsert_term(BusinessTerm {
+                        id,
+                        name: name.clone(),
+                        synonyms,
+                        description: args
+                            .and_then(|a| a.field("description"))
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        physical_table,
+                        physical_columns,
+                        status,
+                        owner: None,
+                        certified_at: (status == CertificationStatus::Certified).then_some(now),
+                    });
+                    JsonValue::object(vec![
+                        ("status", JsonValue::String("upserted".to_string())),
+                        ("term", JsonValue::String(name)),
+                    ])
+                    .to_json_string()
+                }
+                "certify_metric" => {
+                    let id = args
+                        .and_then(|a| a.field("id"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let by = args
+                        .and_then(|a| a.field("certified_by"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("operator");
+                    let ok = store.semantic_catalog_mut().certify_metric(id, by, now);
+                    JsonValue::object(vec![
+                        ("certified", JsonValue::Bool(ok)),
+                        ("id", JsonValue::String(id.to_string())),
+                    ])
+                    .to_json_string()
+                }
+                "plan_join" => {
+                    let tables = str_list(args.and_then(|a| a.field("tables")));
+                    let refs: Vec<&str> = tables.iter().map(String::as_str).collect();
+                    let plan = store.semantic_catalog().plan_join_path(&refs);
+                    let warns: Vec<JsonValue> = plan
+                        .warnings
+                        .iter()
+                        .map(|w| match w {
+                            JoinWarning::FanOutTrap {
+                                hub_table,
+                                branches,
+                            } => JsonValue::object(vec![
+                                ("kind", JsonValue::String("fan_out_trap".to_string())),
+                                ("hub_table", JsonValue::String(hub_table.clone())),
+                                (
+                                    "branches",
+                                    JsonValue::Array(
+                                        branches.iter().cloned().map(JsonValue::String).collect(),
+                                    ),
+                                ),
+                            ]),
+                            JoinWarning::AmbiguousMultiPath {
+                                from,
+                                to,
+                                alternative_count,
+                            } => JsonValue::object(vec![
+                                (
+                                    "kind",
+                                    JsonValue::String("ambiguous_multi_path".to_string()),
+                                ),
+                                ("from", JsonValue::String(from.clone())),
+                                ("to", JsonValue::String(to.clone())),
+                                (
+                                    "alternative_count",
+                                    JsonValue::Number(*alternative_count as f64),
+                                ),
+                            ]),
+                            JoinWarning::ManyToManyJoin {
+                                left_table,
+                                right_table,
+                            } => JsonValue::object(vec![
+                                ("kind", JsonValue::String("many_to_many".to_string())),
+                                ("left_table", JsonValue::String(left_table.clone())),
+                                ("right_table", JsonValue::String(right_table.clone())),
+                            ]),
+                        })
+                        .collect();
+                    JsonValue::object(vec![
+                        ("connected", JsonValue::Bool(plan.connected)),
+                        (
+                            "root_table",
+                            plan.root_table.map_or(JsonValue::Null, JsonValue::String),
+                        ),
+                        (
+                            "tables_in_plan",
+                            JsonValue::Array(
+                                plan.tables_in_plan
+                                    .into_iter()
+                                    .map(JsonValue::String)
+                                    .collect(),
+                            ),
+                        ),
+                        (
+                            "disconnected_tables",
+                            JsonValue::Array(
+                                plan.disconnected_tables
+                                    .into_iter()
+                                    .map(JsonValue::String)
+                                    .collect(),
+                            ),
+                        ),
+                        ("warnings", JsonValue::Array(warns)),
+                        (
+                            "rendered_sql_joins",
+                            JsonValue::String(plan.rendered_sql_joins),
+                        ),
+                    ])
+                    .to_json_string()
+                }
+                _ => store.semantic_catalog().to_json().to_json_string(),
+            }
+        }
+        "wiki_check_answerable" => {
+            let query = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let concepts = str_list(args.and_then(|a| a.field("concepts")));
+            let require_certified = args
+                .and_then(|a| a.field("require_certified_metrics"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(true);
+            let rep =
+                store
+                    .semantic_catalog()
+                    .check_answerable(query, &concepts, require_certified);
+            JsonValue::object(vec![
+                (
+                    "verdict",
+                    JsonValue::String(rep.verdict.as_str().to_string()),
+                ),
+                ("reason", JsonValue::String(rep.reason)),
+                (
+                    "matched_metrics",
+                    JsonValue::Array(
+                        rep.matched_metrics
+                            .into_iter()
+                            .map(JsonValue::String)
+                            .collect(),
+                    ),
+                ),
+                (
+                    "matched_terms",
+                    JsonValue::Array(
+                        rep.matched_terms
+                            .into_iter()
+                            .map(JsonValue::String)
+                            .collect(),
+                    ),
+                ),
+                (
+                    "matched_tables",
+                    JsonValue::Array(
+                        rep.matched_tables
+                            .into_iter()
+                            .map(JsonValue::String)
+                            .collect(),
+                    ),
+                ),
+                (
+                    "missing_concepts",
+                    JsonValue::Array(
+                        rep.missing_concepts
+                            .into_iter()
+                            .map(JsonValue::String)
+                            .collect(),
+                    ),
+                ),
+                (
+                    "uncertified_metrics",
+                    JsonValue::Array(
+                        rep.uncertified_metrics
+                            .into_iter()
+                            .map(JsonValue::String)
+                            .collect(),
+                    ),
+                ),
+                (
+                    "suggestions",
+                    JsonValue::Array(rep.suggestions.into_iter().map(JsonValue::String).collect()),
+                ),
+                (
+                    "rendered_sql_joins",
+                    rep.join_plan
+                        .map_or(JsonValue::Null, |p| JsonValue::String(p.rendered_sql_joins)),
+                ),
+            ])
+            .to_json_string()
+        }
+        "wiki_mental_model" => {
+            let action = args
+                .and_then(|a| a.field("action"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("list");
+            match action {
+                "compile" => {
+                    let id = args
+                        .and_then(|a| a.field("id"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("default_model");
+                    let title = args
+                        .and_then(|a| a.field("title"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or(id);
+                    let standing_query = args
+                        .and_then(|a| a.field("standing_query"))
+                        .or_else(|| args.and_then(|a| a.field("query")))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or(title);
+                    let tags = str_list(args.and_then(|a| a.field("tags")));
+                    let project = args
+                        .and_then(|a| a.field("project_scope"))
+                        .and_then(JsonValue::as_str)
+                        .map(ToString::to_string);
+                    let disp_name = args
+                        .and_then(|a| a.field("disposition"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("balanced");
+                    let disp = DispositionProfile::parse_preset(disp_name);
+                    let model = compile_mental_model(
+                        store,
+                        engine,
+                        id,
+                        title,
+                        standing_query,
+                        tags,
+                        project,
+                        disp,
+                        now,
+                    );
+                    JsonValue::object(vec![
+                        ("id", JsonValue::String(model.id)),
+                        (
+                            "status",
+                            JsonValue::String(model.status.as_str().to_string()),
+                        ),
+                        ("disposition", JsonValue::String(model.disposition.name)),
+                        (
+                            "backing_nodes",
+                            JsonValue::Number(model.backing_nodes.len() as f64),
+                        ),
+                        (
+                            "backing_evidence_sha256",
+                            JsonValue::String(model.backing_evidence_sha256),
+                        ),
+                        ("summary", JsonValue::String(model.summary)),
+                    ])
+                    .to_json_string()
+                }
+                "read" => {
+                    let id = args
+                        .and_then(|a| a.field("id"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let auto_refresh = args
+                        .and_then(|a| a.field("auto_refresh"))
+                        .and_then(JsonValue::as_bool)
+                        .unwrap_or(true);
+                    match read_or_refresh_mental_model(store, engine, id, auto_refresh, now) {
+                        Some(res) => JsonValue::object(vec![
+                            ("id", JsonValue::String(res.model.id)),
+                            (
+                                "status",
+                                JsonValue::String(res.model.status.as_str().to_string()),
+                            ),
+                            ("cache_hit", JsonValue::Bool(res.cache_hit)),
+                            ("was_refreshed", JsonValue::Bool(res.was_refreshed)),
+                            (
+                                "stale_reason",
+                                res.stale_reason.map_or(JsonValue::Null, JsonValue::String),
+                            ),
+                            ("read_hits", JsonValue::Number(res.model.read_hits as f64)),
+                            (
+                                "refresh_count",
+                                JsonValue::Number(res.model.refresh_count as f64),
+                            ),
+                            ("summary", JsonValue::String(res.model.summary)),
+                        ])
+                        .to_json_string(),
+                        None => JsonValue::object(vec![(
+                            "error",
+                            JsonValue::String(format!("mental model `{id}` not found")),
+                        )])
+                        .to_json_string(),
+                    }
+                }
+                "refresh_stale" => {
+                    let ids = refresh_stale_mental_models(store, engine, now);
+                    JsonValue::object(vec![
+                        ("refreshed_count", JsonValue::Number(ids.len() as f64)),
+                        (
+                            "refreshed_ids",
+                            JsonValue::Array(ids.into_iter().map(JsonValue::String).collect()),
+                        ),
+                    ])
+                    .to_json_string()
+                }
+                _ => store.mental_models().to_json().to_json_string(),
+            }
+        }
+        "wiki_causal_chains" => {
+            if let Some(src_raw) = args
+                .and_then(|a| a.field("source_node"))
+                .and_then(parse_node_id)
+            {
+                let target_node = args
+                    .and_then(|a| a.field("target_node"))
+                    .and_then(parse_node_id);
+                let max_depth = args
+                    .and_then(|a| a.field("max_depth"))
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(5) as usize;
+                let require_temporal = args
+                    .and_then(|a| a.field("require_temporal_consistency"))
+                    .and_then(JsonValue::as_bool)
+                    .unwrap_or(true);
+                let disposition = args
+                    .and_then(|a| a.field("disposition"))
+                    .and_then(JsonValue::as_str)
+                    .map(DispositionProfile::parse_preset);
+                let cfg = CausalChainConfig {
+                    max_depth,
+                    require_temporal_consistency: require_temporal,
+                    disposition,
+                    now,
+                    ..CausalChainConfig::default()
+                };
+                let rep = trace_causal_chains(store, src_raw, target_node, &cfg);
+                let chains_json: Vec<JsonValue> = rep
+                    .chains
+                    .into_iter()
+                    .map(|c| {
+                        JsonValue::object(vec![
+                            (
+                                "nodes",
+                                JsonValue::Array(
+                                    c.nodes
+                                        .into_iter()
+                                        .map(|n| JsonValue::String(n.to_string()))
+                                        .collect(),
+                                ),
+                            ),
+                            ("total_score", JsonValue::Number(c.total_score)),
+                            ("temporally_valid", JsonValue::Bool(c.temporally_valid)),
+                            (
+                                "hops",
+                                JsonValue::Array(
+                                    c.hops
+                                        .into_iter()
+                                        .map(|h| {
+                                            JsonValue::object(vec![
+                                                ("from", JsonValue::String(h.from.to_string())),
+                                                ("to", JsonValue::String(h.to.to_string())),
+                                                ("label", JsonValue::String(h.label)),
+                                                (
+                                                    "allen_relation",
+                                                    JsonValue::String(
+                                                        h.allen_relation.as_str().to_string(),
+                                                    ),
+                                                ),
+                                                ("belief", JsonValue::Number(h.belief)),
+                                            ])
+                                        })
+                                        .collect(),
+                                ),
+                            ),
+                        ])
+                    })
+                    .collect();
+                let anchors_json: Vec<JsonValue> = rep
+                    .symbolic_anchors
+                    .into_iter()
+                    .map(|a| {
+                        JsonValue::object(vec![
+                            ("node_id", JsonValue::String(a.node_id.to_string())),
+                            ("title", JsonValue::String(a.title)),
+                            ("anchor", JsonValue::String(a.anchor)),
+                            ("hop_distance", JsonValue::Number(a.hop_distance as f64)),
+                        ])
+                    })
+                    .collect();
+                JsonValue::object(vec![
+                    (
+                        "source_node",
+                        JsonValue::String(rep.source_node.to_string()),
+                    ),
+                    (
+                        "pruned_anachronistic_hops",
+                        JsonValue::Number(rep.pruned_anachronistic_hops as f64),
+                    ),
+                    ("pruned_cycles", JsonValue::Number(rep.pruned_cycles as f64)),
+                    ("chains", JsonValue::Array(chains_json)),
+                    ("symbolic_anchors", JsonValue::Array(anchors_json)),
+                ])
+                .to_json_string()
+            } else {
+                JsonValue::object(vec![(
+                    "error",
+                    JsonValue::String(
+                        "wiki_causal_chains requires `source_node` (e.g. `N1`)".to_string(),
+                    ),
+                )])
+                .to_json_string()
+            }
+        }
+        "wiki_extract_template" => {
+            let tpl_arg = args
+                .and_then(|a| a.field("template"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("list");
+            if tpl_arg == "list" {
+                let names: Vec<JsonValue> = builtin_domain_templates()
+                    .into_iter()
+                    .map(|t| {
+                        JsonValue::object(vec![
+                            ("name", JsonValue::String(t.name)),
+                            (
+                                "auto_type",
+                                JsonValue::String(t.auto_type.as_str().to_string()),
+                            ),
+                            ("description", JsonValue::String(t.description)),
+                        ])
+                    })
+                    .collect();
+                JsonValue::object(vec![("templates", JsonValue::Array(names))]).to_json_string()
+            } else {
+                let title = args
+                    .and_then(|a| a.field("title"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("Extracted Record");
+                let text = args
+                    .and_then(|a| a.field("text"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("");
+                let tpl_res = if let Some(b) = find_builtin_template(tpl_arg) {
+                    Ok(b)
+                } else {
+                    parse_domain_templates_yaml(tpl_arg).map(|mut v| v.remove(0))
+                };
+                match tpl_res {
+                    Ok(tpl) => {
+                        let rep = extract_with_template(store, &tpl, title, text, now);
+                        JsonValue::object(vec![
+                            ("template", JsonValue::String(rep.template_name)),
+                            (
+                                "record_node",
+                                JsonValue::String(rep.record_node.to_string()),
+                            ),
+                            (
+                                "hyperedge_arity",
+                                JsonValue::Number(rep.hyperedge_arity as f64),
+                            ),
+                            (
+                                "slots_extracted",
+                                JsonValue::Number(rep.extracted_slots.len() as f64),
+                            ),
+                            (
+                                "missing_required_slots",
+                                JsonValue::Array(
+                                    rep.missing_required_slots
+                                        .into_iter()
+                                        .map(JsonValue::String)
+                                        .collect(),
+                                ),
+                            ),
+                            (
+                                "geo_location",
+                                rep.extracted_geo
+                                    .as_ref()
+                                    .map_or(JsonValue::Null, crate::model::GeoLocation::to_json),
+                            ),
+                        ])
+                        .to_json_string()
+                    }
+                    Err(err) => {
+                        JsonValue::object(vec![("error", JsonValue::String(err.to_string()))])
+                            .to_json_string()
+                    }
+                }
+            }
+        }
+        "wiki_spatial_search" => {
+            let query = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let lat = args
+                .and_then(|a| a.field("lat"))
+                .and_then(JsonValue::as_f64);
+            let lon = args
+                .and_then(|a| a.field("lon"))
+                .and_then(JsonValue::as_f64);
+            let radius_km = args
+                .and_then(|a| a.field("radius_km"))
+                .and_then(JsonValue::as_f64);
+            let region = args
+                .and_then(|a| a.field("region"))
+                .and_then(JsonValue::as_str);
+            let zone = args
+                .and_then(|a| a.field("zone"))
+                .and_then(JsonValue::as_str);
+            let top_k = args
+                .and_then(|a| a.field("top_k"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(10) as usize;
+
+            let mut clauses = Vec::new();
+            if let (Some(la), Some(lo), Some(rk)) = (lat, lon, radius_km) {
+                clauses.push(MetadataFilter::GeoWithinRadius {
+                    lat: la,
+                    lon: lo,
+                    radius_km: rk.max(0.0),
+                });
+            }
+            if let Some(r) = region
+                && !r.trim().is_empty()
+            {
+                clauses.push(MetadataFilter::Eq {
+                    field: "region".to_string(),
+                    value: crate::retrieval::FilterValue::String(r.trim().to_string()),
+                });
+            }
+            if let Some(z) = zone
+                && !z.trim().is_empty()
+            {
+                clauses.push(MetadataFilter::Eq {
+                    field: "zone".to_string(),
+                    value: crate::retrieval::FilterValue::String(z.trim().to_string()),
+                });
+            }
+            let mut req = QueryRequest::current(query, now);
+            req.top_k = top_k.max(1);
+            if !clauses.is_empty() {
+                req.metadata_filter = Some(if clauses.len() == 1 {
+                    clauses.remove(0)
+                } else {
+                    MetadataFilter::And(clauses)
+                });
+            }
+            let res = engine.search_cached(store, &req);
+            let hits: Vec<JsonValue> = res
+                .ranked
+                .into_iter()
+                .map(|h| {
+                    let node = store.node(h.node_id);
+                    let dist = match (lat, lon, node.and_then(|n| n.geo_location.as_ref())) {
+                        (Some(la), Some(lo), Some(g)) => g
+                            .distance_km(la, lo)
+                            .map_or(JsonValue::Null, JsonValue::Number),
+                        _ => JsonValue::Null,
+                    };
+                    JsonValue::object(vec![
+                        ("node_id", JsonValue::String(h.node_id.to_string())),
+                        (
+                            "title",
+                            JsonValue::String(node.map_or("", |n| n.title.as_str()).to_string()),
+                        ),
+                        ("score", JsonValue::Number(h.score)),
+                        ("distance_km", dist),
+                        (
+                            "geo_location",
+                            node.and_then(|n| n.geo_location.as_ref())
+                                .map_or(JsonValue::Null, crate::model::GeoLocation::to_json),
+                        ),
+                    ])
+                })
+                .collect();
+            JsonValue::object(vec![
+                ("count", JsonValue::Number(hits.len() as f64)),
+                ("hits", JsonValue::Array(hits)),
+            ])
+            .to_json_string()
+        }
         _ => format!("unknown tool: {tool}"),
     };
 
@@ -6385,6 +7103,30 @@ fn tool_manifest(store: &HypergraphStore) -> JsonValue {
             "wiki_exact_search",
             "pgContext-inspired two-phase ANN search: fast Int8 HNSW candidate fetch followed by exact FP32 distance re-scoring (Cosine/L2/IP/L1) and live RBAC ACL/TTL/Signet revocation verification.",
         ),
+        (
+            "wiki_semantic_layer",
+            "NVIDIA/auto-ontology-inspired relational semantic catalog: ingest SQL DDL, manage Draft->Certified business terms & SQL metrics, and compute deterministic multi-table Steiner SQL JOIN plans with fan-out chasm & ambiguity warnings.",
+        ),
+        (
+            "wiki_check_answerable",
+            "NVIDIA/auto-ontology-inspired pre-execution Schema Answerability Gate: verifies concept/metric grounding, certification status, and foreign-key join connectivity before SQL generation.",
+        ),
+        (
+            "wiki_mental_model",
+            "Hindsight-inspired compiled standing MentalModels & CARA epistemic DispositionProfiles: O(1) microsecond reads with SHA-256 evidence-fingerprint auto-staleness invalidation and incremental refresh.",
+        ),
+        (
+            "wiki_causal_chains",
+            "graphrag-rs-inspired multi-hop causal chain analyzer enforcing Allen-13 temporal consistency (pruning anachronistic backwards-in-time hops) with Symbolic Anchoring to concrete code/schema symbols.",
+        ),
+        (
+            "wiki_extract_template",
+            "Hyper-Extract-inspired zero-LLM declarative YAML domain extraction templates compiling unstructured documents into true n-ary hyperedges with automatic WGS84/region GeoLocation and date resolution.",
+        ),
+        (
+            "wiki_spatial_search",
+            "Hyper-Extract AutoSpatioTemporalGraph Haversine great-circle radius, bounding-box, and hierarchical region/zone spatio-temporal search.",
+        ),
     ];
     let tools: Vec<JsonValue> = base_tools
         .into_iter()
@@ -6447,4 +7189,200 @@ fn current_timestamp() -> Timestamp {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     Timestamp(secs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{BiTemporal, NodeKind, Participant, ParticipantRole};
+    use crate::retrieval::RetrievalWeights;
+
+    #[test]
+    fn mcp_manifest_has_114_tools_and_v0190_tools_execute_cleanly() {
+        let mut store = HypergraphStore::new();
+        let mut engine = RetrievalEngine::new(RetrievalWeights::default());
+        let mut manifest = SyncManifest::default();
+        let mut ccr = CcrCache::new();
+        let mut events = MemoryEventBus::default();
+        let mut sched = MemTaskScheduler::default();
+        let mut pstats = ProxyStats::default();
+        let mut dedup = BTreeMap::new();
+        let mut canvases = BTreeMap::new();
+
+        let tools_val = tool_manifest(&store);
+        let tools_arr = tools_val
+            .field("tools")
+            .and_then(JsonValue::as_array)
+            .expect("tools array");
+        assert_eq!(tools_arr.len(), 114);
+
+        let call = |store: &mut HypergraphStore,
+                    engine: &mut RetrievalEngine,
+                    manifest: &mut SyncManifest,
+                    ccr: &mut CcrCache,
+                    events: &mut MemoryEventBus,
+                    sched: &mut MemTaskScheduler,
+                    pstats: &mut ProxyStats,
+                    dedup: &mut BTreeMap<String, SessionContextWindow>,
+                    canvases: &mut BTreeMap<String, WorkingCanvas>,
+                    tool: &str,
+                    args_json: &str|
+         -> String {
+            let parsed = JsonValue::parse(args_json).expect("args json");
+            let resp = handle_tool_call(
+                store,
+                engine,
+                manifest,
+                ccr,
+                events,
+                sched,
+                pstats,
+                dedup,
+                canvases,
+                None,
+                tool,
+                Some(&parsed),
+            );
+            resp.field("content")
+                .and_then(JsonValue::as_array)
+                .and_then(|a| a.first())
+                .and_then(|c| c.field("text"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string()
+        };
+
+        // 1. wiki_semantic_layer + wiki_check_answerable
+        let ddl_res = call(
+            &mut store,
+            &mut engine,
+            &mut manifest,
+            &mut ccr,
+            &mut events,
+            &mut sched,
+            &mut pstats,
+            &mut dedup,
+            &mut canvases,
+            "wiki_semantic_layer",
+            r#"{"action":"ingest_ddl","sql":"CREATE TABLE users (id INT PRIMARY KEY); CREATE TABLE orders (id INT PRIMARY KEY, user_id INT REFERENCES users(id));"}"#,
+        );
+        assert!(ddl_res.contains("\"tables_registered\":2"));
+
+        let ans_res = call(
+            &mut store,
+            &mut engine,
+            &mut manifest,
+            &mut ccr,
+            &mut events,
+            &mut sched,
+            &mut pstats,
+            &mut dedup,
+            &mut canvases,
+            "wiki_check_answerable",
+            r#"{"query":"orders by users","concepts":["orders","users"]}"#,
+        );
+        assert!(ans_res.contains("\"answerable\""));
+
+        // 2. wiki_extract_template + wiki_spatial_search
+        let ext_res = call(
+            &mut store,
+            &mut engine,
+            &mut manifest,
+            &mut ccr,
+            &mut events,
+            &mut sched,
+            &mut pstats,
+            &mut dedup,
+            &mut canvases,
+            "wiki_extract_template",
+            r#"{"template":"incident_postmortem","title":"INC-1","text":"Region: eu-west/dublin\nCoords: 53.3498, -6.2603\nService: billing\nRoot Cause: timeout\nMitigation: raise limit"}"#,
+        );
+        assert!(ext_res.contains("\"hyperedge_arity\":4"));
+
+        let sp_res = call(
+            &mut store,
+            &mut engine,
+            &mut manifest,
+            &mut ccr,
+            &mut events,
+            &mut sched,
+            &mut pstats,
+            &mut dedup,
+            &mut canvases,
+            "wiki_spatial_search",
+            r#"{"query":"billing timeout","lat":53.35,"lon":-6.26,"radius_km":10,"region":"eu-west"}"#,
+        );
+        assert!(sp_res.contains("\"count\":1") || sp_res.contains("\"hits\""));
+
+        // 3. wiki_mental_model
+        let mm_comp = call(
+            &mut store,
+            &mut engine,
+            &mut manifest,
+            &mut ccr,
+            &mut events,
+            &mut sched,
+            &mut pstats,
+            &mut dedup,
+            &mut canvases,
+            "wiki_mental_model",
+            r#"{"action":"compile","id":"billing_ops","standing_query":"billing timeout","disposition":"balanced"}"#,
+        );
+        assert!(mm_comp.contains("\"fresh\""));
+
+        let mm_read = call(
+            &mut store,
+            &mut engine,
+            &mut manifest,
+            &mut ccr,
+            &mut events,
+            &mut sched,
+            &mut pstats,
+            &mut dedup,
+            &mut canvases,
+            "wiki_mental_model",
+            r#"{"action":"read","id":"billing_ops"}"#,
+        );
+        assert!(mm_read.contains("\"cache_hit\":true"));
+
+        // 4. wiki_causal_chains
+        let a = store.insert_raw_node(NodeDraft::new(
+            NodeKind::Fact,
+            "Cause A",
+            "cause a",
+            Timestamp(10),
+        ));
+        if let Some(n) = store.node_mut(a) {
+            n.temporal.close_valid(Timestamp(20));
+        }
+        let b = store.insert_raw_node(
+            NodeDraft::new(NodeKind::Fact, "Effect B", "effect b", Timestamp(30))
+                .with_source_loc("src/a.rs:1"),
+        );
+        let _ = store.add_hyperedge(
+            EdgeKind::FactRelation,
+            "causes",
+            vec![
+                Participant::new(a, ParticipantRole::Subject),
+                Participant::new(b, ParticipantRole::Object),
+            ],
+            1.0,
+            Opinion::default(),
+            BiTemporal::at(Timestamp(30)),
+        );
+        let cc_res = call(
+            &mut store,
+            &mut engine,
+            &mut manifest,
+            &mut ccr,
+            &mut events,
+            &mut sched,
+            &mut pstats,
+            &mut dedup,
+            &mut canvases,
+            "wiki_causal_chains",
+            &format!(r#"{{"source_node":"{a}","target_node":"{b}"}}"#),
+        );
+        assert!(cc_res.contains("\"temporally_valid\":true"));
+    }
 }

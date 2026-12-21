@@ -3,6 +3,7 @@
 pub mod algo;
 pub mod belief_revision;
 pub mod branch;
+pub mod causal;
 pub mod charts;
 pub mod co_access;
 pub mod communities;
@@ -10,6 +11,7 @@ pub mod datalog;
 pub mod entity_resolution;
 pub mod motif;
 pub mod nodeset;
+pub mod semantic_layer;
 pub mod stack_graph;
 pub mod store;
 pub mod topology;
@@ -29,6 +31,10 @@ pub use branch::{
     BranchDiffReport, BranchInfo, BranchMergeReport, BranchRegistry, BranchSnapshot,
     CherryPickReport, MergeStrategy, checkout_branch, cherry_pick_nodes, delete_branch,
     diff_branches, fork_branch, list_branches, merge_branch, node_branch_fingerprint,
+};
+pub use causal::{
+    CausalAnalysisReport, CausalChain, CausalChainConfig, CausalHop, SymbolicAnchor,
+    find_symbolic_anchors, is_temporally_causal_relation, trace_causal_chains,
 };
 pub use charts::{
     BackingFileHash, ChartAskResult, ChartHit, ChartIntegrity, ChartRegistry, NavChart,
@@ -59,6 +65,11 @@ pub use nodeset::{
     NodeSetSummary, add_to_node_sets, canonicalize_node_set_name, ensure_node_set,
     find_node_set_anchor, is_node_set_anchor, list_node_sets, matches_node_set_filter,
     node_sets_of, nodes_in_set, retain_data_point, run_memify_enrichment,
+};
+pub use semantic_layer::{
+    AnswerabilityReport, AnswerabilityVerdict, BusinessTerm, CertificationStatus, CertifiedMetric,
+    ColumnMeta, ForeignKeyEdge, JoinCardinality, JoinPathPlan, JoinStep, JoinWarning,
+    SemanticCatalog, SemanticIngestReport, TableSchemaRecord,
 };
 pub use stack_graph::{
     FileImportBinding, FileStackGraph, PartialPath, ResolvedDefinition, ResolvedReference, SgEdge,

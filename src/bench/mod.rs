@@ -1,4 +1,4 @@
-//! Forty-one-track comparative benchmark suite evaluating baselines vs `AgentWiki`.
+//! Forty-two-track comparative benchmark suite evaluating baselines vs `AgentWiki`.
 
 pub mod baselines;
 pub mod datasets;
@@ -6,12 +6,13 @@ pub mod runner;
 
 pub use runner::{
     AdversarialOsContextStressSummary, AlgorithmicPurificationV070Summary,
-    AutonomousLoopScaleSummary, BenchmarkSummary, BlocksVfsTrajectorySummary, C4CodeWikiSummary,
-    CapnHeadroomOkfMemosV0140Summary, CocoCogneeLettaV0150Summary, CodeLintFileBackSummary,
-    DeepResearchWikiSummary, DoxOkfInteropSummary, EccInstinctShieldSummary,
-    FourBitNeuralFrontierSummary, HeadroomCompressCacheSummary, HybridGraphRagSummary,
-    IweTencentOpenKbV0160Summary, LeannMarkItDownV090Summary, LifelongSelfImprovementSummary,
-    LiveAbExternalBenchSummary, Mem0SedimentAxonioV0130Summary, OntologyRouterCubeSchedulerSummary,
+    AutoOntologyHindsightHyperGraphV0190Summary, AutonomousLoopScaleSummary, BenchmarkSummary,
+    BlocksVfsTrajectorySummary, C4CodeWikiSummary, CapnHeadroomOkfMemosV0140Summary,
+    CocoCogneeLettaV0150Summary, CodeLintFileBackSummary, DeepResearchWikiSummary,
+    DoxOkfInteropSummary, EccInstinctShieldSummary, FourBitNeuralFrontierSummary,
+    HeadroomCompressCacheSummary, HybridGraphRagSummary, IweTencentOpenKbV0160Summary,
+    LeannMarkItDownV090Summary, LifelongSelfImprovementSummary, LiveAbExternalBenchSummary,
+    Mem0SedimentAxonioV0130Summary, OntologyRouterCubeSchedulerSummary,
     OpenVikingGraphRagV060Summary, OpsSideChannelEvalSummary, ProductionFrontierV050Summary,
     RagasGraphRagRsV080Summary, SecuritySpeedFrontierV0170Summary,
     SemanticaLlamaPgGraphitiV0180Summary, SignetDistillPrivacyTimelineV0110Summary,

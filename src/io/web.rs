@@ -15,11 +15,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::AgentWiki;
 use crate::error::Result;
 use crate::evolve::{
-    AutoTuneConfig, DriftConfig, GraphShapePolicy, JitRetrieveConfig, LifecycleConfig, LintConfig,
-    MemSkillEvalCase, MindConfig, PrivacyConfig, SkillFactoryConfig, TestsetGenConfig,
+    AutoTuneConfig, DispositionProfile, DriftConfig, GraphShapePolicy, JitRetrieveConfig,
+    LifecycleConfig, LintConfig, MemSkillEvalCase, MindConfig, PrivacyConfig, SkillFactoryConfig,
+    TestsetGenConfig,
 };
-use crate::graph::{CommunityConfig, MemifyConfig, StackGraphIndex};
-use crate::ingest::{CstKind, MemReadConfig};
+use crate::graph::{CausalChainConfig, CommunityConfig, MemifyConfig, StackGraphIndex};
+use crate::ingest::{CstKind, MemReadConfig, builtin_domain_templates};
 use crate::io::crypto_log::{hash_to_hex, sha256};
 use crate::io::dox::lint_store_dox_contracts;
 use crate::io::json::JsonValue;
@@ -2384,6 +2385,216 @@ fn handle_http_request_inner(wiki: &mut AgentWiki, raw_path: &str, now: Timestam
                             .collect(),
                     ),
                 ),
+            ]))
+        }
+        "/api/semantic-layer" => {
+            if let Some(tables_raw) = query_param(query_str, "tables") {
+                let tables: Vec<String> = tables_raw
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let refs: Vec<&str> = tables.iter().map(String::as_str).collect();
+                let plan = wiki.plan_sql_join_path(&refs);
+                HttpResponse::json(&JsonValue::object(vec![
+                    ("connected", JsonValue::Bool(plan.connected)),
+                    (
+                        "root_table",
+                        plan.root_table.map_or(JsonValue::Null, JsonValue::String),
+                    ),
+                    (
+                        "tables_in_plan",
+                        JsonValue::Array(
+                            plan.tables_in_plan
+                                .into_iter()
+                                .map(JsonValue::String)
+                                .collect(),
+                        ),
+                    ),
+                    (
+                        "disconnected_tables",
+                        JsonValue::Array(
+                            plan.disconnected_tables
+                                .into_iter()
+                                .map(JsonValue::String)
+                                .collect(),
+                        ),
+                    ),
+                    ("warnings", JsonValue::Number(plan.warnings.len() as f64)),
+                    (
+                        "rendered_sql_joins",
+                        JsonValue::String(plan.rendered_sql_joins),
+                    ),
+                ]))
+            } else {
+                HttpResponse::json(&wiki.store.semantic_catalog().to_json())
+            }
+        }
+        "/api/answerable" => {
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let concepts: Vec<String> = query_param(query_str, "concepts").map_or_default(|c| {
+                c.split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            });
+            let req_cert = query_param(query_str, "certified").is_none_or(|v| v != "false");
+            let rep = wiki.check_schema_answerable(&q, &concepts, req_cert);
+            HttpResponse::json(&JsonValue::object(vec![
+                (
+                    "verdict",
+                    JsonValue::String(rep.verdict.as_str().to_string()),
+                ),
+                ("reason", JsonValue::String(rep.reason)),
+                (
+                    "matched_metrics",
+                    JsonValue::Array(
+                        rep.matched_metrics
+                            .into_iter()
+                            .map(JsonValue::String)
+                            .collect(),
+                    ),
+                ),
+                (
+                    "matched_tables",
+                    JsonValue::Array(
+                        rep.matched_tables
+                            .into_iter()
+                            .map(JsonValue::String)
+                            .collect(),
+                    ),
+                ),
+                (
+                    "missing_concepts",
+                    JsonValue::Array(
+                        rep.missing_concepts
+                            .into_iter()
+                            .map(JsonValue::String)
+                            .collect(),
+                    ),
+                ),
+                (
+                    "suggestions",
+                    JsonValue::Array(rep.suggestions.into_iter().map(JsonValue::String).collect()),
+                ),
+            ]))
+        }
+        "/api/mental-models" => {
+            if let Some(id) = query_param(query_str, "id") {
+                match wiki.read_mental_model(&id, true, now) {
+                    Some(res) => HttpResponse::json(&JsonValue::object(vec![
+                        ("id", JsonValue::String(res.model.id)),
+                        (
+                            "status",
+                            JsonValue::String(res.model.status.as_str().to_string()),
+                        ),
+                        ("cache_hit", JsonValue::Bool(res.cache_hit)),
+                        ("was_refreshed", JsonValue::Bool(res.was_refreshed)),
+                        ("summary", JsonValue::String(res.model.summary)),
+                    ])),
+                    None => HttpResponse::not_found("Mental model not found"),
+                }
+            } else {
+                HttpResponse::json(&wiki.store.mental_models().to_json())
+            }
+        }
+        "/api/causal-chains" => {
+            let src = query_param(query_str, "from")
+                .and_then(|s| s.trim_start_matches(['n', 'N']).parse::<u64>().ok())
+                .map(NodeId);
+            let dst = query_param(query_str, "to")
+                .and_then(|s| s.trim_start_matches(['n', 'N']).parse::<u64>().ok())
+                .map(NodeId);
+            let max_depth = query_param(query_str, "depth")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(5);
+            let disp =
+                query_param(query_str, "disposition").map(|d| DispositionProfile::parse_preset(&d));
+            match src {
+                Some(src_id) => {
+                    let cfg = CausalChainConfig {
+                        max_depth,
+                        disposition: disp,
+                        now,
+                        ..CausalChainConfig::default()
+                    };
+                    let rep = wiki.trace_causal_chains(src_id, dst, &cfg);
+                    HttpResponse::json(&JsonValue::object(vec![
+                        (
+                            "source_node",
+                            JsonValue::String(rep.source_node.to_string()),
+                        ),
+                        ("chain_count", JsonValue::Number(rep.chains.len() as f64)),
+                        (
+                            "pruned_anachronistic_hops",
+                            JsonValue::Number(rep.pruned_anachronistic_hops as f64),
+                        ),
+                        (
+                            "symbolic_anchors",
+                            JsonValue::Number(rep.symbolic_anchors.len() as f64),
+                        ),
+                    ]))
+                }
+                None => HttpResponse::not_found("Specify ?from=N1"),
+            }
+        }
+        "/api/extract-template" => {
+            let list: Vec<JsonValue> = builtin_domain_templates()
+                .into_iter()
+                .map(|t| {
+                    JsonValue::object(vec![
+                        ("name", JsonValue::String(t.name)),
+                        (
+                            "auto_type",
+                            JsonValue::String(t.auto_type.as_str().to_string()),
+                        ),
+                        ("description", JsonValue::String(t.description)),
+                    ])
+                })
+                .collect();
+            HttpResponse::json(&JsonValue::object(vec![(
+                "templates",
+                JsonValue::Array(list),
+            )]))
+        }
+        "/api/spatial" => {
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let lat = query_param(query_str, "lat").and_then(|s| s.parse::<f64>().ok());
+            let lon = query_param(query_str, "lon").and_then(|s| s.parse::<f64>().ok());
+            let radius = query_param(query_str, "radius_km").and_then(|s| s.parse::<f64>().ok());
+            let region = query_param(query_str, "region");
+            let zone = query_param(query_str, "zone");
+            let top_k = query_param(query_str, "top_k")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(10);
+            let res = wiki.search_spatial(
+                &q,
+                lat,
+                lon,
+                radius,
+                region.as_deref(),
+                zone.as_deref(),
+                top_k,
+                now,
+            );
+            let hits: Vec<JsonValue> = res
+                .ranked
+                .into_iter()
+                .map(|h| {
+                    let node = wiki.store.node(h.node_id);
+                    JsonValue::object(vec![
+                        ("node_id", JsonValue::String(h.node_id.to_string())),
+                        (
+                            "title",
+                            JsonValue::String(node.map_or("", |n| n.title.as_str()).to_string()),
+                        ),
+                        ("score", JsonValue::Number(h.score)),
+                    ])
+                })
+                .collect();
+            HttpResponse::json(&JsonValue::object(vec![
+                ("count", JsonValue::Number(hits.len() as f64)),
+                ("hits", JsonValue::Array(hits)),
             ]))
         }
         "/api/graph" => {

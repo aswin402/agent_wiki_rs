@@ -116,6 +116,26 @@ pub enum MetadataFilter {
         /// Target field name.
         field: String,
     },
+    /// Spatial predicate: node's [`crate::model::GeoLocation`] lies within `radius_km` of `(lat, lon)`.
+    GeoWithinRadius {
+        /// Center WGS84 latitude in degrees.
+        lat: f64,
+        /// Center WGS84 longitude in degrees.
+        lon: f64,
+        /// Inclusive radius in kilometers (Haversine great-circle distance).
+        radius_km: f64,
+    },
+    /// Spatial predicate: node's [`crate::model::GeoLocation`] lies inside a WGS84 bounding box.
+    GeoInBbox {
+        /// Minimum latitude in degrees.
+        min_lat: f64,
+        /// Minimum longitude in degrees.
+        min_lon: f64,
+        /// Maximum latitude in degrees.
+        max_lat: f64,
+        /// Maximum longitude in degrees.
+        max_lon: f64,
+    },
     /// Logical conjunction of child filters (empty = `true`).
     And(Vec<Self>),
     /// Logical disjunction of child filters (empty = `false`).
@@ -166,6 +186,24 @@ impl MetadataFilter {
                         || extract_number(node, field).is_some()
                 }
             }
+            Self::GeoWithinRadius {
+                lat,
+                lon,
+                radius_km,
+            } => node
+                .geo_location
+                .as_ref()
+                .and_then(|g| g.distance_km(*lat, *lon))
+                .is_some_and(|d| d <= *radius_km),
+            Self::GeoInBbox {
+                min_lat,
+                min_lon,
+                max_lat,
+                max_lon,
+            } => node
+                .geo_location
+                .as_ref()
+                .is_some_and(|g| g.in_bbox(*min_lat, *min_lon, *max_lat, *max_lon)),
             Self::And(children) => children.iter().all(|c| c.matches(node)),
             Self::Or(children) => children.iter().any(|c| c.matches(node)),
             Self::Not(inner) => !inner.matches(node),
@@ -243,6 +281,59 @@ impl MetadataFilter {
                 }
                 "not" => {
                     clauses.push(Self::Not(Box::new(Self::from_json(v)?)));
+                }
+                "geo_within" | "near" => {
+                    let lat = v.field("lat").and_then(JsonValue::as_f64).ok_or_else(|| {
+                        WikiError::Parse("`geo_within` requires numeric `lat`".to_string())
+                    })?;
+                    let lon = v.field("lon").and_then(JsonValue::as_f64).ok_or_else(|| {
+                        WikiError::Parse("`geo_within` requires numeric `lon`".to_string())
+                    })?;
+                    let radius_km = v
+                        .field("radius_km")
+                        .and_then(JsonValue::as_f64)
+                        .ok_or_else(|| {
+                            WikiError::Parse(
+                                "`geo_within` requires numeric `radius_km`".to_string(),
+                            )
+                        })?;
+                    clauses.push(Self::GeoWithinRadius {
+                        lat,
+                        lon,
+                        radius_km: radius_km.max(0.0),
+                    });
+                }
+                "geo_bbox" => {
+                    let min_lat =
+                        v.field("min_lat")
+                            .and_then(JsonValue::as_f64)
+                            .ok_or_else(|| {
+                                WikiError::Parse("`geo_bbox` requires `min_lat`".to_string())
+                            })?;
+                    let min_lon =
+                        v.field("min_lon")
+                            .and_then(JsonValue::as_f64)
+                            .ok_or_else(|| {
+                                WikiError::Parse("`geo_bbox` requires `min_lon`".to_string())
+                            })?;
+                    let max_lat =
+                        v.field("max_lat")
+                            .and_then(JsonValue::as_f64)
+                            .ok_or_else(|| {
+                                WikiError::Parse("`geo_bbox` requires `max_lat`".to_string())
+                            })?;
+                    let max_lon =
+                        v.field("max_lon")
+                            .and_then(JsonValue::as_f64)
+                            .ok_or_else(|| {
+                                WikiError::Parse("`geo_bbox` requires `max_lon`".to_string())
+                            })?;
+                    clauses.push(Self::GeoInBbox {
+                        min_lat,
+                        min_lon,
+                        max_lat,
+                        max_lon,
+                    });
                 }
                 _ => {
                     if let JsonValue::Object(op_map) = v {
@@ -332,6 +423,24 @@ impl MetadataFilter {
             Self::Exists { field } => {
                 let _ = write!(out, "exists({})", field.to_ascii_lowercase());
             }
+            Self::GeoWithinRadius {
+                lat,
+                lon,
+                radius_km,
+            } => {
+                let _ = write!(out, "geo_within({lat:.6},{lon:.6},{radius_km:.6})");
+            }
+            Self::GeoInBbox {
+                min_lat,
+                min_lon,
+                max_lat,
+                max_lon,
+            } => {
+                let _ = write!(
+                    out,
+                    "geo_bbox({min_lat:.6},{min_lon:.6},{max_lat:.6},{max_lon:.6})"
+                );
+            }
             Self::And(children) => {
                 out.push_str("and(");
                 for (i, c) in children.iter().enumerate() {
@@ -382,6 +491,13 @@ fn eval_eq(node: &Node, field: &str, value: &FilterValue) -> bool {
         let target = normalize_ext(&value.as_str_owned());
         return extract_extension(node).is_some_and(|e| e == target);
     }
+    if field.eq_ignore_ascii_case("region") || field.eq_ignore_ascii_case("geo.region") {
+        let target = value.as_str_owned();
+        return node
+            .geo_location
+            .as_ref()
+            .is_some_and(|g| g.matches_region(&target));
+    }
     if let FilterValue::Bool(expected) = value {
         return extract_bool(node, field) == Some(*expected);
     }
@@ -415,6 +531,8 @@ fn extract_string(node: &Node, field: &str) -> Option<String> {
         "ext" | "file_extension" => extract_extension(node),
         "okf_type" => node.okf_type.clone(),
         "resource_uri" => node.resource_uri.clone(),
+        "region" | "geo.region" => node.geo_location.as_ref().and_then(|g| g.region.clone()),
+        "zone" | "geo.zone" => node.geo_location.as_ref().and_then(|g| g.zone.clone()),
         _ => {
             let meta_key = low.strip_prefix("meta.").unwrap_or(field.trim());
             node.extra_frontmatter
@@ -439,6 +557,8 @@ fn extract_number(node: &Node, field: &str) -> Option<f64> {
         "tokens" | "l2_tokens" => Some(node.content.tokens_l2 as f64),
         "valid_from" => Some(node.temporal.valid_from.raw() as f64),
         "tx_from" => Some(node.temporal.tx_from.raw() as f64),
+        "lat" | "geo.lat" => node.geo_location.as_ref().and_then(|g| g.lat),
+        "lon" | "geo.lon" => node.geo_location.as_ref().and_then(|g| g.lon),
         _ => extract_string(node, field).and_then(|s| s.trim().parse::<f64>().ok()),
     }
 }
@@ -742,6 +862,25 @@ impl ExprParser {
                 field: unquote(&field),
             });
         }
+        if (first.eq_ignore_ascii_case("geo_within") || first.eq_ignore_ascii_case("near"))
+            && self.peek() == Some("(")
+        {
+            let nums = self.parse_number_tuple(3, &first)?;
+            return Ok(MetadataFilter::GeoWithinRadius {
+                lat: nums[0],
+                lon: nums[1],
+                radius_km: nums[2].max(0.0),
+            });
+        }
+        if first.eq_ignore_ascii_case("geo_bbox") && self.peek() == Some("(") {
+            let nums = self.parse_number_tuple(4, &first)?;
+            return Ok(MetadataFilter::GeoInBbox {
+                min_lat: nums[0],
+                min_lon: nums[1],
+                max_lat: nums[2],
+                max_lon: nums[3],
+            });
+        }
         let field = unquote(&first);
         let op = self
             .next()
@@ -795,6 +934,38 @@ impl ExprParser {
             }),
             _ => Err(WikiError::Parse(format!("unknown filter operator `{op}`"))),
         }
+    }
+
+    fn parse_number_tuple(&mut self, expected: usize, fn_name: &str) -> Result<Vec<f64>> {
+        if self.peek() != Some("(") {
+            return Err(WikiError::Parse(format!("expected `(` after `{fn_name}`")));
+        }
+        self.pos += 1;
+        let mut nums = Vec::with_capacity(expected);
+        while let Some(tok) = self.peek() {
+            if tok == ")" {
+                self.pos += 1;
+                break;
+            }
+            if tok == "," {
+                self.pos += 1;
+                continue;
+            }
+            let item = self.next().unwrap_or_default();
+            let val = item.parse::<f64>().map_err(|_| {
+                WikiError::Parse(format!(
+                    "numeric argument expected in `{fn_name}(...)`, got `{item}`"
+                ))
+            })?;
+            nums.push(val);
+        }
+        if nums.len() != expected {
+            return Err(WikiError::Parse(format!(
+                "`{fn_name}` expects {expected} numeric arguments, got {}",
+                nums.len()
+            )));
+        }
+        Ok(nums)
     }
 
     fn parse_value_list(&mut self) -> Result<Vec<FilterValue>> {

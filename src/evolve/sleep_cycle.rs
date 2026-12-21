@@ -20,12 +20,14 @@ use crate::evolve::evolution_archive::{
 use crate::evolve::instincts::{
     InstinctConfig, decay_and_prune_instincts, evolve_instincts_to_skills,
 };
+use crate::evolve::mental_models::refresh_stale_mental_models;
 use crate::evolve::nudge::{NudgeConfig, SkillLifecycleReport, sweep_stale_skills};
 use crate::evolve::scheduler::{SchedulerConfig, prefetch_and_pin_hot_block};
 use crate::evolve::shield::{ShieldReport, enforce_shield_quarantine};
 use crate::evolve::user_model::{DialecticSyncReport, sync_dialectic_blocks};
 use crate::graph::{EpisodeOutcome, HypergraphStore};
 use crate::model::{NodeId, NodeKind, Timestamp};
+use crate::retrieval::{RetrievalEngine, RetrievalWeights};
 
 /// Optional targeted optimization job queued into a [`SleepCycleConfig`].
 #[derive(Debug, Clone)]
@@ -99,7 +101,9 @@ pub struct SleepCycleReport {
     pub dream: DreamReport,
     /// Phase 6A: Number of next-turn hot candidates pre-warmed into RAM.
     pub hot_candidates_prewarmed: usize,
-    /// Phase 6B: Cryptographic hash-chain integrity check on [`crate::evolve::EvolutionLedger`].
+    /// Phase 6B: Number of stale standing `MentalModel`s incrementally refreshed offline.
+    pub mental_models_refreshed: usize,
+    /// Phase 6C: Cryptographic hash-chain integrity check on [`crate::evolve::EvolutionLedger`].
     pub ledger_chain_valid: bool,
     /// Total mutations currently recorded in the ledger.
     pub ledger_total_mutations: usize,
@@ -276,6 +280,14 @@ pub fn run_sleep_cycle(
         }
     }
 
+    // Phase 6B: Incrementally refresh stale standing `MentalModel`s offline!
+    let mental_models_refreshed = if store.mental_models().is_empty() {
+        0
+    } else {
+        let mut engine = RetrievalEngine::new(RetrievalWeights::default());
+        refresh_stale_mental_models(store, &mut engine, now).len()
+    };
+
     let ledger_chain_valid = store.evolution_ledger().verify_chain();
     let ledger_total_mutations = store.evolution_ledger().len();
     store.record_log(
@@ -305,6 +317,7 @@ pub fn run_sleep_cycle(
         dialectic_sync,
         dream,
         hot_candidates_prewarmed,
+        mental_models_refreshed,
         ledger_chain_valid,
         ledger_total_mutations,
     })

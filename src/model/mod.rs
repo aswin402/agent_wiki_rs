@@ -6,6 +6,7 @@ pub mod edge;
 pub mod id;
 pub mod node;
 pub mod ontology;
+pub mod spatial;
 pub mod teams;
 pub mod temporal;
 
@@ -21,5 +22,6 @@ pub use node::{
     Node, NodeDraft, NodeKind, NodeStatus, ResolutionTier, RoutingMode, TierContent,
 };
 pub use ontology::{AllowedRelation, OntologySchema, OntologyType, OntologyViolation};
+pub use spatial::{GeoLocation, haversine_km};
 pub use teams::{FixedAssetBinding, TeamRecord, TeamRegistry, TeamRole};
 pub use temporal::{AllenRelation, BiTemporal, TemporalQuery, allen_relation_endpoints};

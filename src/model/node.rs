@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::model::{BiTemporal, NodeId, Opinion, SourceTrust, Timestamp};
+use crate::model::{BiTemporal, GeoLocation, NodeId, Opinion, SourceTrust, Timestamp};
 
 /// Default ACT-R base-level forgetting exponent `d = 0.5`.
 const DEFAULT_ACTR_DECAY: f64 = 0.5;
@@ -788,6 +788,8 @@ pub struct Node {
     /// Optional `Cognee` `DataPoint` field-selective indexing whitelist (`extra_frontmatter` keys
     /// indexed into BM25+/trigrams; empty = index standard title/digest/body fields).
     pub index_fields: Vec<String>,
+    /// Optional `Hyper-Extract` spatio-temporal coordinate / hierarchical region scope (`AutoSpatioTemporalGraph`).
+    pub geo_location: Option<GeoLocation>,
     /// Monotonic version counter incremented on revision/refinement.
     pub version: u32,
 }
@@ -870,6 +872,8 @@ pub struct NodeDraft {
     pub memory_tier: MemoryTier,
     /// Optional `Cognee` `DataPoint` field-selective indexing whitelist.
     pub index_fields: Vec<String>,
+    /// Optional spatio-temporal coordinate / hierarchical region scope (`AutoSpatioTemporalGraph`).
+    pub geo_location: Option<GeoLocation>,
 }
 
 impl NodeDraft {
@@ -909,7 +913,16 @@ impl NodeDraft {
             custom_category: None,
             memory_tier: MemoryTier::LongTermL2,
             index_fields: Vec::new(),
+            geo_location: None,
         }
+    }
+
+    /// Attaches optional WGS84 coordinates and/or hierarchical region/zone spatial scope
+    /// (`Hyper-Extract` `AutoSpatioTemporalGraph`).
+    #[must_use]
+    pub fn with_geo_location(mut self, geo: GeoLocation) -> Self {
+        self.geo_location = if geo.is_empty() { None } else { Some(geo) };
+        self
     }
 
     /// Declares explicit `Cognee` `DataPoint` `index_fields` so only whitelisted structured

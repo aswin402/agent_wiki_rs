@@ -8,25 +8,26 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use agent_wiki_rs::AgentWiki;
 use agent_wiki_rs::evolve::{
-    AbEvalConfig, AutoTuneConfig, CheckKind, DecisionDraft, DecisionOutcome, DistillConfig,
-    DreamConfig, DriftConfig, FileBackRequest, GraphShapePolicy, InstinctConfig, JitRetrieveConfig,
-    LifecycleConfig, LintConfig, LiveAbConfig, MemSkillEvalCase, MindConfig, PrivacyConfig,
-    RagasEvalInput, ReferenceSession, SchedulerConfig, SkillEvalCase, SkillFactoryConfig,
-    SkillOptConfig, SleepCycleConfig, SubprocessDistillConfig, TestsetGenConfig, TraceStep,
-    VerificationCheck, accept_distilled_skill, active_instincts_for_project, check_answer_leakage,
-    draft_skill_from_reference, extract_reference_from_episode, extract_reference_from_jsonl,
-    filter_self_validating_checks, parse_eval_suite_json, parse_live_ab_manifest_json,
-    parse_paired_observations_json, parse_swebench_tasks_json, run_subprocess_distillation_loop,
-    sanitize_node_draft,
+    AbEvalConfig, AutoTuneConfig, CheckKind, DecisionDraft, DecisionOutcome, DispositionProfile,
+    DistillConfig, DreamConfig, DriftConfig, FileBackRequest, GraphShapePolicy, InstinctConfig,
+    JitRetrieveConfig, LifecycleConfig, LintConfig, LiveAbConfig, MemSkillEvalCase, MindConfig,
+    PrivacyConfig, RagasEvalInput, ReferenceSession, SchedulerConfig, SkillEvalCase,
+    SkillFactoryConfig, SkillOptConfig, SleepCycleConfig, SubprocessDistillConfig,
+    TestsetGenConfig, TraceStep, VerificationCheck, accept_distilled_skill,
+    active_instincts_for_project, check_answer_leakage, draft_skill_from_reference,
+    extract_reference_from_episode, extract_reference_from_jsonl, filter_self_validating_checks,
+    parse_eval_suite_json, parse_live_ab_manifest_json, parse_paired_observations_json,
+    parse_swebench_tasks_json, run_subprocess_distillation_loop, sanitize_node_draft,
 };
 use agent_wiki_rs::graph::{
-    CoAccessConfig, CommunityConfig, DataPointDraft, EntityResolutionConfig, MemifyConfig,
-    MergeStrategy, StackGraphIndex, git_changed_files,
+    CausalChainConfig, CertificationStatus, CertifiedMetric, CoAccessConfig, CommunityConfig,
+    DataPointDraft, EntityResolutionConfig, MemifyConfig, MergeStrategy, StackGraphIndex,
+    git_changed_files,
 };
 use agent_wiki_rs::ingest::{
     ChunkerConfig, CstKind, MemReadConfig, MerkleFileLeaf, MerkleTree, SplitRecursivelyConfig,
-    is_supported_code_file, parse_ast_rules_yaml, render_ast_matches_markdown,
-    scan_directory_ast_rules,
+    builtin_domain_templates, is_supported_code_file, parse_ast_rules_yaml,
+    render_ast_matches_markdown, scan_directory_ast_rules,
 };
 use agent_wiki_rs::io::{
     AgentFileConfig, Ed25519Keypair, HarnessTarget, JsonValue, MemCubeExportConfig, MemFsConfig,
@@ -4830,6 +4831,312 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 );
             }
         }
+        "semantic-layer" => {
+            let sub = args.get(1).map_or("status", String::as_str);
+            let mut wiki = load_or_new(&db_path)?;
+            match sub {
+                "ingest-ddl" => {
+                    if args.len() < 3 {
+                        eprintln!("Usage: agent-wiki semantic-layer ingest-ddl <schema.sql>");
+                        process::exit(2);
+                    }
+                    let sql = fs::read_to_string(&args[2])?;
+                    let rep = wiki.ingest_sql_semantic_layer(&args[2], &sql);
+                    wiki.save(&db_path)?;
+                    println!(
+                        "Ingested SQL semantic layer: tables={}, fks={}, draft_terms={}",
+                        rep.tables_registered, rep.foreign_keys_registered, rep.draft_terms_created
+                    );
+                }
+                "compile" => {
+                    let rep = wiki.compile_semantic_layer_from_store();
+                    wiki.save(&db_path)?;
+                    println!(
+                        "Compiled semantic layer from store: tables={}, fks={}",
+                        rep.tables_registered, rep.foreign_keys_registered
+                    );
+                }
+                "add-metric" => {
+                    if args.len() < 5 {
+                        eprintln!(
+                            "Usage: agent-wiki semantic-layer add-metric <id> <name> <sql_expr> --tables t1,t2 [--certify]"
+                        );
+                        process::exit(2);
+                    }
+                    let tables: Vec<String> = flag_value(&args[5..], "--tables")
+                        .map_or_default(|s| s.split(',').map(|x| x.trim().to_string()).collect());
+                    let certified = args.iter().any(|a| a == "--certify");
+                    let now = now_ts();
+                    wiki.upsert_certified_metric(CertifiedMetric {
+                        id: args[2].clone(),
+                        name: args[3].clone(),
+                        synonyms: Vec::new(),
+                        description: String::new(),
+                        sql_expression: args[4].clone(),
+                        filter_clause: flag_value(&args[5..], "--where").map(ToString::to_string),
+                        required_tables: tables,
+                        required_columns: Vec::new(),
+                        grain: flag_value(&args[5..], "--grain").unwrap_or("").to_string(),
+                        status: if certified {
+                            CertificationStatus::Certified
+                        } else {
+                            CertificationStatus::Draft
+                        },
+                        certified_by: certified.then(|| "cli".to_string()),
+                        certified_at: certified.then_some(now),
+                    });
+                    wiki.save(&db_path)?;
+                    println!(
+                        "Saved metric `{}` ({}).",
+                        args[2],
+                        if certified { "certified" } else { "draft" }
+                    );
+                }
+                "join-plan" => {
+                    if args.len() < 3 {
+                        eprintln!("Usage: agent-wiki semantic-layer join-plan <t1,t2,...>");
+                        process::exit(2);
+                    }
+                    let tables: Vec<String> = args[2]
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    let refs: Vec<&str> = tables.iter().map(String::as_str).collect();
+                    let plan = wiki.plan_sql_join_path(&refs);
+                    println!(
+                        "Join Plan (connected={}, tables={}, warnings={}):\n{}",
+                        plan.connected,
+                        plan.tables_in_plan.len(),
+                        plan.warnings.len(),
+                        plan.rendered_sql_joins
+                    );
+                }
+                _ => {
+                    let cat = wiki.store.semantic_catalog();
+                    println!(
+                        "SemanticCatalog: {} tables, {} business terms, {} metrics",
+                        cat.tables.len(),
+                        cat.terms.len(),
+                        cat.metrics.len()
+                    );
+                }
+            }
+        }
+        "check-answerable" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki check-answerable <query> [--concepts c1,c2] [--allow-draft]"
+                );
+                process::exit(2);
+            }
+            let wiki = load_or_new(&db_path)?;
+            let concepts: Vec<String> = flag_value(&args[2..], "--concepts")
+                .map_or_default(|s| s.split(',').map(|x| x.trim().to_string()).collect());
+            let req_cert = !args.iter().any(|a| a == "--allow-draft");
+            let rep = wiki.check_schema_answerable(&args[1], &concepts, req_cert);
+            println!(
+                "Answerability Verdict: {} — {}",
+                rep.verdict.as_str(),
+                rep.reason
+            );
+            if let Some(plan) = rep.join_plan {
+                println!("{}", plan.rendered_sql_joins);
+            }
+        }
+        "mental-model" => {
+            let sub = args.get(1).map_or("list", String::as_str);
+            let mut wiki = load_or_new(&db_path)?;
+            let now = now_ts();
+            match sub {
+                "compile" => {
+                    if args.len() < 4 {
+                        eprintln!(
+                            "Usage: agent-wiki mental-model compile <id> <query> [--title <t>] [--tags a,b] [--disposition balanced|auditor|literal_compliance|explorer]"
+                        );
+                        process::exit(2);
+                    }
+                    let id = &args[2];
+                    let q = &args[3];
+                    let title = flag_value(&args[4..], "--title").unwrap_or(id);
+                    let tags: Vec<String> = flag_value(&args[4..], "--tags")
+                        .map_or_default(|s| s.split(',').map(|x| x.trim().to_string()).collect());
+                    let disp = DispositionProfile::parse_preset(
+                        flag_value(&args[4..], "--disposition").unwrap_or("balanced"),
+                    );
+                    let m = wiki.compile_mental_model(id, title, q, tags, None, disp, now);
+                    wiki.save(&db_path)?;
+                    println!(
+                        "Compiled MentalModel `{}` [status={}, backing={}, sha256={}]:\n{}",
+                        m.id,
+                        m.status.as_str(),
+                        m.backing_nodes.len(),
+                        &m.backing_evidence_sha256[..16.min(m.backing_evidence_sha256.len())],
+                        m.summary
+                    );
+                }
+                "read" => {
+                    if args.len() < 3 {
+                        eprintln!("Usage: agent-wiki mental-model read <id>");
+                        process::exit(2);
+                    }
+                    if let Some(res) = wiki.read_mental_model(&args[2], true, now) {
+                        wiki.save(&db_path)?;
+                        println!(
+                            "MentalModel `{}` [cache_hit={}, refreshed={}]:\n{}",
+                            res.model.id, res.cache_hit, res.was_refreshed, res.model.summary
+                        );
+                    } else {
+                        eprintln!("Mental model `{}` not found.", args[2]);
+                        process::exit(1);
+                    }
+                }
+                "refresh" => {
+                    let ids = wiki.refresh_stale_mental_models(now);
+                    wiki.save(&db_path)?;
+                    println!(
+                        "Refreshed {} stale mental model(s): {}",
+                        ids.len(),
+                        ids.join(", ")
+                    );
+                }
+                _ => {
+                    println!(
+                        "Compiled Standing MentalModels ({}):",
+                        wiki.store.mental_models().models.len()
+                    );
+                    for m in wiki.store.mental_models().models.values() {
+                        println!(
+                            "  - {} [{}] disp={} backing={} hits={} refreshes={}",
+                            m.id,
+                            m.status.as_str(),
+                            m.disposition.name,
+                            m.backing_nodes.len(),
+                            m.read_hits,
+                            m.refresh_count
+                        );
+                    }
+                }
+            }
+        }
+        "causal-chains" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki causal-chains <source_node_id> [--to <node_id>] [--depth N] [--disposition <preset>]"
+                );
+                process::exit(2);
+            }
+            let src_id = NodeId(
+                args[1]
+                    .trim_start_matches(['n', 'N'])
+                    .parse::<u64>()
+                    .map_err(|_| {
+                        agent_wiki_rs::error::WikiError::InvalidInput(format!(
+                            "invalid node id `{}`",
+                            args[1]
+                        ))
+                    })?,
+            );
+            let dst_id = flag_value(&args[2..], "--to")
+                .and_then(|s| s.trim_start_matches(['n', 'N']).parse::<u64>().ok())
+                .map(NodeId);
+            let max_depth = flag_value(&args[2..], "--depth")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(5);
+            let disposition =
+                flag_value(&args[2..], "--disposition").map(DispositionProfile::parse_preset);
+            let wiki = load_or_new(&db_path)?;
+            let cfg = CausalChainConfig {
+                max_depth,
+                disposition,
+                now: now_ts(),
+                ..CausalChainConfig::default()
+            };
+            let rep = wiki.trace_causal_chains(src_id, dst_id, &cfg);
+            println!(
+                "Causal Analysis from {} (chains={}, pruned_anachronistic={}, anchors={}):",
+                rep.source_node,
+                rep.chains.len(),
+                rep.pruned_anachronistic_hops,
+                rep.symbolic_anchors.len()
+            );
+            for (i, c) in rep.chains.iter().enumerate() {
+                let path: Vec<String> = c.nodes.iter().map(ToString::to_string).collect();
+                println!(
+                    "  {}. [score={:.3}, valid={}] {}",
+                    i + 1,
+                    c.total_score,
+                    c.temporally_valid,
+                    path.join(" -> ")
+                );
+            }
+        }
+        "extract-template" => {
+            if args.len() < 2 || args[1] == "list" {
+                println!("Built-in Hyper-Extract Domain Templates:");
+                for t in builtin_domain_templates() {
+                    println!(
+                        "  - {} [{}]: {}",
+                        t.name,
+                        t.auto_type.as_str(),
+                        t.description
+                    );
+                }
+            } else {
+                if args.len() < 4 {
+                    eprintln!(
+                        "Usage: agent-wiki extract-template <template_or_yaml> <title> <file_or_text>"
+                    );
+                    process::exit(2);
+                }
+                let tpl_raw = if PathBuf::from(&args[1]).is_file() {
+                    fs::read_to_string(&args[1])?
+                } else {
+                    args[1].clone()
+                };
+                let text = if PathBuf::from(&args[3]).is_file() {
+                    fs::read_to_string(&args[3])?
+                } else {
+                    args[3].clone()
+                };
+                let mut wiki = load_or_new(&db_path)?;
+                let rep =
+                    wiki.extract_with_named_or_yaml_template(&tpl_raw, &args[2], &text, now_ts())?;
+                wiki.save(&db_path)?;
+                println!(
+                    "Extracted `{}` -> {} (slots={}, hyperedge_arity={}, geo={})",
+                    rep.template_name,
+                    rep.record_node,
+                    rep.extracted_slots.len(),
+                    rep.hyperedge_arity,
+                    rep.extracted_geo.is_some()
+                );
+            }
+        }
+        "spatial-search" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki spatial-search <query> [--lat F --lon F --radius-km F] [--region <r>] [--zone <z>] [--top-k N]"
+                );
+                process::exit(2);
+            }
+            let lat = flag_value(&args[2..], "--lat").and_then(|s| s.parse::<f64>().ok());
+            let lon = flag_value(&args[2..], "--lon").and_then(|s| s.parse::<f64>().ok());
+            let radius = flag_value(&args[2..], "--radius-km").and_then(|s| s.parse::<f64>().ok());
+            let region = flag_value(&args[2..], "--region");
+            let zone = flag_value(&args[2..], "--zone");
+            let top_k = flag_value(&args[2..], "--top-k")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(10);
+            let mut wiki = load_or_new(&db_path)?;
+            let res =
+                wiki.search_spatial(&args[1], lat, lon, radius, region, zone, top_k, now_ts());
+            println!("Spatial Search ({} hits):", res.ranked.len());
+            for h in &res.ranked {
+                let title = wiki.store.node(h.node_id).map_or("", |n| n.title.as_str());
+                println!("  - {} [{:.3}] {title}", h.node_id, h.score);
+            }
+        }
         "mcp" => {
             let mut wiki = load_with_local_model(&db_path)?;
             run_mcp_stdio(
@@ -4983,6 +5290,12 @@ fn print_usage() {
            facets <query> [--fields kind,project] [--group-by <f>]   pgContext single-pass faceted aggregations, Group-By & focal/recipe search\n  \
            scroll <query> [--cursor <tok>] [--page-size N]           pgContext deterministic keyset-cursor pagination with focal/recipe reranking\n  \
            exact-search <query> [--metric cosine|l2|ip|l1]           pgContext two-phase exact FP32 + live ACL/TTL/Signet verification over HNSW\n  \
+           semantic-layer <status|ingest-ddl|compile|add-metric|join-plan> NVIDIA/auto-ontology relational semantic catalog & Steiner SQL join planner\n  \
+           check-answerable <query> [--concepts c1,c2]               NVIDIA/auto-ontology pre-execution Schema Answerability Gate\n  \
+           mental-model <list|compile|read|refresh> [...]            Hindsight O(1) standing MentalModels & CARA epistemic DispositionProfiles\n  \
+           causal-chains <node_id> [--to <id>] [--depth N]           graphrag-rs Allen-13 temporal-consistent causal chain analyzer & symbolic anchors\n  \
+           extract-template <list|<name|yaml> <title> <file>>        Hyper-Extract zero-LLM YAML n-ary hyperedge & spatial domain extractor\n  \
+           spatial-search <query> [--lat F --lon F --radius-km F]    Hyper-Extract Haversine radius, bbox & hierarchical region/zone search\n  \
            okf-validate <bundle_dir>                                 Validate OKF v0.3 conformance (type, index.md, links, URIs)\n  \
            okf-import <bundle_dir>                                   Import OKF v0.3 bundle preserving resources & custom keys\n  \
            research <query> [--file-back] [budget]                   Run 3-pass DeepResearch with file:line citations & Mermaid\n  \

@@ -247,6 +247,8 @@ pub fn extract_boundaries(rel_path: &str, raw: &str) -> Vec<BoundaryInterface> {
 }
 
 /// Parses SQL DDL files (`CREATE TABLE ...`) into structured [`SqlTable`] schemas and foreign keys.
+///
+/// Supports both multi-line formatted migrations and compact single-line `CREATE TABLE (...);` statements.
 #[must_use]
 pub fn parse_sql_schema(rel_path: &str, raw: &str) -> Vec<SqlTable> {
     let mut tables = Vec::new();
@@ -258,6 +260,45 @@ pub fn parse_sql_schema(rel_path: &str, raw: &str) -> Vec<SqlTable> {
         let upper = t.to_ascii_uppercase();
         if upper.starts_with("CREATE TABLE") {
             let line_no = i + 1;
+            // Handle one or more inline single-line `CREATE TABLE ... (...);` statements on line `i`.
+            if let Some(open_pos) = t.find('(')
+                && find_matching_paren(t, open_pos).is_some()
+            {
+                let mut rest = t;
+                while let Some(ct_pos) = rest.to_ascii_uppercase().find("CREATE TABLE") {
+                    let stmt = rest[ct_pos..].trim();
+                    let Some(op) = stmt.find('(') else {
+                        break;
+                    };
+                    let Some(cl) = find_matching_paren(stmt, op) else {
+                        break;
+                    };
+                    let header = stmt[12..op].trim();
+                    let header = strip_prefix_ci(header, "IF NOT EXISTS")
+                        .unwrap_or(header)
+                        .trim();
+                    let table_name: String = header
+                        .chars()
+                        .skip_while(|c| matches!(c, '"' | '`' | '['))
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
+                    let inner = &stmt[op + 1..cl];
+                    let col_items = split_top_level_commas(inner);
+                    let (columns, foreign_keys) = parse_sql_body_items(&col_items);
+                    if !table_name.is_empty() {
+                        tables.push(SqlTable {
+                            name: table_name,
+                            location: format!("{rel_path}:{line_no}"),
+                            columns,
+                            foreign_keys,
+                        });
+                    }
+                    rest = stmt[cl + 1..].trim_start_matches([';', ' ', '\t']);
+                }
+                i += 1;
+                continue;
+            }
+
             let after = t[12..].trim();
             let after = strip_prefix_ci(after, "IF NOT EXISTS")
                 .unwrap_or(after)
@@ -268,8 +309,6 @@ pub fn parse_sql_schema(rel_path: &str, raw: &str) -> Vec<SqlTable> {
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                 .collect();
 
-            let mut columns = Vec::new();
-            let mut foreign_keys = Vec::new();
             let mut body_lines = Vec::new();
             let mut j = i + 1;
             while j < lines.len() {
@@ -280,71 +319,7 @@ pub fn parse_sql_schema(rel_path: &str, raw: &str) -> Vec<SqlTable> {
                 body_lines.push(lt);
                 j += 1;
             }
-
-            for col_line in body_lines {
-                let clean = col_line
-                    .split("--")
-                    .next()
-                    .unwrap_or(col_line)
-                    .trim()
-                    .trim_end_matches(',');
-                if clean.is_empty() {
-                    continue;
-                }
-                let cu = clean.to_ascii_uppercase();
-
-                // Table-level `FOREIGN KEY (col) REFERENCES target(tcol)`
-                if cu.starts_with("FOREIGN KEY") || cu.contains("FOREIGN KEY") {
-                    if let Some(fk) = parse_table_fk(clean) {
-                        foreign_keys.push(fk);
-                    }
-                    continue;
-                }
-                if cu.starts_with("PRIMARY KEY")
-                    || cu.starts_with("UNIQUE")
-                    || cu.starts_with("CONSTRAINT")
-                    || cu.starts_with("CHECK")
-                    || cu.starts_with("INDEX")
-                {
-                    continue;
-                }
-
-                let mut parts = clean.split_whitespace();
-                let Some(col_raw) = parts.next() else {
-                    continue;
-                };
-                let Some(type_raw) = parts.next() else {
-                    continue;
-                };
-                let col_name = col_raw.trim_matches(['"', '`', '[', ']']).to_string();
-                let col_type = type_raw
-                    .split('(')
-                    .next()
-                    .unwrap_or(type_raw)
-                    .to_ascii_uppercase();
-                let is_primary_key = cu.contains("PRIMARY KEY");
-
-                // Inline `REFERENCES target_table(target_col)`
-                if let Some(ref_pos) = cu.find("REFERENCES ") {
-                    let ref_rest = clean[ref_pos + 11..].trim();
-                    let (target_table, target_col) = parse_ref_target(ref_rest);
-                    if !target_table.is_empty() {
-                        foreign_keys.push(SqlForeignKey {
-                            column: col_name.clone(),
-                            target_table,
-                            target_column: target_col,
-                        });
-                    }
-                }
-
-                if !col_name.is_empty() {
-                    columns.push(SqlColumn {
-                        name: col_name,
-                        col_type,
-                        is_primary_key,
-                    });
-                }
-            }
+            let (columns, foreign_keys) = parse_sql_body_items(&body_lines);
 
             if !table_name.is_empty() {
                 tables.push(SqlTable {
@@ -361,6 +336,113 @@ pub fn parse_sql_schema(rel_path: &str, raw: &str) -> Vec<SqlTable> {
     }
 
     tables
+}
+
+fn find_matching_paren(s: &str, open_idx: usize) -> Option<usize> {
+    let mut depth = 0_usize;
+    for (off, ch) in s[open_idx..].char_indices() {
+        if ch == '(' {
+            depth += 1;
+        } else if ch == ')' {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(open_idx + off);
+            }
+        }
+    }
+    None
+}
+
+fn split_top_level_commas(s: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0_usize;
+    let mut start = 0_usize;
+    for (idx, ch) in s.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(s[start..idx].trim());
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = s[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
+fn parse_sql_body_items(body_lines: &[&str]) -> (Vec<SqlColumn>, Vec<SqlForeignKey>) {
+    let mut columns = Vec::new();
+    let mut foreign_keys = Vec::new();
+    for col_line in body_lines {
+        let clean = col_line
+            .split("--")
+            .next()
+            .unwrap_or(col_line)
+            .trim()
+            .trim_end_matches(',');
+        if clean.is_empty() {
+            continue;
+        }
+        let cu = clean.to_ascii_uppercase();
+
+        // Table-level `FOREIGN KEY (col) REFERENCES target(tcol)`
+        if cu.starts_with("FOREIGN KEY") || cu.contains("FOREIGN KEY") {
+            if let Some(fk) = parse_table_fk(clean) {
+                foreign_keys.push(fk);
+            }
+            continue;
+        }
+        if cu.starts_with("PRIMARY KEY")
+            || cu.starts_with("UNIQUE")
+            || cu.starts_with("CONSTRAINT")
+            || cu.starts_with("CHECK")
+            || cu.starts_with("INDEX")
+        {
+            continue;
+        }
+
+        let mut parts = clean.split_whitespace();
+        let Some(col_raw) = parts.next() else {
+            continue;
+        };
+        let Some(type_raw) = parts.next() else {
+            continue;
+        };
+        let col_name = col_raw.trim_matches(['"', '`', '[', ']']).to_string();
+        let col_type = type_raw
+            .split('(')
+            .next()
+            .unwrap_or(type_raw)
+            .to_ascii_uppercase();
+        let is_primary_key = cu.contains("PRIMARY KEY");
+
+        // Inline `REFERENCES target_table(target_col)`
+        if let Some(ref_pos) = cu.find("REFERENCES ") {
+            let ref_rest = clean[ref_pos + 11..].trim();
+            let (target_table, target_col) = parse_ref_target(ref_rest);
+            if !target_table.is_empty() {
+                foreign_keys.push(SqlForeignKey {
+                    column: col_name.clone(),
+                    target_table,
+                    target_column: target_col,
+                });
+            }
+        }
+
+        if !col_name.is_empty() {
+            columns.push(SqlColumn {
+                name: col_name,
+                col_type,
+                is_primary_key,
+            });
+        }
+    }
+    (columns, foreign_keys)
 }
 
 fn parse_table_fk(line: &str) -> Option<SqlForeignKey> {

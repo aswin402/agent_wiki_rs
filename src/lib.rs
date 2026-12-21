@@ -31,60 +31,66 @@ use crate::error::Result;
 use crate::evolve::{
     AbEvalConfig, AbEvalReport, AutoTuneConfig, AutoTuneReport, CrossPageCompileReport,
     CurationReport, DecisionCausalTrace, DecisionDraft, DecisionOutcome, DecisionRecord,
-    DialecticSyncReport, DreamConfig, DreamReport, DriftConfig, DriftReport, EdgeFeedbackReport,
-    EnvelopeVerificationReport, EpisodeFeedback, EvalCase, EvalSuiteReport, EvolutionEvalCase,
-    EvolutionTarget, ExecutionReceipt, ExternalDatasetReport, ExternalQaCase, ExternalQaEvalReport,
-    FaithfulnessReport, FeedbackSummary, FileBackOutcome, FileBackRequest, ForgedReasoningVerdict,
-    FrozenSessionSnapshot, GateDecision, GeneratedTestset, GepaConfig, GepaEvolutionReport,
-    GovernanceRegistry, GraphShapePolicy, InstinctConfig, InstinctDecayReport,
+    DialecticSyncReport, DispositionProfile, DreamConfig, DreamReport, DriftConfig, DriftReport,
+    EdgeFeedbackReport, EnvelopeVerificationReport, EpisodeFeedback, EvalCase, EvalSuiteReport,
+    EvolutionEvalCase, EvolutionTarget, ExecutionReceipt, ExternalDatasetReport, ExternalQaCase,
+    ExternalQaEvalReport, FaithfulnessReport, FeedbackSummary, FileBackOutcome, FileBackRequest,
+    ForgedReasoningVerdict, FrozenSessionSnapshot, GateDecision, GeneratedTestset, GepaConfig,
+    GepaEvolutionReport, GovernanceRegistry, GraphShapePolicy, InstinctConfig, InstinctDecayReport,
     InstinctEvolveReport, InstinctObservationOutcome, JitRetrieveConfig, JitRetrieveResult,
     LedgerActionOutcome, LifecycleConfig, LifecycleReport, LintConfig, LintReport, LiveAbConfig,
     LiveAbReport, LiveAbTask, MemSkillEvalCase, MemSkillEvolutionReport, MemTaskScheduler,
-    MetaTuneReport, MindConfig, MindScreenReport, NudgeConfig, PairedObservation, PlaybookDelta,
-    PrecedentHit, PreferenceOutcome, PrefetchPlan, PrivacyConfig, ProspectiveIndexReport,
-    RagasEvalInput, RagasEvalReport, ReplayCase, SanitizedText, ScheduledTaskKind, SchedulerConfig,
-    ShapeValidationReport, ShieldReport, SkillEvalCase, SkillFactoryConfig, SkillFactoryReport,
-    SkillLifecycleReport, SkillOptConfig, SkillOptReport, SkillPatch, SkillPublicationEnvelope,
-    SleepCycleConfig, SleepCycleReport, StatePropagationReport, TaskDispatchReport, TaskPriority,
-    TestsetGenConfig, TurnObservation, TurnReviewReport, apply_edge_feedback_weights,
-    apply_prospective_indexing, approve_pending_mutation, attach_drift_edges,
-    attach_receipt_to_node, audit_forged_reasoning, auto_tune_corpus, compile_source_into_wiki,
-    curate_node_playbook, decay_and_prune_instincts, detect_doc_code_drift,
-    enforce_shield_quarantine, evaluate_external_qa, evaluate_paired_ab, evaluate_ragas,
-    evolve_instincts_to_skills, evolve_memory_policy, evolve_skill_from_traces, evolve_target_gepa,
-    faithfulness_critic, file_back_synthesis, generate_eval_testset, ingest_locomo_json,
-    ingest_longmemeval_jsonl, issue_execution_receipt, jit_retrieve_or_fallback, meta_tune_weights,
+    MentalModel, MentalModelReadResult, MetaTuneReport, MindConfig, MindScreenReport, NudgeConfig,
+    PairedObservation, PlaybookDelta, PrecedentHit, PreferenceOutcome, PrefetchPlan, PrivacyConfig,
+    ProspectiveIndexReport, RagasEvalInput, RagasEvalReport, ReplayCase, SanitizedText,
+    ScheduledTaskKind, SchedulerConfig, ShapeValidationReport, ShieldReport, SkillEvalCase,
+    SkillFactoryConfig, SkillFactoryReport, SkillLifecycleReport, SkillOptConfig, SkillOptReport,
+    SkillPatch, SkillPublicationEnvelope, SleepCycleConfig, SleepCycleReport,
+    StatePropagationReport, TaskDispatchReport, TaskPriority, TestsetGenConfig, TurnObservation,
+    TurnReviewReport, apply_edge_feedback_weights, apply_prospective_indexing,
+    approve_pending_mutation, attach_drift_edges, attach_receipt_to_node, audit_forged_reasoning,
+    auto_tune_corpus, compile_mental_model, compile_source_into_wiki, curate_node_playbook,
+    decay_and_prune_instincts, detect_doc_code_drift, enforce_shield_quarantine,
+    evaluate_external_qa, evaluate_paired_ab, evaluate_ragas, evolve_instincts_to_skills,
+    evolve_memory_policy, evolve_skill_from_traces, evolve_target_gepa, faithfulness_critic,
+    file_back_synthesis, generate_eval_testset, ingest_locomo_json, ingest_longmemeval_jsonl,
+    issue_execution_receipt, jit_retrieve_or_fallback, meta_tune_weights,
     mine_eval_cases_from_episodes, observe_instinct, optimize_skill_text, predict_next_turn,
-    prefetch_and_pin_hot_block, propagate_supersession_dependencies, record_episode_feedback,
-    reject_pending_mutation, review_turn_and_nudge, rollback_mutation, run_dream_cycle,
-    run_eval_suite, run_live_ab_suite, run_memory_lifecycle, run_sleep_cycle, run_structural_lint,
-    sanitize_for_memory, sanitize_node_draft, scan_store_security, screen_retrieved_with_mind,
-    sweep_stale_skills, sync_dialectic_blocks, synthesize_domain_skill,
-    validate_and_promote_candidates, validate_graph_shape, verify_execution_receipt,
+    prefetch_and_pin_hot_block, propagate_supersession_dependencies, read_or_refresh_mental_model,
+    record_episode_feedback, refresh_stale_mental_models, reject_pending_mutation,
+    review_turn_and_nudge, rollback_mutation, run_dream_cycle, run_eval_suite, run_live_ab_suite,
+    run_memory_lifecycle, run_sleep_cycle, run_structural_lint, sanitize_for_memory,
+    sanitize_node_draft, scan_store_security, screen_retrieved_with_mind, sweep_stale_skills,
+    sync_dialectic_blocks, synthesize_domain_skill, validate_and_promote_candidates,
+    validate_graph_shape, verify_execution_receipt,
 };
 use crate::graph::{
-    ArchitectureTopology, BranchDiffReport, BranchInfo, BranchMergeReport, ChartAskResult,
+    AnswerabilityReport, ArchitectureTopology, BranchDiffReport, BranchInfo, BranchMergeReport,
+    BusinessTerm, CausalAnalysisReport, CausalChainConfig, CertifiedMetric, ChartAskResult,
     CherryPickReport, CoAccessConfig, CoAccessPromoteReport, CommunityConfig, CommunityHierarchy,
     CondensationReport, ConsolidationDrainReport, DEFAULT_COMPLEXITY_THRESHOLD, DataPointDraft,
     DatalogEvalReport, DatalogFact, DominatorTree, EntityResolutionConfig, EntityResolutionReport,
-    EpisodeOutcome, HypergraphStore, ImpactReport, MemAction, MemUpsertOutcome, MemifyConfig,
-    MemifyReport, MemoryHistoryReport, MergeStrategy, MotifPattern, MotifSearchReport, NavChart,
-    NodeSetSummary, PathExplanation, RetainOutcome, SpofReport, StackGraphIndex, add_to_node_sets,
+    EpisodeOutcome, HypergraphStore, ImpactReport, JoinPathPlan, MemAction, MemUpsertOutcome,
+    MemifyConfig, MemifyReport, MemoryHistoryReport, MergeStrategy, MotifPattern,
+    MotifSearchReport, NavChart, NodeSetSummary, PathExplanation, RetainOutcome,
+    SemanticIngestReport, SpofReport, StackGraphIndex, SymbolicAnchor, add_to_node_sets,
     analyze_impact, analyze_topology, build_attributed_community_hierarchy,
     chart_codebase_discovery, checkout_branch, cherry_pick_nodes, compute_dominators,
     condensation_and_cycle_breakers, delete_branch, diff_branches, drain_consolidation_queue,
-    enqueue_consolidation_candidates, evaluate_datalog, find_motif_matches, find_spof, fork_branch,
-    git_changed_files, list_branches, list_node_sets, mem_upsert, memory_history, merge_branch,
-    nodes_in_set, parse_datalog_rules, promote_co_accessed_edges, resolve_duplicate_entities,
-    restore_expired_node, retain_data_point, retain_node, run_memify_enrichment,
-    set_node_immutable, why_connected,
+    enqueue_consolidation_candidates, evaluate_datalog, find_motif_matches, find_spof,
+    find_symbolic_anchors, fork_branch, git_changed_files, list_branches, list_node_sets,
+    mem_upsert, memory_history, merge_branch, nodes_in_set, parse_datalog_rules,
+    promote_co_accessed_edges, resolve_duplicate_entities, restore_expired_node, retain_data_point,
+    retain_node, run_memify_enrichment, set_node_immutable, trace_causal_chains, why_connected,
 };
 use crate::ingest::{
-    AstMatch, ChunkIngestReport, ChunkerConfig, CstKind, DocumentConverterResult, GraphStanza,
-    MarkItDown, MemReadConfig, MemReadReport, MerkleTree, NodeLineageTrace, SourceLineageImpact,
-    SplitRecursivelyConfig, StanzaApplyReport, StreamInfo, SyncManifest, SyncReport, SyntaxChunk,
-    TranscriptIngestReport, TranscriptTurn, apply_stanzas_to_store, ingest_document_graph_rag,
-    ingest_transcript_text, ingest_transcript_turns, read_and_ingest_file, read_and_ingest_text,
+    AstMatch, ChunkIngestReport, ChunkerConfig, CstKind, DocumentConverterResult,
+    DomainExtractionReport, DomainTemplate, GraphStanza, MarkItDown, MemReadConfig, MemReadReport,
+    MerkleTree, NodeLineageTrace, SourceLineageImpact, SplitRecursivelyConfig, StanzaApplyReport,
+    StreamInfo, SyncManifest, SyncReport, SyntaxChunk, TranscriptIngestReport, TranscriptTurn,
+    apply_stanzas_to_store, extract_with_template, find_builtin_template,
+    ingest_document_graph_rag, ingest_transcript_text, ingest_transcript_turns,
+    parse_domain_templates_yaml, read_and_ingest_file, read_and_ingest_text,
     search_directory_ast_pattern, split_recursively, sync_directory,
 };
 use crate::io::{
@@ -2732,6 +2738,216 @@ impl AgentWiki {
             now,
             |n| local_dense_embed(&format!("{} {}", n.title, n.content.full), DIM),
         )
+    }
+
+    // -------------------------------------------------------------------------
+    // v0.19.0: NVIDIA/auto-ontology Semantic Layer & Join Planner, Hindsight
+    // MentalModels + CARA Dispositions, Hyper-Extract YAML Templates & Spatial
+    // Search, and graphrag-rs Allen-13 Causal Chains + Symbolic Anchoring
+    // -------------------------------------------------------------------------
+
+    /// Parses SQL DDL into the persisted relational [`crate::graph::SemanticCatalog`],
+    /// auto-synthesizing physical table schemas, foreign keys, and `Draft` business terms.
+    pub fn ingest_sql_semantic_layer(&mut self, rel_path: &str, sql: &str) -> SemanticIngestReport {
+        self.store
+            .semantic_catalog_mut()
+            .ingest_sql_ddl(rel_path, sql)
+    }
+
+    /// Compiles existing SQL table nodes and `SchemaReferences` hyperedges from `store` into
+    /// the persisted [`crate::graph::SemanticCatalog`].
+    pub fn compile_semantic_layer_from_store(&mut self) -> SemanticIngestReport {
+        let mut cat = self.store.semantic_catalog().clone();
+        let rep = cat.compile_from_store(&self.store);
+        self.store.set_semantic_catalog(cat);
+        rep
+    }
+
+    /// Upserts a semantic [`BusinessTerm`] into the compiled semantic catalog.
+    pub fn upsert_business_term(&mut self, term: BusinessTerm) {
+        self.store.semantic_catalog_mut().upsert_term(term);
+    }
+
+    /// Upserts a [`CertifiedMetric`] (Draft or Certified SQL formula) into the semantic catalog.
+    pub fn upsert_certified_metric(&mut self, metric: CertifiedMetric) {
+        self.store.semantic_catalog_mut().upsert_metric(metric);
+    }
+
+    /// Promotes a semantic metric to `Certified` status.
+    pub fn certify_metric(&mut self, metric_id: &str, certifier: &str, now: Timestamp) -> bool {
+        self.store
+            .semantic_catalog_mut()
+            .certify_metric(metric_id, certifier, now)
+    }
+
+    /// Computes a deterministic minimal multi-table SQL `JOIN` plan (Steiner tree over FK edges)
+    /// flagging disconnected tables, fan-out chasm traps, and ambiguous multi-path routes.
+    #[must_use]
+    pub fn plan_sql_join_path(&self, requested_tables: &[&str]) -> JoinPathPlan {
+        self.store
+            .semantic_catalog()
+            .plan_join_path(requested_tables)
+    }
+
+    /// Runs the pre-execution **Schema Answerability Gate** verifying concept/metric grounding,
+    /// optional certification, and foreign-key join connectivity before SQL generation.
+    #[must_use]
+    pub fn check_schema_answerable(
+        &self,
+        query: &str,
+        requested_concepts: &[String],
+        require_certified_metrics: bool,
+    ) -> AnswerabilityReport {
+        self.store.semantic_catalog().check_answerable(
+            query,
+            requested_concepts,
+            require_certified_metrics,
+        )
+    }
+
+    /// Compiles (or updates) a standing `Hindsight`-inspired [`MentalModel`] under a configurable
+    /// `CARA` [`DispositionProfile`], pinning its SHA-256 backing evidence fingerprint.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compile_mental_model(
+        &mut self,
+        id: &str,
+        title: &str,
+        standing_query: &str,
+        tags: Vec<String>,
+        project_scope: Option<String>,
+        disposition: DispositionProfile,
+        now: Timestamp,
+    ) -> MentalModel {
+        compile_mental_model(
+            &mut self.store,
+            &mut self.engine,
+            id,
+            title,
+            standing_query,
+            tags,
+            project_scope,
+            disposition,
+            now,
+        )
+    }
+
+    /// Reads a compiled standing [`MentalModel`] in $O(1)$ microseconds when fresh, or
+    /// incrementally refreshes it when `auto_refresh` is `true` and backing evidence mutated.
+    pub fn read_mental_model(
+        &mut self,
+        id: &str,
+        auto_refresh: bool,
+        now: Timestamp,
+    ) -> Option<MentalModelReadResult> {
+        read_or_refresh_mental_model(&mut self.store, &mut self.engine, id, auto_refresh, now)
+    }
+
+    /// Incrementally refreshes all stale standing [`MentalModel`]s and returns their IDs.
+    pub fn refresh_stale_mental_models(&mut self, now: Timestamp) -> Vec<String> {
+        refresh_stale_mental_models(&mut self.store, &mut self.engine, now)
+    }
+
+    /// Extracts typed slot nodes, optional WGS84/region `GeoLocation`, resolved dates, and a
+    /// true $n$-ary hyperedge from `text` using a built-in or custom YAML [`DomainTemplate`].
+    pub fn extract_domain_document(
+        &mut self,
+        template: &DomainTemplate,
+        title: &str,
+        text: &str,
+        now: Timestamp,
+    ) -> DomainExtractionReport {
+        extract_with_template(&mut self.store, template, title, text, now)
+    }
+
+    /// Convenience helper resolving either a built-in template name or inline YAML template spec
+    /// and running [`Self::extract_domain_document`].
+    pub fn extract_with_named_or_yaml_template(
+        &mut self,
+        template_name_or_yaml: &str,
+        title: &str,
+        text: &str,
+        now: Timestamp,
+    ) -> Result<DomainExtractionReport> {
+        let tpl = if let Some(b) = find_builtin_template(template_name_or_yaml) {
+            b
+        } else {
+            let mut list = parse_domain_templates_yaml(template_name_or_yaml)?;
+            list.remove(0)
+        };
+        Ok(self.extract_domain_document(&tpl, title, text, now))
+    }
+
+    /// Traces Allen-13 temporally-consistent multi-hop causal chains starting from `source_node`,
+    /// pruning anachronistic backwards-in-time hops and attaching concrete [`SymbolicAnchor`]s.
+    #[must_use]
+    pub fn trace_causal_chains(
+        &self,
+        source_node: NodeId,
+        target_node: Option<NodeId>,
+        cfg: &CausalChainConfig,
+    ) -> CausalAnalysisReport {
+        trace_causal_chains(&self.store, source_node, target_node, cfg)
+    }
+
+    /// Finds concrete grounded [`SymbolicAnchor`]s (`file:line`, `resource_uri`, SQL tables)
+    /// within `max_hops` of `seed_nodes`.
+    #[must_use]
+    pub fn find_symbolic_anchors(
+        &self,
+        seed_nodes: &[NodeId],
+        max_hops: usize,
+    ) -> Vec<SymbolicAnchor> {
+        find_symbolic_anchors(&self.store, seed_nodes, max_hops)
+    }
+
+    /// Runs spatio-temporal retrieval combining Haversine radius / bounding-box / hierarchical
+    /// region filters with full 5-stage Cognitive-Spectral retrieval.
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_spatial(
+        &mut self,
+        query: &str,
+        lat: Option<f64>,
+        lon: Option<f64>,
+        radius_km: Option<f64>,
+        region: Option<&str>,
+        zone: Option<&str>,
+        top_k: usize,
+        now: Timestamp,
+    ) -> RetrievalResult {
+        let mut clauses = Vec::new();
+        if let (Some(la), Some(lo), Some(rk)) = (lat, lon, radius_km) {
+            clauses.push(MetadataFilter::GeoWithinRadius {
+                lat: la,
+                lon: lo,
+                radius_km: rk.max(0.0),
+            });
+        }
+        if let Some(reg) = region
+            && !reg.trim().is_empty()
+        {
+            clauses.push(MetadataFilter::Eq {
+                field: "region".to_string(),
+                value: crate::retrieval::FilterValue::String(reg.trim().to_string()),
+            });
+        }
+        if let Some(z) = zone
+            && !z.trim().is_empty()
+        {
+            clauses.push(MetadataFilter::Eq {
+                field: "zone".to_string(),
+                value: crate::retrieval::FilterValue::String(z.trim().to_string()),
+            });
+        }
+        let mut req = QueryRequest::current(query, now);
+        req.top_k = top_k.max(1);
+        if !clauses.is_empty() {
+            req.metadata_filter = Some(if clauses.len() == 1 {
+                clauses.remove(0)
+            } else {
+                MetadataFilter::And(clauses)
+            });
+        }
+        self.search(&req)
     }
 }
 

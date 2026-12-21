@@ -661,6 +661,14 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert!(t41.llamaindex_sentence_window_auto_merge_and_long_context_ok);
     assert!(t41.pgcontext_two_phase_exact_verify_acl_and_metrics_ok);
     assert!(t41.pgcontext_facets_group_by_and_keyset_scroll_ok);
+
+    // Track 42: v0.19.0 NVIDIA/auto-ontology + Hindsight + Hyper-Extract + graphrag-rs Frontier.
+    let t42 = &summary.track42_v0190_auto_ontology_hindsight_hyper_graph;
+    assert!(t42.auto_ontology_steiner_join_fanout_and_answerability_ok);
+    assert!(t42.hindsight_compiled_mental_model_o1_staleness_and_cara_ok);
+    assert!(t42.hyper_extract_yaml_nary_and_spatial_haversine_ok);
+    assert!(t42.graphrag_allen13_causal_chains_anchors_and_signal_weights_ok);
+    assert!(t42.schema_v15_and_awbin_roundtrip_ok);
 }
 
 #[test]
@@ -3432,6 +3440,240 @@ fn v0180_end_to_end_decisions_datalog_graphiti_llamaindex_pgcontext_and_web_api(
     assert_eq!(ex_resp.status, 200);
     assert!(ex_resp.body.contains("\"candidates_fetched\""));
     assert!(!ex_resp.body.contains(&format!("\"{priv_id}\"")));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v0190_auto_ontology_hindsight_hyper_extract_causal_v15_mcp_and_http_e2e() {
+    use agent_wiki_rs::evolve::DispositionProfile;
+    use agent_wiki_rs::graph::{
+        AnswerabilityVerdict, CausalChainConfig, CertificationStatus, CertifiedMetric,
+    };
+    use agent_wiki_rs::io::{
+        WalOp, append_wal_op, handle_http_request, replay_wal_into_store, wal_path_for,
+    };
+    use agent_wiki_rs::model::{GeoLocation, Opinion, Participant, ParticipantRole, SourceTrust};
+    use agent_wiki_rs::retrieval::SignalEdgeWeights;
+
+    let mut wiki = AgentWiki::new();
+    let now = Timestamp(50_000);
+    let dir = std::env::temp_dir().join(format!("agent_wiki_v0190_e2e_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+    let snap = dir.join("store_v15.json");
+    let bin = dir.join("store_v15.awbin");
+
+    // 1. NVIDIA/auto-ontology Semantic Layer + Join Planner + Answerability Gate
+    let ddl = "\
+CREATE TABLE accounts (id INTEGER PRIMARY KEY, region TEXT NOT NULL);
+CREATE TABLE orders (id INTEGER PRIMARY KEY, account_id INTEGER REFERENCES accounts(id), status TEXT NOT NULL);
+CREATE TABLE line_items (id INTEGER PRIMARY KEY, order_id INTEGER REFERENCES orders(id), amount NUMERIC NOT NULL);
+CREATE TABLE tickets (id INTEGER PRIMARY KEY, account_id INTEGER REFERENCES accounts(id), priority TEXT NOT NULL);
+";
+    let ing = wiki.ingest_sql_semantic_layer("schema.sql", ddl);
+    assert_eq!(ing.tables_registered, 4);
+    wiki.upsert_certified_metric(CertifiedMetric {
+        id: "gross_revenue".to_string(),
+        name: "Gross Revenue".to_string(),
+        synonyms: vec!["revenue".to_string()],
+        description: "Sum of paid order line item amounts".to_string(),
+        sql_expression: "SUM(line_items.amount)".to_string(),
+        filter_clause: Some("orders.status = 'PAID'".to_string()),
+        required_tables: vec!["line_items".to_string(), "orders".to_string()],
+        required_columns: vec![("line_items".to_string(), "amount".to_string())],
+        grain: "line_item".to_string(),
+        status: CertificationStatus::Certified,
+        certified_by: Some("lead".to_string()),
+        certified_at: Some(now),
+    });
+    let ans = wiki.check_schema_answerable(
+        "Gross Revenue by accounts",
+        &["Gross Revenue".to_string(), "accounts".to_string()],
+        true,
+    );
+    assert_eq!(ans.verdict, AnswerabilityVerdict::Answerable);
+    assert!(
+        ans.join_plan
+            .as_ref()
+            .is_some_and(|p| p.connected && p.joins.len() == 2)
+    );
+
+    // 2. Hindsight MentalModel + CARA + Hyper-Extract YAML + Spatial + Causal Chains
+    let n_inc = wiki
+        .extract_with_named_or_yaml_template(
+            "incident_postmortem",
+            "INC-700 Berlin Gateway Outage",
+            "Date: 2026-09-01\nRegion: eu-central/berlin\nZone: eu-central-1a\nCoords: 52.5200, 13.4050\nService: gateway-eu\nRoot Cause: Certificate expired\nImpact: TLS handshake failures\nMitigation: Auto-renew ACME certs",
+            now,
+        )
+        .expect("extract");
+    assert_eq!(n_inc.hyperedge_arity, 5);
+
+    let c1 = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Cert Expiry",
+                "ACME cert expired",
+                Timestamp(100),
+            )
+            .with_source_loc("ops/acme.toml:9")
+            .with_trust(SourceTrust::VerifiedTest, 0.96)
+            .with_geo_location(
+                GeoLocation::coords(52.52, 13.405)
+                    .with_region("eu-central/berlin")
+                    .with_zone("eu-central-1a"),
+            ),
+        )
+        .expect("c1")
+        .node_id;
+    if let Some(n) = wiki.store.node_mut(c1) {
+        n.temporal.close_valid(Timestamp(120));
+    }
+    let c2 = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "TLS Outage",
+                "Gateway rejected TLS",
+                Timestamp(200),
+            )
+            .with_source_loc("src/tls/server.rs:41")
+            .with_trust(SourceTrust::VerifiedTest, 0.97),
+        )
+        .expect("c2")
+        .node_id;
+    let _ = wiki.store.add_hyperedge(
+        EdgeKind::FactRelation,
+        "causes",
+        vec![
+            Participant::new(c1, ParticipantRole::Subject),
+            Participant::new(c2, ParticipantRole::Object),
+        ],
+        1.2,
+        Opinion::from_source(SourceTrust::VerifiedTest, 0.95),
+        agent_wiki_rs::model::BiTemporal::at(Timestamp(200)),
+    );
+
+    let mm = wiki.compile_mental_model(
+        "tls-health",
+        "TLS Health",
+        "ACME cert expired gateway TLS",
+        vec!["incident".to_string()],
+        None,
+        DispositionProfile::auditor(),
+        now,
+    );
+    assert_eq!(mm.id, "tls_health");
+
+    // 3. Schema v15 JSON + `.awbin` + WAL replay verification!
+    wiki.save(&snap).expect("save v15");
+    let _ = wiki.save_binary(&bin).expect("save awbin");
+    let mut reloaded = AgentWiki::load(&snap).expect("load v15");
+    assert_eq!(reloaded.store.semantic_catalog().tables.len(), 4);
+    assert!(reloaded.store.mental_models().get("tls-health").is_some());
+    assert!(
+        reloaded
+            .store
+            .node(c1)
+            .and_then(|n| n.geo_location.as_ref())
+            .is_some_and(|g| g.matches_region("eu-central"))
+    );
+
+    let bin_reloaded = AgentWiki::load_binary(&bin).expect("load awbin");
+    assert_eq!(bin_reloaded.store.semantic_catalog().tables.len(), 4);
+    assert!(
+        bin_reloaded
+            .store
+            .mental_models()
+            .get("tls-health")
+            .is_some()
+    );
+
+    // WAL ops for SemanticCatalog & MentalModels!
+    let wal_snap = dir.join("wal_test.json");
+    let mut wal_store = agent_wiki_rs::graph::HypergraphStore::new();
+    append_wal_op(
+        &wal_snap,
+        &WalOp::SyncSemanticCatalog(Box::new(reloaded.store.semantic_catalog().clone())),
+    )
+    .expect("wal cat");
+    append_wal_op(
+        &wal_snap,
+        &WalOp::SyncMentalModels(Box::new(reloaded.store.mental_models().clone())),
+    )
+    .expect("wal mm");
+    let wal_rep = replay_wal_into_store(&mut wal_store, wal_path_for(&wal_snap)).expect("replay");
+    assert_eq!(wal_rep.records_replayed, 2);
+    assert_eq!(wal_store.semantic_catalog().tables.len(), 4);
+    assert!(wal_store.mental_models().get("tls-health").is_some());
+
+    // 4. Causal chains + dynamic signal weights + all 6 HTTP endpoints!
+    let c_rep = reloaded.trace_causal_chains(
+        c1,
+        Some(c2),
+        &CausalChainConfig {
+            now,
+            ..CausalChainConfig::default()
+        },
+    );
+    assert_eq!(c_rep.chains.len(), 1);
+    let _sig = reloaded.search(
+        &QueryRequest::current("why did gateway TLS fail", now).with_signal_weights(
+            SignalEdgeWeights::for_query_adaptive("why did gateway TLS fail"),
+        ),
+    );
+
+    let r_sem = handle_http_request(
+        &mut reloaded,
+        "GET",
+        "/api/semantic-layer?tables=line_items,accounts",
+        now,
+    );
+    assert_eq!(r_sem.status, 200);
+    assert!(r_sem.body.contains("\"connected\":true"));
+
+    let r_ans = handle_http_request(
+        &mut reloaded,
+        "GET",
+        "/api/answerable?q=Gross+Revenue&concepts=Gross+Revenue,accounts",
+        now,
+    );
+    assert_eq!(r_ans.status, 200);
+    assert!(r_ans.body.contains("\"answerable\""));
+
+    let r_mm = handle_http_request(
+        &mut reloaded,
+        "GET",
+        "/api/mental-models?id=tls-health",
+        now,
+    );
+    assert_eq!(r_mm.status, 200);
+    assert!(r_mm.body.contains("\"cache_hit\":true"));
+
+    let r_cc = handle_http_request(
+        &mut reloaded,
+        "GET",
+        &format!("/api/causal-chains?from={c1}&to={c2}"),
+        now,
+    );
+    assert_eq!(r_cc.status, 200);
+    assert!(r_cc.body.contains("\"chain_count\":1"));
+
+    let r_tpl = handle_http_request(&mut reloaded, "GET", "/api/extract-template", now);
+    assert_eq!(r_tpl.status, 200);
+    assert!(r_tpl.body.contains("incident_postmortem"));
+
+    let r_sp = handle_http_request(
+        &mut reloaded,
+        "GET",
+        "/api/spatial?q=Berlin+gateway+ACME&lat=52.52&lon=13.40&radius_km=20&region=eu-central",
+        now,
+    );
+    assert_eq!(r_sp.status, 200);
+    assert!(r_sp.body.contains(&format!("\"{}\"", n_inc.record_node)));
+    assert!(!r_sp.body.contains(&format!("\"{c1}\"")));
 
     let _ = fs::remove_dir_all(&dir);
 }

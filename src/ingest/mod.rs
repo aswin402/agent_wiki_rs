@@ -7,6 +7,7 @@ pub mod boundaries;
 pub mod chunker;
 pub mod code_parser;
 pub mod deflate_zip;
+pub mod domain_extract;
 pub mod examples;
 pub mod graph_stanza;
 pub mod lineage;
@@ -38,6 +39,11 @@ pub use code_parser::{CodeSymbol, ParsedCodeFile, is_supported_code_file, parse_
 pub use deflate_zip::{
     ZipArchive, ZipEntryInfo, ZipSafetyLimits, build_stored_zip, inflate_raw, inflate_zlib,
     is_zip_magic, zlib_encode_stored,
+};
+pub use domain_extract::{
+    DomainExtractionReport, DomainTemplate, ExtractionAutoType, SlotRule, builtin_domain_templates,
+    extract_geo_from_text, extract_with_template, find_builtin_template,
+    parse_domain_templates_yaml,
 };
 pub use examples::{
     LlmsTxtLink, OpenApiEndpoint, ParsedLlmsTxt, ParsedNotebook, ParsedOpenApi, TestExample,

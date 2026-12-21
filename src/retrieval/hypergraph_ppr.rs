@@ -15,6 +15,134 @@ use std::collections::{BTreeMap, HashMap};
 use crate::graph::HypergraphStore;
 use crate::model::{EdgeKind, NodeId, NodeStatus, ParticipantRole, TemporalQuery};
 
+/// Dynamic Multi-Signal Edge Weighting (`graphrag-rs` / `DW-GRPO`-inspired) modulating hyperedge
+/// diffusion across semantic, temporal, conceptual, and causal relation families.
+///
+/// All multipliers default to `1.0` (exact neutral identity, zero regression to baseline retrieval).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SignalEdgeWeights {
+    /// Multiplier for semantic/associative edges (`FactRelation`, `WikiLink`, `MentionsEntity`, `CoAccessed`, `Supports`).
+    pub semantic_boost: f64,
+    /// Multiplier for temporal/evolutionary edges (`Supersedes`, `NextPassage`, `EpisodeTrace`).
+    pub temporal_boost: f64,
+    /// Multiplier for hierarchical/conceptual edges (`Community`, `BelongsToSet`, `ContainsPassage`, `Evidence`).
+    pub concept_boost: f64,
+    /// Multiplier for causal/dependency/procedural edges (`CodeCalls`, `CodeImports`, `CodeExtends`, `SchemaReferences`, `SkillRequires`, `WorkflowStep`, `SkillAppliesTo`, `Demonstrates`).
+    pub causal_boost: f64,
+}
+
+impl Default for SignalEdgeWeights {
+    fn default() -> Self {
+        Self {
+            semantic_boost: 1.0,
+            temporal_boost: 1.0,
+            concept_boost: 1.0,
+            causal_boost: 1.0,
+        }
+    }
+}
+
+impl SignalEdgeWeights {
+    /// Returns `true` when all four signal multipliers are neutral (`1.0`).
+    #[must_use]
+    pub fn is_neutral(self) -> bool {
+        (self.semantic_boost - 1.0).abs() < 1e-9
+            && (self.temporal_boost - 1.0).abs() < 1e-9
+            && (self.concept_boost - 1.0).abs() < 1e-9
+            && (self.causal_boost - 1.0).abs() < 1e-9
+    }
+
+    /// Deterministically derives query-intent-adaptive edge multipliers from natural-language cues.
+    #[must_use]
+    pub fn for_query_adaptive(query: &str) -> Self {
+        let q = query.to_ascii_lowercase();
+        let mut w = Self::default();
+        if q.contains("why")
+            || q.contains("cause")
+            || q.contains("root cause")
+            || q.contains("triggered")
+            || q.contains("broke")
+            || q.contains("depends")
+            || q.contains("impact")
+            || q.contains("calls")
+            || q.contains("sql")
+            || q.contains("join")
+        {
+            w.causal_boost = 1.65;
+            w.temporal_boost = 1.25;
+            w.semantic_boost = 0.85;
+        }
+        if q.contains("when")
+            || q.contains("timeline")
+            || q.contains("history")
+            || q.contains("changed")
+            || q.contains("superseded")
+            || q.contains("before")
+            || q.contains("after")
+        {
+            w.temporal_boost = w.temporal_boost.max(1.75);
+        }
+        if q.contains("overview")
+            || q.contains("architecture")
+            || q.contains("theme")
+            || q.contains("summary")
+            || q.contains("cluster")
+            || q.contains("category")
+        {
+            w.concept_boost = 1.55;
+        }
+        w
+    }
+
+    /// Returns the dynamic multiplier for `kind` clamped to `[0.10, 4.0]`.
+    #[must_use]
+    pub const fn multiplier_for(self, kind: EdgeKind) -> f64 {
+        let raw = match kind {
+            EdgeKind::FactRelation
+            | EdgeKind::WikiLink
+            | EdgeKind::MentionsEntity
+            | EdgeKind::CoAccessed
+            | EdgeKind::Supports => self.semantic_boost,
+            EdgeKind::Supersedes | EdgeKind::NextPassage | EdgeKind::EpisodeTrace => {
+                self.temporal_boost
+            }
+            EdgeKind::Community
+            | EdgeKind::BelongsToSet
+            | EdgeKind::ContainsPassage
+            | EdgeKind::Evidence => self.concept_boost,
+            EdgeKind::CodeCalls
+            | EdgeKind::CodeImports
+            | EdgeKind::CodeDefines
+            | EdgeKind::CodeExtends
+            | EdgeKind::SchemaReferences
+            | EdgeKind::SkillRequires
+            | EdgeKind::WorkflowStep
+            | EdgeKind::SkillAppliesTo
+            | EdgeKind::Demonstrates => self.causal_boost,
+            EdgeKind::Contradicts | EdgeKind::SkillFailsUnder | EdgeKind::DocDriftsFrom => 1.0,
+        };
+        raw.clamp(0.10, 4.0)
+    }
+
+    /// Deterministic 64-bit FNV-1a fingerprint for topology & query cache isolation.
+    #[must_use]
+    pub fn fingerprint(self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for bits in [
+            self.semantic_boost.to_bits(),
+            self.temporal_boost.to_bits(),
+            self.concept_boost.to_bits(),
+            self.causal_boost.to_bits(),
+        ] {
+            for b in bits.to_le_bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        h
+    }
+}
+
 /// Configuration parameters for Conjunctive Heat Kernel Hypergraph Diffusion.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HypergraphPprConfig {
@@ -34,6 +162,8 @@ pub struct HypergraphPprConfig {
     pub nary_synergy: f64,
     /// `Cognee`-style exponent scaling `Hyperedge::feedback_weight` (`0.0` disables feedback bias, `1.0` default).
     pub feedback_influence: f64,
+    /// Dynamic multi-signal edge weighting (`DW-GRPO`-style; defaults to neutral `1.0` across all 4 signals).
+    pub signal_weights: SignalEdgeWeights,
 }
 
 impl Default for HypergraphPprConfig {
@@ -47,6 +177,7 @@ impl Default for HypergraphPprConfig {
             seed_power: 2.0,
             nary_synergy: 0.65,
             feedback_influence: 1.0,
+            signal_weights: SignalEdgeWeights::default(),
         }
     }
 }
@@ -57,6 +188,7 @@ pub struct HypergraphCache {
     built_revision: u64,
     built_gamma_bits: u64,
     built_fb_bits: u64,
+    built_signal_fp: u64,
     node_ids: Vec<NodeId>,
     id_to_idx: HashMap<NodeId, usize>,
     node_out_deg: Vec<f64>,
@@ -96,12 +228,15 @@ impl HypergraphCache {
         now: crate::model::Timestamp,
         gamma: f64,
         feedback_influence: f64,
+        signal_weights: SignalEdgeWeights,
     ) {
         let gamma_bits = gamma.to_bits();
         let fb_bits = feedback_influence.to_bits();
+        let sig_fp = signal_weights.fingerprint();
         if self.built_revision == store.revision()
             && self.built_gamma_bits == gamma_bits
             && self.built_fb_bits == fb_bits
+            && self.built_signal_fp == sig_fp
             && self.node_ids.len() == store.node_count()
         {
             return;
@@ -111,10 +246,12 @@ impl HypergraphCache {
             TemporalQuery::Current(now),
             gamma,
             feedback_influence,
+            signal_weights,
         );
         self.built_revision = store.revision();
         self.built_gamma_bits = gamma_bits;
         self.built_fb_bits = fb_bits;
+        self.built_signal_fp = sig_fp;
     }
 }
 
@@ -132,12 +269,23 @@ pub fn run_hypergraph_diffusion_cached(
     }
     match temporal {
         TemporalQuery::Current(now) => {
-            cache.sync_current(store, now, cfg.edge_size_gamma, cfg.feedback_influence);
+            cache.sync_current(
+                store,
+                now,
+                cfg.edge_size_gamma,
+                cfg.feedback_influence,
+                cfg.signal_weights,
+            );
             run_flat_heat_kernel(cache, seed_scores, cfg)
         }
         TemporalQuery::PointInTime { .. } | TemporalQuery::AllHistory => {
-            let mut tmp =
-                build_topology(store, temporal, cfg.edge_size_gamma, cfg.feedback_influence);
+            let mut tmp = build_topology(
+                store,
+                temporal,
+                cfg.edge_size_gamma,
+                cfg.feedback_influence,
+                cfg.signal_weights,
+            );
             run_flat_heat_kernel(&mut tmp, seed_scores, cfg)
         }
     }
@@ -160,6 +308,7 @@ fn build_topology(
     temporal: TemporalQuery,
     edge_size_gamma: f64,
     feedback_influence: f64,
+    signal_weights: SignalEdgeWeights,
 ) -> HypergraphCache {
     let node_ids: Vec<NodeId> = store.nodes().map(|n| n.id).collect();
     let n = node_ids.len();
@@ -187,8 +336,14 @@ fn build_topology(
         if card < 2.0 {
             continue;
         }
-        let eff_w =
-            edge.effective_weight_with_feedback(feedback_influence) * card.powf(-edge_size_gamma);
+        let sig_mult = if signal_weights.is_neutral() {
+            1.0
+        } else {
+            signal_weights.multiplier_for(edge.kind)
+        };
+        let eff_w = edge.effective_weight_with_feedback(feedback_influence)
+            * sig_mult
+            * card.powf(-edge_size_gamma);
 
         let mut members = Vec::with_capacity(edge.participants.len());
         let mut in_sum = 0.0;
@@ -256,6 +411,7 @@ fn build_topology(
         built_revision: store.revision(),
         built_gamma_bits: edge_size_gamma.to_bits(),
         built_fb_bits: feedback_influence.to_bits(),
+        built_signal_fp: signal_weights.fingerprint(),
         node_ids,
         id_to_idx,
         node_out_deg,

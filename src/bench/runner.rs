@@ -898,7 +898,31 @@ pub struct SemanticaLlamaPgGraphitiV0180Summary {
     pub pgcontext_facets_group_by_and_keyset_scroll_ok: bool,
 }
 
-/// Complete 41-track benchmark summary.
+/// Track 42 (`v0.19.0`) `NVIDIA/auto-ontology` + `Hindsight` + `Hyper-Extract` + `graphrag-rs`
+/// Frontier: Compiled Relational Semantic Metric Catalog + Kou–Markowsky–Berman Steiner SQL
+/// Join-Path Planner + Fan-Out Chasm Detection + Pre-Execution Schema Answerability Gate,
+/// Compiled Standing `MentalModel`s ($O(1)$ microsecond reads + SHA-256 auto-staleness) +
+/// `CARA` Epistemic Disposition Profiles, Zero-LLM YAML Domain $n$-ary Extraction Templates +
+/// WGS84 Haversine & Hierarchical Region Spatial Filtering (`AutoSpatioTemporalGraph`),
+/// Allen-13 Temporal-Consistent Causal Chain Pruning + Symbolic Anchoring + Dynamic Multi-Signal
+/// Edge Weighting, and Schema `v15` / `.awbin` lossless persistence.
+#[derive(Debug, Clone)]
+pub struct AutoOntologyHindsightHyperGraphV0190Summary {
+    /// Multi-table Steiner SQL join plan, chasm fan-out warning, disconnected-table detection, and Answerability Gate (`Draft` -> `Certified` + unmapped rejection).
+    pub auto_ontology_steiner_join_fanout_and_answerability_ok: bool,
+    /// Compiled `MentalModel` $O(1)$ cache hit, auto-staleness refresh on supersession, `Sleep-Time` refresh, and `CARA` Auditor vs Explorer separation.
+    pub hindsight_compiled_mental_model_o1_staleness_and_cara_ok: bool,
+    /// Built-in & custom YAML `Hyper-Extract` $n$-ary hyperedge extraction + WGS84 Haversine radius & hierarchical region spatial filtering.
+    pub hyper_extract_yaml_nary_and_spatial_haversine_ok: bool,
+    /// Allen-13 causal chain pruning of anachronistic hops + Symbolic Anchoring + Dynamic Multi-Signal Edge Weighting (`causal_boost`).
+    pub graphrag_allen13_causal_chains_anchors_and_signal_weights_ok: bool,
+    /// Lossless Schema `v15` JSON and `.awbin` binary round-trip for `GeoLocation`, `SemanticCatalog`, and `MentalModelRegistry`.
+    pub schema_v15_and_awbin_roundtrip_ok: bool,
+    /// Microseconds for an $O(1)$ standing `MentalModel` cache hit.
+    pub mental_model_o1_read_us: u128,
+}
+
+/// Complete 42-track benchmark summary.
 #[derive(Debug, Clone)]
 pub struct BenchmarkSummary {
     /// Track 1 rows.
@@ -986,9 +1010,12 @@ pub struct BenchmarkSummary {
     pub track40_v0170_security_speed_frontier: SecuritySpeedFrontierV0170Summary,
     /// Track 41 `v0.18.0` `Semantica` + `LlamaIndex` + `pgContext` + `Graphiti` Frontier.
     pub track41_v0180_semantica_llama_pg_graphiti: SemanticaLlamaPgGraphitiV0180Summary,
+    /// Track 42 `v0.19.0` `NVIDIA/auto-ontology` + `Hindsight` + `Hyper-Extract` + `graphrag-rs` Frontier.
+    pub track42_v0190_auto_ontology_hindsight_hyper_graph:
+        AutoOntologyHindsightHyperGraphV0190Summary,
 }
 
-/// Runs the entire 41-track benchmark suite comparing baselines against `AgentWiki`.
+/// Runs the entire 42-track benchmark suite comparing baselines against `AgentWiki`.
 #[must_use]
 pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSummary {
     let track1_multihop = run_track1_multihop(weights, label);
@@ -1037,6 +1064,8 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
     let track40_v0170_security_speed_frontier = run_track40_v0170_security_speed_frontier(weights);
     let track41_v0180_semantica_llama_pg_graphiti =
         run_track41_v0180_semantica_llama_pg_graphiti(weights);
+    let track42_v0190_auto_ontology_hindsight_hyper_graph =
+        run_track42_v0190_auto_ontology_hindsight_hyper_graph(weights);
 
     BenchmarkSummary {
         track1_multihop,
@@ -1081,6 +1110,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         track39_v0160_iwe_tencent_openkb,
         track40_v0170_security_speed_frontier,
         track41_v0180_semantica_llama_pg_graphiti,
+        track42_v0190_auto_ontology_hindsight_hyper_graph,
     }
 }
 
@@ -13498,5 +13528,473 @@ fn run_track41_v0180_semantica_llama_pg_graphiti(
         llamaindex_sentence_window_auto_merge_and_long_context_ok,
         pgcontext_two_phase_exact_verify_acl_and_metrics_ok,
         pgcontext_facets_group_by_and_keyset_scroll_ok,
+    }
+}
+
+fn run_track42_v0190_auto_ontology_hindsight_hyper_graph(
+    weights: RetrievalWeights,
+) -> AutoOntologyHindsightHyperGraphV0190Summary {
+    use crate::AgentWiki;
+    use crate::evolve::{DispositionProfile, MentalModelStatus, SleepCycleConfig};
+    use crate::graph::{
+        AnswerabilityVerdict, CausalChainConfig, CertificationStatus, CertifiedMetric, JoinWarning,
+    };
+    use crate::model::{
+        AllenRelation, ClaimKey, EdgeKind, GeoLocation, NodeDraft, Opinion, Participant,
+        ParticipantRole, SourceTrust,
+    };
+    use crate::retrieval::{MetadataFilter, SignalEdgeWeights};
+    use std::fs;
+
+    let mut wiki = AgentWiki::with_weights(weights);
+    let now = Timestamp(10_000);
+    let tmp = std::env::temp_dir().join(format!("agent_wiki_t42_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let _ = fs::create_dir_all(&tmp);
+
+    // 1. NVIDIA/auto-ontology Semantic Metric Catalog + Steiner SQL Join Planner + Answerability Gate!
+    let ddl = "\
+CREATE TABLE states (id INTEGER PRIMARY KEY, code TEXT NOT NULL);
+CREATE TABLE cities (id INTEGER PRIMARY KEY, name TEXT NOT NULL, state_id INTEGER REFERENCES states(id));
+CREATE TABLE customers (id INTEGER PRIMARY KEY, email TEXT NOT NULL, city_id INTEGER REFERENCES cities(id));
+CREATE TABLE invoices (id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers(id), status TEXT NOT NULL);
+CREATE TABLE invoice_lines (id INTEGER PRIMARY KEY, invoice_id INTEGER REFERENCES invoices(id), extended_price NUMERIC NOT NULL);
+CREATE TABLE support_tickets (id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers(id), severity TEXT NOT NULL);
+CREATE TABLE audit_logs (id INTEGER PRIMARY KEY, payload TEXT NOT NULL);
+";
+    let ing = wiki.ingest_sql_semantic_layer("db/ecommerce.sql", ddl);
+    wiki.upsert_certified_metric(CertifiedMetric {
+        id: "monthly_active_revenue".to_string(),
+        name: "Monthly Active Revenue".to_string(),
+        synonyms: vec!["mar".to_string(), "paid revenue".to_string()],
+        description: "Extended price across paid invoices".to_string(),
+        sql_expression: "SUM(invoice_lines.extended_price)".to_string(),
+        filter_clause: Some("invoices.status = 'PAID'".to_string()),
+        required_tables: vec!["invoice_lines".to_string(), "invoices".to_string()],
+        required_columns: vec![
+            ("invoice_lines".to_string(), "extended_price".to_string()),
+            ("invoices".to_string(), "status".to_string()),
+        ],
+        grain: "invoice_line".to_string(),
+        status: CertificationStatus::Draft,
+        certified_by: None,
+        certified_at: None,
+    });
+    let steiner = wiki.plan_sql_join_path(&["invoice_lines", "customers", "states"]);
+    let fanout = wiki.plan_sql_join_path(&["invoices", "support_tickets"]);
+    let disconn = wiki.plan_sql_join_path(&["invoices", "audit_logs"]);
+    let ans_draft = wiki.check_schema_answerable(
+        "Monthly Active Revenue by states",
+        &["Monthly Active Revenue".to_string(), "states".to_string()],
+        true,
+    );
+    let certified_ok = wiki.certify_metric("monthly_active_revenue", "steward", now);
+    let ans_cert = wiki.check_schema_answerable(
+        "Monthly Active Revenue by states",
+        &["Monthly Active Revenue".to_string(), "states".to_string()],
+        true,
+    );
+    let ans_missing = wiki.check_schema_answerable(
+        "Net Promoter Score by states",
+        &["Net Promoter Score".to_string(), "states".to_string()],
+        true,
+    );
+    let auto_ontology_steiner_join_fanout_and_answerability_ok = ing.tables_registered == 7
+        && steiner.connected
+        && steiner.tables_in_plan.len() == 5
+        && steiner.joins.len() == 4
+        && fanout.warnings.iter().any(
+            |w| matches!(w, JoinWarning::FanOutTrap { hub_table, .. } if hub_table == "customers"),
+        )
+        && !disconn.connected
+        && disconn.disconnected_tables == vec!["audit_logs".to_string()]
+        && ans_draft.verdict == AnswerabilityVerdict::PartiallyAnswerable
+        && certified_ok
+        && ans_cert.verdict == AnswerabilityVerdict::Answerable
+        && ans_missing.verdict == AnswerabilityVerdict::Unanswerable
+        && !ans_missing.suggestions.is_empty();
+
+    // 2. Hindsight Compiled Standing MentalModels + Auto-Staleness + CARA Disposition Profiles!
+    let claim_v1 = ClaimKey::new("jwt_signer", "algorithm", "prod", "rs256");
+    let claim_v2 = ClaimKey::new("jwt_signer", "algorithm", "prod", "ed25519");
+    let _ = wiki.retain(
+        NodeDraft::new(
+            NodeKind::Fact,
+            "JWT Signing Policy",
+            "Production gateway signs bearer tokens using RS256.",
+            now,
+        )
+        .with_tags(["auth", "security"])
+        .with_trust(SourceTrust::HumanSpec, 0.95)
+        .with_claim(claim_v1),
+    );
+    let guess_id = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "JWT Speculative Bottleneck Guess",
+                "Unverified guess that JWT signing latency spikes from Redis.",
+                now,
+            )
+            .with_tags(["auth"])
+            .with_trust(SourceTrust::AgentInferred, 0.45),
+        )
+        .expect("guess")
+        .node_id;
+
+    let mm = wiki.compile_mental_model(
+        "auth-posture",
+        "Auth Posture",
+        "JWT signing policy gateway tokens",
+        vec!["auth".to_string()],
+        None,
+        DispositionProfile::auditor(),
+        now,
+    );
+    let t_read = Instant::now();
+    let r_hit = wiki
+        .read_mental_model("auth-posture", true, Timestamp(now.raw() + 10))
+        .expect("hit");
+    let mental_model_o1_read_us = t_read.elapsed().as_micros();
+
+    // CARA separation in retrieval: Auditor excludes unverified guess; Explorer includes it!
+    let aud_search = wiki.search(
+        &QueryRequest::current("JWT speculative bottleneck latency Redis", now)
+            .with_disposition(DispositionProfile::auditor())
+            .with_top_k(6),
+    );
+    let exp_search = wiki.search(
+        &QueryRequest::current("JWT speculative bottleneck latency Redis", now)
+            .with_disposition(DispositionProfile::explorer())
+            .with_top_k(6),
+    );
+
+    // Supersede JWT policy -> triggers auto-staleness & Sleep-Time incremental refresh!
+    let _ = wiki.retain(
+        NodeDraft::new(
+            NodeKind::Fact,
+            "JWT Signing Policy v2",
+            "Production gateway migrated bearer token signing to Ed25519 (EdDSA).",
+            Timestamp(now.raw() + 50),
+        )
+        .with_tags(["auth", "security"])
+        .with_trust(SourceTrust::VerifiedTest, 0.98)
+        .with_claim(claim_v2),
+    );
+    let sleep_rep = wiki
+        .run_sleep_cycle(Timestamp(now.raw() + 60), &SleepCycleConfig::default())
+        .expect("sleep");
+    let r_after = wiki
+        .read_mental_model("auth-posture", true, Timestamp(now.raw() + 70))
+        .expect("after");
+
+    let hindsight_compiled_mental_model_o1_staleness_and_cara_ok = mm.status
+        == MentalModelStatus::Fresh
+        && mm.summary.contains("RS256")
+        && r_hit.cache_hit
+        && !r_hit.was_refreshed
+        && !aud_search.ranked.iter().any(|h| h.node_id == guess_id)
+        && exp_search.ranked.iter().any(|h| h.node_id == guess_id)
+        && sleep_rep.mental_models_refreshed >= 1
+        && r_after.cache_hit
+        && r_after.model.summary.contains("Ed25519");
+
+    // 3. Hyper-Extract YAML Domain Templates + WGS84 Haversine & Hierarchical Spatial Search!
+    let inc_eu = wiki
+        .extract_with_named_or_yaml_template(
+            "incident_postmortem",
+            "INC-EU Frankfurt Pool Exhaustion",
+            "Date: 2026-08-14\nRegion: eu-west/frankfurt\nZone: eu-west-1a\nCoords: 50.1109, 8.6821\nService: payments-eu\nRoot Cause: Idle pool timeout bug\nImpact: 503 checkout errors\nMitigation: Increase max_idle_conns to 64",
+            now,
+        )
+        .expect("eu");
+    let custom_yaml = "\
+template: outage_note
+description: Regional outage card
+auto_type: auto_spatio_temporal_graph
+record_kind: fact
+tags: outage, payments
+edge_kind: fact_relation
+edge_label: outage_nary
+slots:
+  - name: service | role: subject | kind: entity | required: true | markers: service
+  - name: fix | role: output | kind: skill | required: true | markers: fix
+";
+    let inc_us = wiki
+        .extract_with_named_or_yaml_template(
+            custom_yaml,
+            "INC-US San Francisco Pool Alert",
+            "Region: us-west/california\nZone: us-west-1a\nCoords: 37.7749, -122.4194\nService: payments-us\nFix: Restart connection pooler",
+            now,
+        )
+        .expect("us");
+
+    let eu_spatial = wiki.search_spatial(
+        "payments pool",
+        Some(50.11),
+        Some(8.68),
+        Some(25.0),
+        Some("eu-west"),
+        None,
+        8,
+        Timestamp(now.raw() + 80),
+    );
+    let flt = MetadataFilter::parse_expr("geo_within(50.11,8.68,25) AND region==eu-west")
+        .expect("spatial filter");
+    let eu_node = wiki.store.node(inc_eu.record_node).expect("eu node");
+    let us_node = wiki.store.node(inc_us.record_node).expect("us node");
+
+    let hyper_extract_yaml_nary_and_spatial_haversine_ok = inc_eu.hyperedge_arity == 5
+        && inc_us.hyperedge_arity == 3
+        && flt.matches(eu_node)
+        && !flt.matches(us_node)
+        && eu_spatial
+            .ranked
+            .iter()
+            .any(|h| h.node_id == inc_eu.record_node)
+        && !eu_spatial
+            .ranked
+            .iter()
+            .any(|h| h.node_id == inc_us.record_node);
+
+    // 4. graphrag-rs Allen-13 Causal Chains + Symbolic Anchoring + Dynamic Signal Edge Weighting!
+    let mut c_wiki = AgentWiki::with_weights(weights);
+    let c1 = c_wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Timeout Config Change",
+                "Changed db pool timeout at t=100",
+                Timestamp(100),
+            )
+            .with_source_loc("config/db.toml:14")
+            .with_trust(SourceTrust::VerifiedTest, 0.96),
+        )
+        .expect("c1")
+        .node_id;
+    if let Some(n) = c_wiki.store.node_mut(c1) {
+        n.temporal.close_valid(Timestamp(140));
+    }
+    let c2 = c_wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Replica Pool Saturated",
+                "Replica connection pool saturated at t=200",
+                Timestamp(200),
+            )
+            .with_trust(SourceTrust::VerifiedTest, 0.95),
+        )
+        .expect("c2")
+        .node_id;
+    if let Some(n) = c_wiki.store.node_mut(c2) {
+        n.temporal.close_valid(Timestamp(240));
+    }
+    let c3 = c_wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Checkout Latency Spike",
+                "Checkout p99 crossed 5s at t=300",
+                Timestamp(300),
+            )
+            .with_source_loc("src/checkout/handler.rs:77")
+            .with_trust(SourceTrust::VerifiedTest, 0.97),
+        )
+        .expect("c3")
+        .node_id;
+    let old_trap = c_wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Old Prior Week Warning",
+                "Unrelated alert from t=10..40",
+                Timestamp(10),
+            )
+            .with_trust(SourceTrust::AgentObserved, 0.90),
+        )
+        .expect("trap")
+        .node_id;
+    if let Some(n) = c_wiki.store.node_mut(old_trap) {
+        n.temporal.close_valid(Timestamp(40));
+    }
+    let op = Opinion::from_source(SourceTrust::VerifiedTest, 0.95);
+    let _ = c_wiki.store.add_hyperedge(
+        EdgeKind::FactRelation,
+        "causes",
+        vec![
+            Participant::new(c1, ParticipantRole::Subject),
+            Participant::new(c2, ParticipantRole::Object),
+        ],
+        1.2,
+        op,
+        crate::model::BiTemporal::at(Timestamp(200)),
+    );
+    let _ = c_wiki.store.add_hyperedge(
+        EdgeKind::FactRelation,
+        "triggers",
+        vec![
+            Participant::new(c2, ParticipantRole::Subject),
+            Participant::new(c3, ParticipantRole::Object),
+        ],
+        1.2,
+        op,
+        crate::model::BiTemporal::at(Timestamp(300)),
+    );
+    let _ = c_wiki.store.add_hyperedge(
+        EdgeKind::FactRelation,
+        "spurious_backwards",
+        vec![
+            Participant::new(c1, ParticipantRole::Subject),
+            Participant::new(old_trap, ParticipantRole::Object),
+        ],
+        1.2,
+        op,
+        crate::model::BiTemporal::at(Timestamp(200)),
+    );
+    let c_rep = c_wiki.trace_causal_chains(
+        c1,
+        None,
+        &CausalChainConfig {
+            now: Timestamp(350),
+            ..CausalChainConfig::default()
+        },
+    );
+
+    // Dynamic Multi-Signal Edge Weighting: `CodeCalls` causal target beats `WikiLink` distractor!
+    let mut s_wiki = AgentWiki::with_weights(weights);
+    let seed = s_wiki
+        .retain(NodeDraft::new(
+            NodeKind::Entity,
+            "BillingEntrypoint",
+            "billing entrypoint trigger zq9",
+            now,
+        ))
+        .expect("seed")
+        .node_id;
+    let causal_dst = s_wiki
+        .retain(NodeDraft::new(
+            NodeKind::Entity,
+            "LedgerSettlementEngine",
+            "executes immutable ledger commit",
+            now,
+        ))
+        .expect("cd")
+        .node_id;
+    let wiki_dst = s_wiki
+        .retain(NodeDraft::new(
+            NodeKind::Entity,
+            "BillingStyleGuide",
+            "describes prose formatting conventions",
+            now,
+        ))
+        .expect("wd")
+        .node_id;
+    let _ = s_wiki.link(
+        EdgeKind::CodeCalls,
+        "calls",
+        vec![
+            Participant::new(seed, ParticipantRole::Subject),
+            Participant::new(causal_dst, ParticipantRole::Object),
+        ],
+        1.0,
+        now,
+    );
+    let _ = s_wiki.link(
+        EdgeKind::WikiLink,
+        "mentions",
+        vec![
+            Participant::new(seed, ParticipantRole::Subject),
+            Participant::new(wiki_dst, ParticipantRole::Object),
+        ],
+        1.0,
+        now,
+    );
+    let sig_res = s_wiki.search(
+        &QueryRequest::current("billing entrypoint trigger zq9", now)
+            .with_signal_weights(SignalEdgeWeights {
+                semantic_boost: 0.25,
+                temporal_boost: 1.0,
+                concept_boost: 1.0,
+                causal_boost: 3.0,
+            })
+            .with_top_k(4),
+    );
+    let pos_causal = sig_res.ranked.iter().position(|h| h.node_id == causal_dst);
+    let pos_wiki = sig_res.ranked.iter().position(|h| h.node_id == wiki_dst);
+
+    let graphrag_allen13_causal_chains_anchors_and_signal_weights_ok =
+        c_rep.pruned_anachronistic_hops == 1
+            && c_rep.chains.len() == 1
+            && c_rep.chains[0].nodes == vec![c1, c2, c3]
+            && c_rep.chains[0].hops[0].allen_relation == AllenRelation::Before
+            && c_rep
+                .symbolic_anchors
+                .iter()
+                .any(|a| a.anchor == "src/checkout/handler.rs:77")
+            && matches!((pos_causal, pos_wiki), (Some(a), Some(b)) if a < b);
+
+    // 5. Lossless Schema v15 JSON + `.awbin` Binary Persistence Round-Trip!
+    let geo_node_id = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Entity,
+                "Tokyo Edge POP",
+                "Edge point of presence in ap-northeast.",
+                now,
+            )
+            .with_geo_location(
+                GeoLocation::coords(35.6762, 139.6503)
+                    .with_region("ap-northeast/tokyo")
+                    .with_zone("ap-northeast-1a"),
+            ),
+        )
+        .expect("geo")
+        .node_id;
+    let json_path = tmp.join("v15.json");
+    let bin_path = tmp.join("v15.awbin");
+    wiki.save(&json_path).expect("save v15 json");
+    let _ = wiki.save_binary(&bin_path).expect("save v15 bin");
+
+    let loaded_json = AgentWiki::load(&json_path).expect("load v15 json");
+    let loaded_bin = AgentWiki::load_binary(&bin_path).expect("load v15 bin");
+
+    let schema_v15_and_awbin_roundtrip_ok = loaded_json.store.semantic_catalog().tables.len() == 7
+        && loaded_json
+            .store
+            .semantic_catalog()
+            .metrics
+            .contains_key("monthly_active_revenue")
+        && loaded_json
+            .store
+            .mental_models()
+            .get("auth-posture")
+            .is_some()
+        && loaded_json
+            .store
+            .node(geo_node_id)
+            .and_then(|n| n.geo_location.as_ref())
+            .is_some_and(|g| g.matches_region("ap-northeast"))
+        && loaded_bin.store.semantic_catalog().tables.len() == 7
+        && loaded_bin
+            .store
+            .mental_models()
+            .get("auth-posture")
+            .is_some()
+        && loaded_bin
+            .store
+            .node(geo_node_id)
+            .and_then(|n| n.geo_location.as_ref())
+            .is_some_and(|g| g.matches_region("ap-northeast"));
+
+    let _ = fs::remove_dir_all(&tmp);
+
+    AutoOntologyHindsightHyperGraphV0190Summary {
+        auto_ontology_steiner_join_fanout_and_answerability_ok,
+        hindsight_compiled_mental_model_o1_staleness_and_cara_ok,
+        hyper_extract_yaml_nary_and_spatial_haversine_ok,
+        graphrag_allen13_causal_chains_anchors_and_signal_weights_ok,
+        schema_v15_and_awbin_roundtrip_ok,
+        mental_model_o1_read_us,
     }
 }

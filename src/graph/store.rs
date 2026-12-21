@@ -6,9 +6,11 @@ use std::fmt::Write as _;
 use crate::error::{Result, WikiError};
 use crate::evolve::{
     DecisionRegistry, DialecticModel, EvolutionLedger, ExecutionReceipt, GovernanceRegistry,
-    Instinct, RejectedEdit,
+    Instinct, MentalModel, MentalModelRegistry, RejectedEdit,
 };
-use crate::graph::{BranchRegistry, ChartRegistry, CoAccessTracker, ConsolidationQueue};
+use crate::graph::{
+    BranchRegistry, ChartRegistry, CoAccessTracker, ConsolidationQueue, SemanticCatalog,
+};
 use crate::ingest::LineageTrackingTable;
 use crate::model::{
     ActrTrace, BanditStats, BiTemporal, BlockEditOp, BlockEditOutcome, CoreMemoryBlock, EdgeId,
@@ -172,6 +174,10 @@ pub struct HypergraphStore {
     execution_receipts: BTreeMap<String, ExecutionReceipt>,
     /// Persisted first-class agent [`DecisionRegistry`] with causal chains & precedents (`Semantica`).
     decisions: DecisionRegistry,
+    /// Compiled relational [`SemanticCatalog`] (tables, business terms, certified SQL metrics, join planner).
+    semantic_catalog: SemanticCatalog,
+    /// Compiled standing [`MentalModelRegistry`] (`hindsight`-inspired pre-computed views with auto-staleness).
+    mental_models: MentalModelRegistry,
     /// Bounded ring of recent `(revision, NodeId)` node mutations enabling `O(delta)` incremental index sync.
     dirty_node_log: Vec<(u64, NodeId)>,
     /// Minimum revision strictly covered by `dirty_node_log`; older revisions trigger a full rebuild.
@@ -636,6 +642,7 @@ impl HypergraphStore {
             custom_category,
             memory_tier: draft.memory_tier,
             index_fields: draft.index_fields,
+            geo_location: draft.geo_location,
             version: 1,
         };
         self.nodes.insert(id, node);
@@ -1062,6 +1069,47 @@ impl HypergraphStore {
     pub fn set_decisions(&mut self, decisions: DecisionRegistry) {
         self.decisions = decisions;
         self.revision = self.revision.saturating_add(1);
+    }
+
+    /// Returns a read-only reference to the compiled relational [`SemanticCatalog`].
+    #[must_use]
+    pub const fn semantic_catalog(&self) -> &SemanticCatalog {
+        &self.semantic_catalog
+    }
+
+    /// Mutably accesses the compiled relational [`SemanticCatalog`] and bumps revision.
+    pub fn semantic_catalog_mut(&mut self) -> &mut SemanticCatalog {
+        self.revision = self.revision.saturating_add(1);
+        &mut self.semantic_catalog
+    }
+
+    /// Replaces the persisted [`SemanticCatalog`] (e.g. during Schema `v15` restore).
+    pub fn set_semantic_catalog(&mut self, catalog: SemanticCatalog) {
+        self.semantic_catalog = catalog;
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    /// Returns a read-only reference to the compiled standing [`MentalModelRegistry`].
+    #[must_use]
+    pub const fn mental_models(&self) -> &MentalModelRegistry {
+        &self.mental_models
+    }
+
+    /// Mutably accesses the [`MentalModelRegistry`].
+    pub fn mental_models_mut(&mut self) -> &mut MentalModelRegistry {
+        &mut self.mental_models
+    }
+
+    /// Replaces the persisted [`MentalModelRegistry`] without bumping revision (preserving
+    /// compiled freshness baselines across snapshot restore).
+    pub fn set_mental_models(&mut self, models: MentalModelRegistry) {
+        self.mental_models = models;
+    }
+
+    /// Upserts a single compiled [`MentalModel`] without bumping `store.revision()`, ensuring
+    /// $O(1)$ cache-hit counter updates and recompiles never trigger spurious staleness cascades.
+    pub fn set_mental_model_without_bumping_rev(&mut self, model: MentalModel) {
+        self.mental_models.upsert(model);
     }
 
     /// `Graphiti`-inspired **Edge-Level Temporal Invalidation (`invalid_at`)**:

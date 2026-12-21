@@ -8,19 +8,20 @@ use std::path::Path;
 use crate::error::{Result, WikiError};
 use crate::evolve::{
     ApprovalStatus, DecisionRegistry, ExecutionReceipt, GovernanceRegistry, Instinct,
-    InstinctScope, MutationRecord, MutationTarget, PreferenceEntry, RejectedEdit,
+    InstinctScope, MentalModelRegistry, MutationRecord, MutationTarget, PreferenceEntry,
+    RejectedEdit,
 };
 use crate::graph::{
     BranchSnapshot, ChartRegistry, CoAccessTracker, CorpusProfile, EpisodeOutcome, EpisodeRecord,
-    HypergraphStore,
+    HypergraphStore, SemanticCatalog,
 };
 use crate::ingest::{LineageTrackingTable, SyncManifest};
 use crate::io::json::JsonValue;
 use crate::model::{
     AccessPolicy, AccessVisibility, ActrTrace, BanditStats, BiTemporal, BlockVisibility, ClaimKey,
-    CoreMemoryBlock, EdgeId, EdgeKind, EpisodeId, Hyperedge, MemoryTier, Node, NodeDraft, NodeId,
-    NodeKind, NodeStatus, OntologySchema, Opinion, Participant, ParticipantRole, SourceTrust,
-    TeamRegistry, TierContent, Timestamp,
+    CoreMemoryBlock, EdgeId, EdgeKind, EpisodeId, GeoLocation, Hyperedge, MemoryTier, Node,
+    NodeDraft, NodeId, NodeKind, NodeStatus, OntologySchema, Opinion, Participant, ParticipantRole,
+    SourceTrust, TeamRegistry, TierContent, Timestamp,
 };
 use crate::retrieval::CustomCategoryRegistry;
 
@@ -204,6 +205,9 @@ pub fn encode_full_snapshot_json(store: &HypergraphStore, manifest: &SyncManifes
                             .collect(),
                     ),
                 ));
+            }
+            if let Some(ref geo) = n.geo_location {
+                fields.push(("geo_location", geo.to_json()));
             }
             if let Some(ref c) = n.claim_key {
                 fields.push((
@@ -535,7 +539,7 @@ pub fn encode_full_snapshot_json(store: &HypergraphStore, manifest: &SyncManifes
     );
 
     let mut root_fields = vec![
-        ("schema_version", JsonValue::Number(14.0)),
+        ("schema_version", JsonValue::Number(15.0)),
         ("nodes", JsonValue::Array(nodes)),
         ("edges", JsonValue::Array(edges)),
         ("episodes", JsonValue::Array(episodes)),
@@ -613,6 +617,12 @@ pub fn encode_full_snapshot_json(store: &HypergraphStore, manifest: &SyncManifes
     }
     if !store.decisions().is_empty() {
         root_fields.push(("decisions", store.decisions().to_json()));
+    }
+    if !store.semantic_catalog().is_empty() {
+        root_fields.push(("semantic_catalog", store.semantic_catalog().to_json()));
+    }
+    if !store.mental_models().is_empty() {
+        root_fields.push(("mental_models", store.mental_models().to_json()));
     }
     JsonValue::object(root_fields)
 }
@@ -865,6 +875,9 @@ pub fn decode_full_snapshot_json(root: &JsonValue) -> Result<(HypergraphStore, S
                 let idxf = extract_str_array(item.field("index_fields"));
                 if !idxf.is_empty() {
                     node.index_fields = idxf;
+                }
+                if let Some(geo_val) = item.field("geo_location") {
+                    node.geo_location = GeoLocation::from_json(geo_val);
                 }
             }
             id_map.insert(old_id, new_id);
@@ -1455,6 +1468,46 @@ pub fn decode_full_snapshot_json(root: &JsonValue) -> Result<(HypergraphStore, S
         }
     }
 
+    if let Some(sem_val) = root.field("semantic_catalog") {
+        let mut cat = SemanticCatalog::from_json(sem_val);
+        for tbl in cat.tables.values_mut() {
+            if let Some(old_nid) = tbl.node_id {
+                tbl.node_id = id_map.get(&old_nid.raw()).copied();
+            }
+        }
+        if !cat.is_empty() {
+            store.set_semantic_catalog(cat);
+        }
+    }
+
+    if let Some(mm_val) = root.field("mental_models") {
+        let mut reg = MentalModelRegistry::from_json(mm_val);
+        for model in reg.models.values_mut() {
+            let mut remapped_any = false;
+            model.backing_nodes = model
+                .backing_nodes
+                .iter()
+                .filter_map(|old| {
+                    let mapped = id_map.get(&old.raw()).copied()?;
+                    if mapped != *old {
+                        remapped_any = true;
+                    }
+                    Some(mapped)
+                })
+                .collect();
+            if remapped_any {
+                model.backing_evidence_sha256 = crate::evolve::compute_evidence_fingerprint(
+                    &store,
+                    &model.backing_nodes,
+                    model.compiled_at,
+                );
+            }
+        }
+        if !reg.is_empty() {
+            store.set_mental_models(reg);
+        }
+    }
+
     if let Some(JsonValue::Object(map)) = root.field("sync_manifest") {
         for (rel, val) in map {
             if let (Some(hash_hex), Some(old_nid)) = (
@@ -1624,6 +1677,9 @@ fn encode_node_record(n: &Node) -> JsonValue {
     if let Some(exp) = n.expires_at {
         fields.push(("expires_at", JsonValue::Number(exp.raw() as f64)));
     }
+    if let Some(ref geo) = n.geo_location {
+        fields.push(("geo_location", geo.to_json()));
+    }
     if let Some(ref c) = n.claim_key {
         fields.push((
             "claim",
@@ -1756,6 +1812,7 @@ fn decode_node_record(item: &JsonValue) -> Option<(NodeId, Node)> {
             .and_then(JsonValue::as_str)
             .map_or(MemoryTier::LongTermL2, MemoryTier::parse_str),
         index_fields: extract_str_array(item.field("index_fields")),
+        geo_location: item.field("geo_location").and_then(GeoLocation::from_json),
         version: item
             .field("version")
             .and_then(JsonValue::as_u64)

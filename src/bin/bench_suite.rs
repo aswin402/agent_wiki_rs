@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v0.18.0 (Semantica+LlamaIndex+pgContext+Graphiti)",
+        "AgentWiki v0.19.0 (AutoOntology+Hindsight+HyperExtract+Causal)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 41-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 42-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -807,5 +807,23 @@ fn main() {
         t41.llamaindex_sentence_window_auto_merge_and_long_context_ok,
         t41.pgcontext_two_phase_exact_verify_acl_and_metrics_ok,
         t41.pgcontext_facets_group_by_and_keyset_scroll_ok
+    );
+
+    let t42 = &summary.track42_v0190_auto_ontology_hindsight_hyper_graph;
+    println!();
+    println!(
+        "=== Track 42: v0.19.0 auto-ontology Semantic/Join + Hindsight MentalModels/CARA + Hyper-Extract YAML/Spatial + graphrag-rs Causal ==="
+    );
+    println!(
+        "  SteinerJoin+FanOut+Answer:  {} | MentalModel O(1)+CARA:       {} ({} us) | YAML N-ary+Spatial:         {}",
+        t42.auto_ontology_steiner_join_fanout_and_answerability_ok,
+        t42.hindsight_compiled_mental_model_o1_staleness_and_cara_ok,
+        t42.mental_model_o1_read_us,
+        t42.hyper_extract_yaml_nary_and_spatial_haversine_ok
+    );
+    println!(
+        "  Allen13 Causal+Anchors+Sig: {} | Schema v15 + .awbin RoundTr: {}",
+        t42.graphrag_allen13_causal_chains_anchors_and_signal_weights_ok,
+        t42.schema_v15_and_awbin_roundtrip_ok
     );
 }

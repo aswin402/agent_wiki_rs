@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
+use crate::evolve::{DispositionProfile, verify_execution_receipt};
 use crate::graph::{
     CommunityHierarchy, ConflictAlert, HypergraphStore, NodeSetMatchMode, is_node_set_anchor,
     matches_node_set_filter,
@@ -16,7 +17,7 @@ use crate::model::{NodeId, NodeKind, NodeStatus, RoutingMode, TemporalQuery, Tim
 use crate::retrieval::criteria::{ProjectScopeMode, RetrievalCriteria};
 use crate::retrieval::filter::MetadataFilter;
 use crate::retrieval::hypergraph_ppr::{
-    HypergraphCache, HypergraphPprConfig, run_hypergraph_diffusion_cached,
+    HypergraphCache, HypergraphPprConfig, SignalEdgeWeights, run_hypergraph_diffusion_cached,
 };
 use crate::retrieval::leann::LeannCsrIndex;
 use crate::retrieval::lexical::{Embedder, LexicalIndex, NoopEmbedder};
@@ -142,6 +143,10 @@ pub struct QueryRequest {
     pub focus_node: Option<NodeId>,
     /// Named retrieval reranking preset (`Default`, `FocalProximity`, `EpisodeCorroborated`, `MmrDiverse`).
     pub recipe: SearchRecipe,
+    /// Optional `Hindsight` `CARA` epistemic disposition lens filtering/weighting beliefs & trust.
+    pub disposition: Option<DispositionProfile>,
+    /// Optional `graphrag-rs` dynamic multi-signal edge weighting (`DW-GRPO`-style).
+    pub signal_weights: Option<SignalEdgeWeights>,
     /// Maximum ranked results returned by `search`.
     pub top_k: usize,
 }
@@ -169,8 +174,31 @@ impl QueryRequest {
             feedback_influence: 1.0,
             focus_node: None,
             recipe: SearchRecipe::Default,
+            disposition: None,
+            signal_weights: None,
             top_k: 12,
         }
+    }
+
+    /// Attaches a `CARA` epistemic [`DispositionProfile`] modulating belief gates and trust weighting.
+    #[must_use]
+    pub fn with_disposition(mut self, disposition: DispositionProfile) -> Self {
+        self.disposition = Some(disposition);
+        self
+    }
+
+    /// Attaches explicit dynamic multi-signal edge weights (`DW-GRPO`-style).
+    #[must_use]
+    pub const fn with_signal_weights(mut self, weights: SignalEdgeWeights) -> Self {
+        self.signal_weights = Some(weights);
+        self
+    }
+
+    /// Enables deterministic query-intent-adaptive dynamic edge weighting.
+    #[must_use]
+    pub fn with_adaptive_signal_weights(mut self) -> Self {
+        self.signal_weights = Some(SignalEdgeWeights::for_query_adaptive(&self.query));
+        self
     }
 
     /// Sets a focal center node ID for `Graphiti`-style shortest-path hop-distance reranking.
@@ -451,6 +479,13 @@ impl RetrievalEngine {
         let mut ns = req.node_sets.clone();
         ns.sort();
         let fb_bits = req.feedback_influence.to_bits();
+        let disp_fp = req
+            .disposition
+            .as_ref()
+            .map_or(0_u64, DispositionProfile::fingerprint);
+        let sig_fp = req
+            .signal_weights
+            .map_or(0_u64, SignalEdgeWeights::fingerprint);
         let scope = QueryCacheScope {
             store_revision: store.revision(),
             agent_id: req.agent_id.clone(),
@@ -460,7 +495,7 @@ impl RetrievalEngine {
             tags_key: tags.join(","),
             budget_or_top_k: req.top_k,
             mode_tag: format!(
-                "search:cand={}:flt={flt_fp:016x}:mps={}:psm={psm_tag}:exp={}:crit={crit_fp:016x}:ns={}:{}:fb={fb_bits:016x}:focus={}:rec={}",
+                "search:cand={}:flt={flt_fp:016x}:mps={}:psm={psm_tag}:exp={}:crit={crit_fp:016x}:ns={}:{}:fb={fb_bits:016x}:focus={}:rec={}:disp={disp_fp:016x}:sig={sig_fp:016x}",
                 req.include_candidates,
                 req.max_per_source.unwrap_or(0),
                 req.show_expired,
@@ -659,6 +694,9 @@ impl RetrievalEngine {
         // Stage 2: Sparse-frontier Heat Kernel Hypergraph Diffusion (k >= 1).
         let mut ppr_cfg = self.weights.ppr;
         ppr_cfg.feedback_influence = req.feedback_influence;
+        if let Some(sw) = req.signal_weights {
+            ppr_cfg.signal_weights = sw;
+        }
         let ppr_scores = run_hypergraph_diffusion_cached(
             store,
             &mut self.graph_cache,
@@ -773,6 +811,22 @@ impl RetrievalEngine {
             {
                 continue;
             }
+            // Optional `CARA` epistemic disposition gate & trust multiplier (`hindsight`-inspired).
+            let mut disposition_mult = 1.0_f64;
+            if let Some(ref disp) = req.disposition {
+                let has_receipt = node
+                    .extra_frontmatter
+                    .get("poem_receipt_id")
+                    .and_then(|rid| store.execution_receipt(rid))
+                    .is_some_and(|r| r.exit_code == 0 && verify_execution_receipt(store, r));
+                let is_disputed = node.status == NodeStatus::Disputed;
+                let Some(dm) =
+                    disp.evaluate_node_multiplier(node, has_receipt, is_disputed, ref_time)
+                else {
+                    continue;
+                };
+                disposition_mult = dm;
+            }
 
             let lex = seed_signals.get(&nid).map_or(0.0, |s| s.fused);
             let ppr = ppr_scores.get(&nid).copied().unwrap_or(0.0);
@@ -849,6 +903,9 @@ impl RetrievalEngine {
 
             if soft_project_mult < 1.0 {
                 base_score *= soft_project_mult;
+            }
+            if (disposition_mult - 1.0).abs() > 1e-9 {
+                base_score *= disposition_mult;
             }
             if let Some(ref crit) = req.criteria
                 && !crit.is_empty()
