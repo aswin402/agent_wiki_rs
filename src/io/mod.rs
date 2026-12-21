@@ -4,6 +4,7 @@
 pub mod compile_wiki;
 pub mod crypto_log;
 pub mod dox;
+pub mod events;
 pub mod hooks;
 pub mod http;
 pub mod json;
@@ -35,6 +36,9 @@ pub use dox::{
     DoxCompileReport, DoxComplianceReport, DoxContract, DoxResolution, DoxViolation,
     DoxViolationKind, compile_dox_tree, lint_store_dox_contracts, parse_dox_contract,
     resolve_dox_chain, verify_dox_compliance,
+};
+pub use events::{
+    MemoryEvent, MemoryEventBus, MemoryEventKind, WebhookSubscription, append_event_jsonl,
 };
 pub use hooks::{
     HarnessTarget, ObservationOutcome, PreCompactReport, PreCompactRequest, SessionEndReport,

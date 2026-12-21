@@ -971,6 +971,12 @@ fn encode_node_draft(d: &NodeDraft) -> JsonValue {
     if let Some(exp) = d.expires_at {
         fields.push(("expires_at", JsonValue::Number(exp.raw() as f64)));
     }
+    if d.immutable {
+        fields.push(("immutable", JsonValue::Bool(true)));
+    }
+    if let Some(ref cc) = d.custom_category {
+        fields.push(("custom_category", JsonValue::String(cc.clone())));
+    }
     JsonValue::object(fields)
 }
 
@@ -1095,6 +1101,16 @@ fn decode_node_draft(item: &JsonValue) -> Result<NodeDraft> {
     }
     if let Some(exp) = item.field("expires_at").and_then(JsonValue::as_u64) {
         draft = draft.with_ttl(Timestamp(exp));
+    }
+    if item
+        .field("immutable")
+        .and_then(JsonValue::as_bool)
+        .unwrap_or(false)
+    {
+        draft = draft.with_immutable(true);
+    }
+    if let Some(cc) = item.field("custom_category").and_then(JsonValue::as_str) {
+        draft = draft.with_custom_category(cc);
     }
     Ok(draft)
 }

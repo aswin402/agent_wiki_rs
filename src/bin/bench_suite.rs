@@ -1,4 +1,4 @@
-//! CLI runner for the 35-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 36-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v0.12.0 (Ed25519+LiveDistill)",
+        "AgentWiki v0.13.0 (Branch+CoAccess+Mem0)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 35-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 36-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -697,5 +697,23 @@ fn main() {
         "  3-Step Batch L2 + ACL:      {} | Live Subprocess Distill+Log: {}",
         t35.three_step_progressive_batch_hydrate_acl_ok,
         t35.live_subprocess_distill_and_extractors_ok
+    );
+
+    let t36 = &summary.track36_v0130_mem0_sediment_axonio;
+    println!(
+        "\nTRACK 36: v0.13.0 mem0 + sediment + axonio-sdk Frontier (Branch/AGM Merge, PMI CoAccess, SoftPenalty, Immutable/History/Upsert, Criteria/Export, EventBus)"
+    );
+    println!("{}", "-".repeat(84));
+    println!(
+        "  Git Branch+AGM Merge+Pick:  {} | PMI CoAccess+Queue+Hub:      {} | SoftPenalty+RBAC Isolation: {}",
+        t36.git_branch_diff_agm_merge_and_cherry_pick_ok,
+        t36.pmi_co_access_hub_suppression_and_consolidation_queue_ok,
+        t36.soft_project_penalty_and_acl_isolation_ok
+    );
+    println!(
+        "  Immutable+History+Upsert:   {} | Criteria+Categories+Export:  {} | EventBus+v9 Persistence:    {}",
+        t36.immutable_lock_memory_history_upsert_noop_and_restore_ok,
+        t36.dynamic_criteria_custom_categories_and_schema_export_ok,
+        t36.reactive_event_bus_and_v9_persistence_ok
     );
 }

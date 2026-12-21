@@ -1,6 +1,6 @@
-# Iterative Benchmark Log (`v1` → `v26`)
+# Iterative Benchmark Log (`v1` → `v27`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 35-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 36-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
@@ -34,6 +34,19 @@ Every architectural decision in `agent_wiki_rs` was verified through a repeatabl
 | **T33: `v0.10.0` `TurboQuant` + `petgraph` + `ast-grep` + `Stack Graphs / Stanzas` Frontier (`TurboQuant` 2/4b+QJL+LUT+Sync, Dom+SPOF+BiDijk+Cycles, `VF2`+`ROGRAG`, `ast-grep` CST+Rel+Fix, Stack Graphs, Stanzas+Sync)** | — | — | — | — | — | — | — | — | — | **Exact (`6.1–9.9×` live) / Exact / Exact / Exact / Exact / Exact** |
 | **T34: `v0.11.0` `Signet` Crypto Governance + `Skill-Distill` + Write-Time Privacy Redaction + Diversity Cap + Chronological `timeline`** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact (`3/3`) / Exact / Exact / Exact** |
 | **T35: `v0.12.0` Production Closure (`RFC 8032 Ed25519`+PubKey, v8+WAL Persist+Pack/Cube, Auto-Privacy Hooks/Sess/Tr, 3-Step Batch `L2`+ACL, Live Subprocess Distill+JSONL/Ep)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact (`3/3`)** |
+| **T36: `v0.13.0` `mem0` + `sediment` + `axonio-sdk` Frontier (Branch+AGM Merge+Pick, PMI `CoAccessed`+Queue, `SoftPenalty`+RBAC, `immutable`+History+Upsert, Criteria+Categories+Export, EventBus+v9)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
+
+## v26 → v27 (`v0.12.0` → `v0.13.0`): Git Memory Branching, PMI `CO_ACCESSED` & Queue, `SoftPenalty`, `immutable`/History/Upsert, `RetrievalCriteria` & EventBus (Track 36)
+
+Synthesized 6 zero-dependency, pure-`std` memory-branching, associative-plasticity, and memory-lifecycle features from `hackcat29/axonio-sdk`, `rendro/sediment`, and `mem0ai/mem0`, verified across **36/36 tracks** (`25K`-node search p50 **`0.94 ms`**, `Int8` HNSW `26.0 µs` / `12.4×`, `RaBitQ-4bit` HNSW `32.0 µs`, `.rq4` cold load `35.0 µs`, `122/122` unit & integration tests, 0 warnings) and live multi-process CLI + 72-tool MCP self-audit across `1,809` repo nodes (`AgentShield PASS (clean, 0 findings)`):
+
+- **Diagnosed & Fixed During Track 36 Adversarial Testing:**
+  1. Independent post-fork node creations on `main` and a feature branch allocated colliding numeric `NodeId`s (`NodeId(3)` on both); gating in-place merge updates strictly on pre-fork ancestor presence (`fork_base_fingerprints.contains_key(&src_id)`) and deferring `Active -> Superseded` claim transitions to `MergeStrategy` eliminated post-fork ID collisions completely (covered by a dedicated regression test).
+- **Verified Track 36 Results:**
+  - **Git-Style Memory Branching (`src/graph/branch.rs`):** `fork`/`checkout`/`diff`/`merge(AgmTrust)`/`cherry_pick` with `immutable` protection, `Signet` revocation blocking, `Evidence` subgraph carry-over, and full Schema `v9` disk persistence across CLI invocations.
+  - **PMI `CO_ACCESSED` & `ConsolidationQueue` (`src/graph/co_access.rs`):** Suppresses ubiquitous hub pairs ($\text{PMI} \le 0$), promotes genuine recurring pairs into `EdgeKind::CoAccessed` edges enabling zero-overlap Heat Kernel Diffusion recall, and drains write-time near-duplicate/conflict queues in $O(Q)$ respecting `immutable` locks.
+  - **`SoftPenalty` Cross-Project Scoping + Dynamic `RetrievalCriteria` + Schema Export (`src/retrieval/criteria.rs`):** Default `HardIsolate` (`0%` leak), opt-in `SoftPenalty(0.65)` keeping strict `Private` RBAC isolation, runtime `RetrievalCriteria` with cache-key isolation, zero-LLM `CustomCategoryRegistry`, and declarative `export_structured` JSON.
+  - **`immutable` + `memory_history` + `mem_upsert` + `MemoryEventBus` (`src/graph/belief_revision.rs`, `src/io/events.rs`):** Enforces write/delete/contract locks, idempotent `ADD`/`UPDATE`/`DELETE`/`NOOP` upserts, line-diff history trails, `show_expired`/`restore_expired`, and NDJSON/webhook lifecycle events.
 
 ## v25 → v26 (`v0.11.0` → `v0.12.0`): RFC 8032 Ed25519, Persisted v8/WAL Governance, Auto-Privacy, Batch L2 & Live Subprocess Distill (Track 35)
 

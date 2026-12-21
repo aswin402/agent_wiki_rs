@@ -6,6 +6,35 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.13.0] - 2026-12-21
+
+Major **Git-Style Memory Branching & 3-Way AGM Merge + PMI Implicit `CO_ACCESSED` Graph & Write-Time `ConsolidationQueue` + `SoftPenalty` Cross-Project Scoping + `immutable` Locks / `memory_history` / Idempotent `mem_upsert` + Dynamic `RetrievalCriteria` & Schema Export + Reactive `MemoryEventBus` Release** — synthesizing **6 zero-dependency, pure-`std` memory-lifecycle, associative-plasticity, and speculative-branching capabilities** inspired by [`hackcat29/axonio-sdk`](https://github.com/hackcat29/axonio-sdk), [`rendro/sediment`](https://github.com/rendro/sediment), and [`mem0ai/mem0`](https://github.com/mem0ai/mem0) into `agent_wiki_rs`, expanding the MCP server to **72 tools**, adding **8 new CLI commands** (`branch`, `history`, `upsert`, `co-access`, `consolidate`, `category`, `export-schema`, `events` + `retain --immutable/--category` and `search --soft-project/--show-expired/--criteria`), **5 new Web API endpoints** (`/api/branches`, `/api/history`, `/api/co-access`, `/api/export-schema`, `/api/events`), and **Schema `v9`** persistence, and shipping **Track 36** across **122 unit & integration tests** (`36/36` tracks green, 0 external crates, `#![forbid(unsafe_code)]`, **0.94 ms** p50 search at 25,000 nodes).
+
+### ✨ New `v0.13.0` Capabilities
+
+- **Git-Style Copy-on-Write Memory Branching & 3-Way Epistemic AGM Merge (`src/graph/branch.rs`, CLI `branch`, MCP `wiki_branch` / `wiki_merge`, Web `/api/branches`)**
+  - Named copy-on-write branches (`fork_branch`, `checkout_branch`, `list_branches`, `delete_branch`) persisted cleanly across CLI restarts via Schema `v9` snapshots with zero overhead on single-branch stores.
+  - Structural node/edge/claim `diff_branches`, 3-way Subjective-Logic AGM `merge_branch` (`AgmTrust`, `StrictConflict`, `Ours`, `Theirs`) isolating independent post-fork `NodeId` allocations, protecting `immutable` target nodes, and blocking `Signet`-revoked skills, plus selective `cherry_pick_nodes` carrying `Evidence`/`Supports` grounding subgraphs.
+- **PMI-Normalized Implicit `CO_ACCESSED` Graph & $O(Q)$ Write-Time `ConsolidationQueue` (`src/graph/co_access.rs`, `EdgeKind::CoAccessed`, CLI `co-access` / `consolidate`, MCP `wiki_co_access` / `wiki_consolidate`, Web `/api/co-access`)**
+  - Quietly tracks co-retrieved node batches (zero revision bump / zero cache invalidation), scores pairs via Pointwise Mutual Information $\text{PMI}(A, B) = \ln \frac{P(A,B)}{P(A)P(B)}$ to automatically suppress noisy ubiquitous hubs, and promotes genuine recurring pairs into `EdgeKind::CoAccessed` hyperedges feeding Heat Kernel Diffusion.
+  - $O(k)$ write-time `enqueue_consolidation_candidates` + $O(Q)$ `drain_consolidation_queue` fusing near-duplicates and wiring `Contradicts` edges while strictly protecting `immutable` nodes.
+- **Opt-In Soft Cross-Project Similarity Penalty (`ProjectScopeMode::SoftPenalty(f64)`, `src/retrieval/criteria.rs`, `src/retrieval/cognitive.rs`, CLI `search --soft-project`)**
+  - Preserves `HardIsolate` (0% foreign leakage) as default while letting agents opt into `SoftPenalty(0.65)` (`1.0×` active project, penalized foreign projects) with strict `MemCube` RBAC ACL and `Private` visibility isolation always enforced.
+- **`immutable` Node Lock + Per-Node `memory_history` Diffs + Idempotent `mem_upsert` + `show_expired` / `restore_expired` (`src/model/node.rs`, `src/graph/belief_revision.rs`, CLI `history` / `upsert`, MCP `wiki_history` / `wiki_upsert`, Web `/api/history`)**
+  - Hard `Node::immutable` write/delete lock enforced uniformly across `retain_node`, `contract_node`, `mem_upsert`, `Dream`, `entity_resolution`, `drain_consolidation_queue`, and `merge_branch`.
+  - Explicit `MemAction` (`ADD`, `UPDATE`, `DELETE`, `NOOP`, `BLOCKED_IMMUTABLE`) eliminating version churn on identical memories, chronological `memory_history` walking `Supersedes` chains + `EvolutionLedger` with compact line-level diffs, opt-in `QueryRequest::show_expired` visibility, and non-re-ingesting `restore_expired_node`.
+- **Dynamic Runtime `RetrievalCriteria` Re-Scorer + `CustomCategoryRegistry` + Schema-Driven JSON Export (`src/retrieval/criteria.rs`, CLI `category` / `export-schema`, MCP `wiki_export_schema`, Web `/api/export-schema`)**
+  - Runtime per-query weighted criteria (`recency`, `trust`, `bandit`, `filter(...)`, `category(...)`) fingerprinted cleanly inside `SemanticQueryCache`, persisted domain custom categories with zero-LLM auto-classification on write, and declarative `StructuredExportSchema` JSON export honoring ACL, TTL, `immutable_only`, and `Signet` `certified_only` filters.
+- **Reactive `MemoryEventBus` (`src/io/events.rs`, CLI `events`, MCP `wiki_events`, Web `/api/events`)**
+  - Emits typed lifecycle events (`MemoryAdded`, `MemoryUpdated`, `MemoryDeleted`, `MemoryNoop`, `ConflictDetected`, `BranchForked`, `BranchMerged`, `SkillCertified`, `SkillRevoked`, `CoAccessPromoted`) to a bounded ring buffer, optional append-only `.agent_wiki/events.jsonl` NDJSON audit sink, and optional local HTTP/1.1 webhooks.
+
+### 📊 Verification & 36-Track Benchmark Results (`v0.13.0`)
+
+- **Track 36 (`v0.13.0` `mem0` + `sediment` + `axonio-sdk` Frontier):** `Git Branch+AGM Merge+Pick` `true` | `PMI CoAccess+Queue+Hub` `true` | `SoftPenalty+RBAC Isolation` `true` | `Immutable+History+Upsert` `true` | `Criteria+Categories+Export` `true` | `EventBus+v9 Persistence` `true`.
+- **122 unit & integration tests** (`100` unit + `22` integration) and **all 36 benchmark tracks** passing (`25K`-node search p50 **`0.94 ms`**, `Int8` HNSW `26.0 µs` / `12.4×`, `RaBitQ-4bit` HNSW `32.0 µs`, `.rq4` cold load `35.0 µs`, 0 regressions), zero `clippy::pedantic` or `rustdoc` warnings, and full live multi-process CLI + MCP self-audit (`133` files / `1,809` nodes, `AgentShield PASS (clean, 0 findings)`, cross-process Schema `v9` branch fork/checkout/diff/merge, idempotent `upsert` `ADD`/`NOOP`, `category` auto-classification + `export-schema`, `search --criteria`, and live MCP reporting `v0.13.0` with **72 tools**).
+
+---
+
 ## [0.12.0] - 2026-12-21
 
 Major **End-to-End Production Closure Release (`RFC 8032 Ed25519` + Persisted `v8`/WAL `Signet` Governance + Automatic Write-Time Privacy + Step-3 Batch `L2` Hydration + Live Subprocess `Skill-Distill`)** — closing every remaining end-to-end persistence, cryptographic, ingestion, and execution gap from [`therandomsecurityguy/signet`](https://github.com/therandomsecurityguy/signet), [`sybil-solutions/skill-distill`](https://github.com/sybil-solutions/skill-distill), and [`rohitg00/agentmemory`](https://github.com/rohitg00/agentmemory), expanding the MCP server to **64 tools**, adding **2 new CLI commands** (`verify-cert`, `get`) plus full live `--student-cmd`/`--episode`/`--jsonl` distillation and `/api/nodes`, and shipping **Track 35** across **114 unit & integration tests** (`35/35` tracks green, 0 external crates, `#![forbid(unsafe_code)]`, **1.01 ms** p50 search at 25,000 nodes).

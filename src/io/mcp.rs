@@ -27,10 +27,13 @@ use crate::evolve::{
     scan_store_security,
 };
 use crate::graph::{
-    DEFAULT_COMPLEXITY_THRESHOLD, EntityResolutionConfig, EpisodeOutcome, HypergraphStore,
-    MotifPattern, StackGraphIndex, analyze_impact, analyze_topology, compute_dominators,
-    condensation_and_cycle_breakers, find_motif_matches, find_spof, resolve_duplicate_entities,
-    retain_node, why_connected,
+    CoAccessConfig, DEFAULT_COMPLEXITY_THRESHOLD, EntityResolutionConfig, EpisodeOutcome,
+    HypergraphStore, MemAction, MergeStrategy, MotifPattern, StackGraphIndex, analyze_impact,
+    analyze_topology, checkout_branch, cherry_pick_nodes, compute_dominators,
+    condensation_and_cycle_breakers, delete_branch, diff_branches, drain_consolidation_queue,
+    enqueue_consolidation_candidates, find_motif_matches, find_spof, fork_branch, list_branches,
+    mem_upsert, memory_history, merge_branch, promote_co_accessed_edges,
+    resolve_duplicate_entities, retain_node, why_connected,
 };
 use crate::ingest::{
     ChunkerConfig, CstKind, MarkItDown, MerkleFileLeaf, MerkleTree, StreamInfo, SyncManifest,
@@ -41,6 +44,7 @@ use crate::ingest::{
 use crate::io::compile_wiki::{WikiVerbosity, compile_wiki_tree};
 use crate::io::crypto_log::{Ed25519Keypair, hash_to_hex, verify_inclusion_proof};
 use crate::io::dox::resolve_dox_chain;
+use crate::io::events::{MemoryEventBus, MemoryEventKind};
 use crate::io::json::JsonValue;
 use crate::io::memcube::{MemCubeExportConfig, export_memcube, inspect_memcube, mount_memcube};
 use crate::io::okf::export_okf_bundle;
@@ -57,11 +61,11 @@ use crate::model::{
 use crate::retrieval::{
     CcrCache, CompressConfig, DeepResearchConfig, Embedder, GraphRagConfig, GraphRagMode,
     LeannConfig, LeannCsrIndex, LeannSearchConfig, MemR3Config, MetadataFilter, PackerConfig,
-    PageIndexTree, QueryRequest, RetrievalEngine, SessionContextWindow, SessionSearchConfig,
-    TurboBitWidth, TurboQuantConfig, TurboQuantIndex, VfsSearchConfig, auto_ask, build_timeline,
-    hydrate_nodes, pack_context_dedup, render_session_hits_markdown, run_deep_research,
-    run_graph_rag_cached, run_memr3, run_planned_ask, run_rograg, vfs_cat, vfs_grep, vfs_ls,
-    vfs_tree,
+    PageIndexTree, QueryRequest, RetrievalCriteria, RetrievalEngine, SessionContextWindow,
+    SessionSearchConfig, StructuredExportSchema, TurboBitWidth, TurboQuantConfig, TurboQuantIndex,
+    VfsSearchConfig, auto_ask, build_timeline, export_structured_json, hydrate_nodes,
+    pack_context_dedup, render_session_hits_markdown, run_deep_research, run_graph_rag_cached,
+    run_memr3, run_planned_ask, run_rograg, vfs_cat, vfs_grep, vfs_ls, vfs_tree,
 };
 
 /// `CodeWiki v2.0`-inspired MCP file side-channel spillover: if `content` exceeds `max_inline_tokens`,
@@ -155,6 +159,7 @@ pub fn run_mcp_stdio(
     let stdout = io::stdout();
     let mut out = stdout.lock();
     let mut ccr = CcrCache::new();
+    let mut events = MemoryEventBus::new();
     let mut dedup_windows: BTreeMap<String, SessionContextWindow> = BTreeMap::new();
 
     for line_res in stdin.lock().lines() {
@@ -197,7 +202,7 @@ pub fn run_mcp_stdio(
                         "serverInfo",
                         JsonValue::object(vec![
                             ("name", JsonValue::String("agent-wiki-rs".to_string())),
-                            ("version", JsonValue::String("0.12.0".to_string())),
+                            ("version", JsonValue::String("0.13.0".to_string())),
                         ]),
                     ),
                 ]),
@@ -215,6 +220,7 @@ pub fn run_mcp_stdio(
                     engine,
                     manifest,
                     &mut ccr,
+                    &mut events,
                     &mut dedup_windows,
                     snapshot_path,
                     tool,
@@ -238,6 +244,7 @@ fn handle_tool_call(
     engine: &mut RetrievalEngine,
     manifest: &mut SyncManifest,
     ccr: &mut CcrCache,
+    events: &mut MemoryEventBus,
     dedup_windows: &mut BTreeMap<String, SessionContextWindow>,
     snapshot_path: Option<&Path>,
     tool: &str,
@@ -321,7 +328,44 @@ fn handle_tool_call(
             {
                 req = req.with_max_per_source(mps as usize);
             }
+            if let Some(proj) = args
+                .and_then(|a| a.field("project_scope"))
+                .and_then(JsonValue::as_str)
+            {
+                req = req.with_project_scope(proj);
+            }
+            if let Some(pen) = args
+                .and_then(|a| a.field("soft_project_penalty"))
+                .and_then(JsonValue::as_f64)
+            {
+                req = req.with_soft_project_penalty(pen);
+            }
+            if let Some(agent) = args
+                .and_then(|a| a.field("agent_id"))
+                .and_then(JsonValue::as_str)
+            {
+                req = req.with_agent_id(agent);
+            }
+            if args
+                .and_then(|a| a.field("show_expired"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false)
+            {
+                req = req.with_show_expired(true);
+            }
+            if let Some(crit_raw) = args
+                .and_then(|a| a.field("criteria"))
+                .and_then(JsonValue::as_str)
+                && let Ok(crit) = RetrievalCriteria::parse_expr(crit_raw)
+            {
+                req = req.with_criteria(crit);
+            }
             let res = engine.search_cached(store, &req);
+            if res.ranked.len() >= 2 {
+                let ids: Vec<crate::model::NodeId> =
+                    res.ranked.iter().take(5).map(|s| s.node_id).collect();
+                store.record_co_access_quiet(&ids);
+            }
             let rows: Vec<JsonValue> = res
                 .ranked
                 .iter()
@@ -432,6 +476,19 @@ fn handle_tool_call(
                 draft = draft.with_claim(ClaimKey::new(sub, pred, scope, val));
             }
 
+            if args
+                .and_then(|a| a.field("immutable"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false)
+            {
+                draft = draft.with_immutable(true);
+            }
+            if let Some(cc) = args
+                .and_then(|a| a.field("custom_category"))
+                .and_then(JsonValue::as_str)
+            {
+                draft = draft.with_custom_category(cc);
+            }
             let sanitize_flag = args
                 .and_then(|a| a.field("sanitize"))
                 .and_then(JsonValue::as_bool)
@@ -1080,12 +1137,14 @@ fn handle_tool_call(
                 engine: std::mem::take(engine),
                 sync_manifest: std::mem::take(manifest),
                 ccr: std::mem::take(ccr),
+                events: std::mem::take(events),
             };
             let res = watch_once(&mut tmp_wiki, dir, &mut state, &cfg, now);
             *store = tmp_wiki.store;
             *engine = tmp_wiki.engine;
             *manifest = tmp_wiki.sync_manifest;
             *ccr = tmp_wiki.ccr;
+            *events = tmp_wiki.events;
             match res {
                 Ok(rep) => rep.to_summary_line(),
                 Err(err) => format!("wiki_watch_tick error: {err}"),
@@ -1351,12 +1410,14 @@ fn handle_tool_call(
                 engine: std::mem::take(engine),
                 sync_manifest: std::mem::take(manifest),
                 ccr: std::mem::take(ccr),
+                events: std::mem::take(events),
             };
             let res = auto_ask(&mut tmp_wiki, query, agent, project, budget, now);
             *store = tmp_wiki.store;
             *engine = tmp_wiki.engine;
             *manifest = tmp_wiki.sync_manifest;
             *ccr = tmp_wiki.ccr;
+            *events = tmp_wiki.events;
             match res {
                 Ok(rep) => rep.rendered,
                 Err(err) => format!("wiki_ask error: {err}"),
@@ -2147,12 +2208,14 @@ fn handle_tool_call(
                 engine: std::mem::take(engine),
                 sync_manifest: std::mem::take(manifest),
                 ccr: std::mem::take(ccr),
+                events: std::mem::take(events),
             };
             let res = run_planned_ask(&mut tmp_wiki, query, agent, project, budget, now);
             *store = tmp_wiki.store;
             *engine = tmp_wiki.engine;
             *manifest = tmp_wiki.sync_manifest;
             *ccr = tmp_wiki.ccr;
+            *events = tmp_wiki.events;
             match res {
                 Ok(rep) => rep.rendered,
                 Err(err) => format!("wiki_plan_ask error: {err}"),
@@ -2261,12 +2324,14 @@ fn handle_tool_call(
                 engine: std::mem::take(engine),
                 sync_manifest: std::mem::take(manifest),
                 ccr: std::mem::take(ccr),
+                events: std::mem::take(events),
             };
             let res = run_rograg(&mut tmp_wiki, query, None, agent, project, budget, now);
             *store = tmp_wiki.store;
             *engine = tmp_wiki.engine;
             *manifest = tmp_wiki.sync_manifest;
             *ccr = tmp_wiki.ccr;
+            *events = tmp_wiki.events;
             res.rendered
         }
         "wiki_eval_ragas" => {
@@ -2512,7 +2577,44 @@ fn handle_tool_call(
             {
                 req = req.with_max_per_source(mps as usize);
             }
+            if let Some(proj) = args
+                .and_then(|a| a.field("project_scope"))
+                .and_then(JsonValue::as_str)
+            {
+                req = req.with_project_scope(proj);
+            }
+            if let Some(pen) = args
+                .and_then(|a| a.field("soft_project_penalty"))
+                .and_then(JsonValue::as_f64)
+            {
+                req = req.with_soft_project_penalty(pen);
+            }
+            if let Some(agent) = args
+                .and_then(|a| a.field("agent_id"))
+                .and_then(JsonValue::as_str)
+            {
+                req = req.with_agent_id(agent);
+            }
+            if args
+                .and_then(|a| a.field("show_expired"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false)
+            {
+                req = req.with_show_expired(true);
+            }
+            if let Some(crit_raw) = args
+                .and_then(|a| a.field("criteria"))
+                .and_then(JsonValue::as_str)
+                && let Ok(crit) = RetrievalCriteria::parse_expr(crit_raw)
+            {
+                req = req.with_criteria(crit);
+            }
             let res = engine.search_cached(store, &req);
+            if res.ranked.len() >= 2 {
+                let ids: Vec<crate::model::NodeId> =
+                    res.ranked.iter().take(5).map(|s| s.node_id).collect();
+                store.record_co_access_quiet(&ids);
+            }
             let rows: Vec<JsonValue> = res
                 .ranked
                 .iter()
@@ -3242,6 +3344,407 @@ fn handle_tool_call(
                 hydrate_nodes(store, &ids, agent, project, now).rendered
             }
         }
+        "wiki_branch" => {
+            let action = args
+                .and_then(|a| a.field("action"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("list");
+            match action {
+                "list" => {
+                    let rows: Vec<JsonValue> = list_branches(store)
+                        .into_iter()
+                        .map(|b| {
+                            JsonValue::object(vec![
+                                ("name", JsonValue::String(b.name)),
+                                (
+                                    "parent",
+                                    b.parent.map_or(JsonValue::Null, JsonValue::String),
+                                ),
+                                ("description", JsonValue::String(b.description)),
+                                ("nodes", JsonValue::Number(b.node_count as f64)),
+                                ("edges", JsonValue::Number(b.edge_count as f64)),
+                                ("is_active", JsonValue::Bool(b.is_active)),
+                            ])
+                        })
+                        .collect();
+                    JsonValue::object(vec![
+                        (
+                            "active_branch",
+                            JsonValue::String(store.branches().active_branch.clone()),
+                        ),
+                        ("branches", JsonValue::Array(rows)),
+                    ])
+                    .to_json_string()
+                }
+                "fork" => {
+                    let name = args
+                        .and_then(|a| a.field("name"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("exp");
+                    let desc = args
+                        .and_then(|a| a.field("description"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("speculative branch");
+                    match fork_branch(store, name, desc, now) {
+                        Ok(info) => {
+                            events.emit(
+                                MemoryEventKind::BranchForked,
+                                info.name.clone(),
+                                None,
+                                format!("forked branch `{}`", info.name),
+                                now,
+                            );
+                            if let Some(p) = snapshot_path {
+                                let _ = save_full_snapshot(store, manifest, p);
+                            }
+                            format!(
+                                "forked branch `{}` from `{}` ({} nodes, {} edges)",
+                                info.name,
+                                info.parent.as_deref().unwrap_or("main"),
+                                info.node_count,
+                                info.edge_count
+                            )
+                        }
+                        Err(e) => format!("wiki_branch fork error: {e}"),
+                    }
+                }
+                "checkout" => {
+                    let name = args
+                        .and_then(|a| a.field("name"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("main");
+                    match checkout_branch(store, name, now) {
+                        Ok(info) => {
+                            if let Some(p) = snapshot_path {
+                                let _ = save_full_snapshot(store, manifest, p);
+                            }
+                            format!(
+                                "checked out branch `{}` ({} nodes, {} edges)",
+                                info.name, info.node_count, info.edge_count
+                            )
+                        }
+                        Err(e) => format!("wiki_branch checkout error: {e}"),
+                    }
+                }
+                "diff" => {
+                    let base = args
+                        .and_then(|a| a.field("base"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("main");
+                    let head = args
+                        .and_then(|a| a.field("head"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or(&store.branches().active_branch);
+                    match diff_branches(store, base, head) {
+                        Ok(rep) => rep.rendered,
+                        Err(e) => format!("wiki_branch diff error: {e}"),
+                    }
+                }
+                "delete" => {
+                    let name = args
+                        .and_then(|a| a.field("name"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    match delete_branch(store, name) {
+                        Ok(()) => {
+                            if let Some(p) = snapshot_path {
+                                let _ = save_full_snapshot(store, manifest, p);
+                            }
+                            format!("deleted branch `{name}`")
+                        }
+                        Err(e) => format!("wiki_branch delete error: {e}"),
+                    }
+                }
+                "cherry_pick" => {
+                    let src = args
+                        .and_then(|a| a.field("source_branch"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let ids = id_list(args.and_then(|a| a.field("ids")));
+                    match cherry_pick_nodes(store, src, &ids, now) {
+                        Ok(rep) => {
+                            if let Some(p) = snapshot_path {
+                                let _ = save_full_snapshot(store, manifest, p);
+                            }
+                            rep.rendered
+                        }
+                        Err(e) => format!("wiki_branch cherry_pick error: {e}"),
+                    }
+                }
+                other => format!("unknown wiki_branch action `{other}`"),
+            }
+        }
+        "wiki_merge" => {
+            let src = args
+                .and_then(|a| a.field("source_branch"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let strat = MergeStrategy::parse_str(
+                args.and_then(|a| a.field("strategy"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("agm_trust"),
+            );
+            match merge_branch(store, src, strat, now) {
+                Ok(rep) => {
+                    events.emit(
+                        MemoryEventKind::BranchMerged,
+                        rep.target_branch.clone(),
+                        None,
+                        format!(
+                            "merged `{}` -> `{}` (+{}, ~{}, conflicts={}, immutable={})",
+                            rep.source_branch,
+                            rep.target_branch,
+                            rep.nodes_added,
+                            rep.nodes_updated,
+                            rep.conflicts_resolved,
+                            rep.immutable_protected
+                        ),
+                        now,
+                    );
+                    if let Some(p) = snapshot_path {
+                        let _ = save_full_snapshot(store, manifest, p);
+                    }
+                    rep.rendered
+                }
+                Err(e) => format!("wiki_merge error: {e}"),
+            }
+        }
+        "wiki_history" => {
+            if let Some(nid) = args
+                .and_then(|a| a.field("node_id"))
+                .and_then(parse_node_id)
+            {
+                memory_history(store, nid).rendered
+            } else {
+                "wiki_history requires `node_id` (e.g. \"n1\")".to_string()
+            }
+        }
+        "wiki_upsert" => {
+            let kind = parse_kind(
+                args.and_then(|a| a.field("kind"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("fact"),
+            );
+            let title = args
+                .and_then(|a| a.field("title"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("Untitled");
+            let body = args
+                .and_then(|a| a.field("body"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let target_id = args
+                .and_then(|a| a.field("target_id"))
+                .and_then(parse_node_id);
+            let delete = args
+                .and_then(|a| a.field("delete"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let mut draft = NodeDraft::new(kind, title, body, now)
+                .with_trust(SourceTrust::HumanSpec, 0.90)
+                .with_tags(str_list(args.and_then(|a| a.field("tags"))));
+            if args
+                .and_then(|a| a.field("immutable"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false)
+            {
+                draft = draft.with_immutable(true);
+            }
+            if let Some(cc) = args
+                .and_then(|a| a.field("custom_category"))
+                .and_then(JsonValue::as_str)
+            {
+                draft = draft.with_custom_category(cc);
+            }
+            if let (Some(sub), Some(pred), Some(val)) = (
+                args.and_then(|a| a.field("subject"))
+                    .and_then(JsonValue::as_str),
+                args.and_then(|a| a.field("predicate"))
+                    .and_then(JsonValue::as_str),
+                args.and_then(|a| a.field("value"))
+                    .and_then(JsonValue::as_str),
+            ) {
+                let scope = args
+                    .and_then(|a| a.field("scope"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("global");
+                draft = draft.with_claim(ClaimKey::new(sub, pred, scope, val));
+            }
+            if args
+                .and_then(|a| a.field("sanitize"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false)
+            {
+                let _ = sanitize_node_draft(&mut draft, &PrivacyConfig::default());
+            }
+            match mem_upsert(store, draft, target_id, delete, now) {
+                Ok(out) => {
+                    let ev_kind = match out.action {
+                        MemAction::Add => MemoryEventKind::MemoryAdded,
+                        MemAction::Update => MemoryEventKind::MemoryUpdated,
+                        MemAction::Delete => MemoryEventKind::MemoryDeleted,
+                        MemAction::Noop => MemoryEventKind::MemoryNoop,
+                        MemAction::BlockedImmutable => MemoryEventKind::ConflictDetected,
+                    };
+                    events.emit(
+                        ev_kind,
+                        store.branches().active_branch.clone(),
+                        (out.node_id.raw() > 0).then_some(out.node_id),
+                        format!("{}: {}", out.action.as_str(), out.reason),
+                        now,
+                    );
+                    if let Some(p) = snapshot_path {
+                        let _ = save_full_snapshot(store, manifest, p);
+                    }
+                    JsonValue::object(vec![
+                        ("node_id", JsonValue::String(out.node_id.to_string())),
+                        ("action", JsonValue::String(out.action.as_str().to_string())),
+                        ("reason", JsonValue::String(out.reason)),
+                    ])
+                    .to_json_string()
+                }
+                Err(e) => format!("wiki_upsert error: {e}"),
+            }
+        }
+        "wiki_co_access" => {
+            let action = args
+                .and_then(|a| a.field("action"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("stats");
+            match action {
+                "record" => {
+                    let ids = id_list(args.and_then(|a| a.field("ids")));
+                    store.record_co_access_quiet(&ids);
+                    format!("recorded co-access batch of {} node(s)", ids.len())
+                }
+                "promote" => {
+                    let mut cfg = CoAccessConfig::default();
+                    if let Some(m) = args
+                        .and_then(|a| a.field("min_co_access"))
+                        .and_then(JsonValue::as_u64)
+                    {
+                        cfg.min_co_access = m as u32;
+                    }
+                    if let Some(p) = args
+                        .and_then(|a| a.field("min_pmi"))
+                        .and_then(JsonValue::as_f64)
+                    {
+                        cfg.min_pmi = p;
+                    }
+                    let rep = promote_co_accessed_edges(store, &cfg, now);
+                    if rep.edges_created > 0 || rep.edges_strengthened > 0 {
+                        events.emit(
+                            MemoryEventKind::CoAccessPromoted,
+                            store.branches().active_branch.clone(),
+                            None,
+                            format!("+{} CoAccessed edges", rep.edges_created),
+                            now,
+                        );
+                        if let Some(p) = snapshot_path {
+                            let _ = save_full_snapshot(store, manifest, p);
+                        }
+                    }
+                    rep.rendered
+                }
+                _ => {
+                    let ca = store.co_access();
+                    JsonValue::object(vec![
+                        ("total_events", JsonValue::Number(ca.total_events as f64)),
+                        (
+                            "tracked_nodes",
+                            JsonValue::Number(ca.node_hits.len() as f64),
+                        ),
+                        (
+                            "tracked_pairs",
+                            JsonValue::Number(ca.pair_hits.len() as f64),
+                        ),
+                    ])
+                    .to_json_string()
+                }
+            }
+        }
+        "wiki_consolidate" => {
+            let action = args
+                .and_then(|a| a.field("action"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("drain");
+            if action == "queue" {
+                if let Some(nid) = args
+                    .and_then(|a| a.field("node_id"))
+                    .and_then(parse_node_id)
+                {
+                    let thresh = args
+                        .and_then(|a| a.field("dup_threshold"))
+                        .and_then(JsonValue::as_f64)
+                        .unwrap_or(0.84);
+                    let added = enqueue_consolidation_candidates(store, nid, thresh, now);
+                    format!(
+                        "queued {added} consolidation candidate(s) for `{nid}` (pending={})",
+                        store.consolidation_queue().len()
+                    )
+                } else {
+                    format!(
+                        "consolidation queue pending={}",
+                        store.consolidation_queue().len()
+                    )
+                }
+            } else {
+                let rep = drain_consolidation_queue(store, now);
+                if let Some(p) = snapshot_path {
+                    let _ = save_full_snapshot(store, manifest, p);
+                }
+                rep.rendered
+            }
+        }
+        "wiki_export_schema" => {
+            let agent = args
+                .and_then(|a| a.field("agent_id"))
+                .and_then(JsonValue::as_str);
+            let schema_res = match args.and_then(|a| a.field("schema")) {
+                Some(JsonValue::String(raw)) => {
+                    JsonValue::parse(raw).and_then(|v| StructuredExportSchema::from_json(&v))
+                }
+                Some(v) => StructuredExportSchema::from_json(v),
+                None => Err(crate::error::WikiError::InvalidInput(
+                    "wiki_export_schema requires `schema` object".to_string(),
+                )),
+            };
+            match schema_res {
+                Ok(schema) => export_structured_json(store, &schema, agent, now).to_json_string(),
+                Err(e) => format!("wiki_export_schema error: {e}"),
+            }
+        }
+        "wiki_events" => {
+            if let Some(sink) = args
+                .and_then(|a| a.field("sink_path"))
+                .and_then(JsonValue::as_str)
+                && !sink.trim().is_empty()
+            {
+                events.set_jsonl_sink(sink);
+            }
+            let limit = args
+                .and_then(|a| a.field("limit"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(20) as usize;
+            let kind_filter = args
+                .and_then(|a| a.field("kind"))
+                .and_then(JsonValue::as_str)
+                .and_then(MemoryEventKind::parse_str);
+            let rows: Vec<JsonValue> = events
+                .recent(limit)
+                .iter()
+                .filter(|e| kind_filter.is_none_or(|k| e.kind == k))
+                .map(crate::io::MemoryEvent::to_json)
+                .collect();
+            JsonValue::object(vec![
+                (
+                    "total_emitted",
+                    JsonValue::Number(events.total_emitted() as f64),
+                ),
+                ("events", JsonValue::Array(rows)),
+            ])
+            .to_json_string()
+        }
         _ => format!("unknown tool: {tool}"),
     };
 
@@ -3511,6 +4014,38 @@ fn tool_manifest(store: &HypergraphStore) -> JsonValue {
         (
             "wiki_get_nodes",
             "Step-3 batch L2 node hydration: fetch full content, tags, Signet provenance, and immediate graph neighbors for a list of selected node IDs while enforcing RBAC ACL, TTL, revocation, and project_scope isolation.",
+        ),
+        (
+            "wiki_branch",
+            "Git-style copy-on-write memory branching (list, fork, checkout, diff, delete, cherry_pick) isolating speculative subagent experiments from main.",
+        ),
+        (
+            "wiki_merge",
+            "3-way epistemic AGM merge of a source memory branch into the active branch (agm_trust|strict_conflict|ours|theirs) protecting immutable locks and blocking Signet-revoked skills.",
+        ),
+        (
+            "wiki_history",
+            "Reconstruct the chronological version lineage and line-level diff trail for any memory node via Supersedes hyperedges and EvolutionLedger.",
+        ),
+        (
+            "wiki_upsert",
+            "Idempotent mem0-style memory upsert returning explicit ADD, UPDATE, DELETE, NOOP, or BLOCKED_IMMUTABLE actions while preserving bi-temporal history.",
+        ),
+        (
+            "wiki_co_access",
+            "Inspect, record, or promote recurring PMI-normalized co-retrieved node pairs into EdgeKind::CoAccessed associative edges (suppressing noisy hubs).",
+        ),
+        (
+            "wiki_consolidate",
+            "Enqueue write-time near-duplicate/conflict candidates or drain the O(Q) ConsolidationQueue while strictly respecting immutable locks.",
+        ),
+        (
+            "wiki_export_schema",
+            "Schema-driven structured JSON export filtering nodes by kind, custom_category, MetadataFilter, and Signet certification status with full ACL/TTL checks.",
+        ),
+        (
+            "wiki_events",
+            "Inspect recent reactive MemoryEventBus lifecycle events or attach an append-only events.jsonl NDJSON audit sink.",
         ),
     ];
     let tools: Vec<JsonValue> = base_tools

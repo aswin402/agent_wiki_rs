@@ -55,13 +55,18 @@ use crate::evolve::{
     validate_and_promote_candidates, validate_graph_shape,
 };
 use crate::graph::{
-    ArchitectureTopology, CommunityConfig, CommunityHierarchy, CondensationReport,
-    DEFAULT_COMPLEXITY_THRESHOLD, DominatorTree, EntityResolutionConfig, EntityResolutionReport,
-    HypergraphStore, ImpactReport, MotifPattern, MotifSearchReport, PathExplanation, RetainOutcome,
-    SpofReport, StackGraphIndex, analyze_impact, analyze_topology,
-    build_attributed_community_hierarchy, compute_dominators, condensation_and_cycle_breakers,
-    find_motif_matches, find_spof, git_changed_files, resolve_duplicate_entities, retain_node,
-    why_connected,
+    ArchitectureTopology, BranchDiffReport, BranchInfo, BranchMergeReport, CherryPickReport,
+    CoAccessConfig, CoAccessPromoteReport, CommunityConfig, CommunityHierarchy, CondensationReport,
+    ConsolidationDrainReport, DEFAULT_COMPLEXITY_THRESHOLD, DominatorTree, EntityResolutionConfig,
+    EntityResolutionReport, HypergraphStore, ImpactReport, MemAction, MemUpsertOutcome,
+    MemoryHistoryReport, MergeStrategy, MotifPattern, MotifSearchReport, PathExplanation,
+    RetainOutcome, SpofReport, StackGraphIndex, analyze_impact, analyze_topology,
+    build_attributed_community_hierarchy, checkout_branch, cherry_pick_nodes, compute_dominators,
+    condensation_and_cycle_breakers, delete_branch, diff_branches, drain_consolidation_queue,
+    enqueue_consolidation_candidates, find_motif_matches, find_spof, fork_branch,
+    git_changed_files, list_branches, mem_upsert, memory_history, merge_branch,
+    promote_co_accessed_edges, resolve_duplicate_entities, restore_expired_node, retain_node,
+    set_node_immutable, why_connected,
 };
 use crate::ingest::{
     AstMatch, ChunkIngestReport, ChunkerConfig, CstKind, DocumentConverterResult, GraphStanza,
@@ -72,10 +77,11 @@ use crate::ingest::{
 use crate::io::{
     AdoptReport, CompileWikiReport, DoxCompileReport, DoxComplianceReport, DoxResolution,
     Ed25519Keypair, HarvestReport, MemCubeExportConfig, MemCubeExportReport, MemCubeMetadata,
-    MemCubeMountReport, OkfExportReport, OkfImportReport, OkfValidationReport, RollbackReport,
-    SessionCommitReport, SessionTurnInput, SkillPackageConfig, SkillPackageReport, StagedFile,
-    StagedProposalManifest, StaticSiteReport, WalCompactionReport, WalOp, WalReplayReport,
-    WalStatus, WatchConfig, WatchState, WatchTickReport, WikiVerbosity, commit_session,
+    MemCubeMountReport, MemoryEventBus, MemoryEventKind, OkfExportReport, OkfImportReport,
+    OkfValidationReport, RollbackReport, SessionCommitReport, SessionTurnInput, SkillPackageConfig,
+    SkillPackageReport, StagedFile, StagedProposalManifest, StaticSiteReport, WalCompactionReport,
+    WalOp, WalReplayReport, WalStatus, WatchConfig, WatchState, WatchTickReport, WikiVerbosity,
+    commit_session,
 };
 use crate::model::{
     BiTemporal, BlockEditOp, BlockEditOutcome, CoreMemoryBlock, EdgeId, EdgeKind, NodeDraft,
@@ -87,13 +93,13 @@ use crate::retrieval::{
     LeannCsrIndex, LeannSearchConfig, LeannSearchStats, LeannStorageStats, LogicExpr,
     LogicFormResult, MemR3Config, MemR3Result, MetadataFilter, PackerConfig, PageIndexTree,
     PlannedQueryResult, QueryRequest, RetrievalEngine, RetrievalResult, RetrievalWeights,
-    SemanticCacheStats, SessionContextWindow, SessionHit, SessionSearchConfig, SubgraphConfig,
-    SubgraphExtraction, TimelineWindow, TurboQuantConfig, TurboQuantIndex, TurboQuantStats,
-    TurboSyncReport, VfsEntry, VfsGrepHit, VfsSearchConfig, VfsSearchResult, auto_ask,
-    build_timeline, execute_logic_form, extract_pcst_and_paths, hydrate_nodes, local_dense_embed,
-    pack_context_dedup, run_deep_research, run_graph_rag, run_graph_rag_cached, run_memr3,
-    run_memr3_with_embedder, run_planned_ask, run_rograg, vfs_cat, vfs_grep, vfs_ls,
-    vfs_recursive_search, vfs_tree,
+    SemanticCacheStats, SessionContextWindow, SessionHit, SessionSearchConfig,
+    StructuredExportSchema, SubgraphConfig, SubgraphExtraction, TimelineWindow, TurboQuantConfig,
+    TurboQuantIndex, TurboQuantStats, TurboSyncReport, VfsEntry, VfsGrepHit, VfsSearchConfig,
+    VfsSearchResult, auto_ask, build_timeline, execute_logic_form, export_structured_json,
+    extract_pcst_and_paths, hydrate_nodes, local_dense_embed, pack_context_dedup,
+    run_deep_research, run_graph_rag, run_graph_rag_cached, run_memr3, run_memr3_with_embedder,
+    run_planned_ask, run_rograg, vfs_cat, vfs_grep, vfs_ls, vfs_recursive_search, vfs_tree,
 };
 
 /// High-level facade combining the bi-temporal hypergraph store, sync manifest, CCR cache,
@@ -108,6 +114,8 @@ pub struct AgentWiki {
     pub sync_manifest: SyncManifest,
     /// Content-addressed reversible `CCR` (`Headroom` `SmartCrusher`) payload cache.
     pub ccr: CcrCache,
+    /// Reactive lifecycle [`MemoryEventBus`] (ring buffer, optional NDJSON sink & local webhooks).
+    pub events: MemoryEventBus,
 }
 
 impl AgentWiki {
@@ -125,6 +133,7 @@ impl AgentWiki {
             engine: RetrievalEngine::new(weights),
             sync_manifest: SyncManifest::default(),
             ccr: CcrCache::new(),
+            events: MemoryEventBus::new(),
         }
     }
 
@@ -158,9 +167,15 @@ impl AgentWiki {
         )
     }
 
-    /// Runs the 5-stage cognitive-spectral search pipeline.
+    /// Runs the 5-stage cognitive-spectral search pipeline and quietly records top co-retrieved
+    /// node pairs into the PMI `CoAccessTracker` (zero revision bump / zero cache invalidation).
     pub fn search(&mut self, req: &QueryRequest) -> RetrievalResult {
-        self.engine.search(&self.store, req)
+        let res = self.engine.search(&self.store, req);
+        if res.ranked.len() >= 2 {
+            let ids: Vec<NodeId> = res.ranked.iter().take(5).map(|s| s.node_id).collect();
+            self.store.record_co_access_quiet(&ids);
+        }
+        res
     }
 
     /// Runs the 5-stage search pipeline using an external neural [`Embedder`] (e.g., [`io::HttpEmbedder`]).
@@ -614,6 +629,7 @@ impl AgentWiki {
                 engine: RetrievalEngine::default(),
                 sync_manifest,
                 ccr: CcrCache::new(),
+                events: MemoryEventBus::new(),
             },
             replay,
         ))
@@ -1546,6 +1562,16 @@ impl AgentWiki {
             now,
         );
         self.store.set_governance(gov);
+        if let Ok(ref env) = res {
+            let branch = self.store.branches().active_branch.clone();
+            self.events.emit(
+                MemoryEventKind::SkillCertified,
+                branch,
+                Some(node_id),
+                format!("certified `{}` v{}", env.logical_id, env.version),
+                now,
+            );
+        }
         res
     }
 
@@ -1571,6 +1597,16 @@ impl AgentWiki {
             now,
         );
         self.store.set_governance(gov);
+        if let Ok(ref env) = res {
+            let branch = self.store.branches().active_branch.clone();
+            self.events.emit(
+                MemoryEventKind::SkillCertified,
+                branch,
+                Some(node_id),
+                format!("certified `{}` v{} (ed25519)", env.logical_id, env.version),
+                now,
+            );
+        }
         res
     }
 
@@ -1596,6 +1632,18 @@ impl AgentWiki {
             now,
         );
         self.store.set_governance(gov);
+        if let Ok(cnt) = res
+            && cnt > 0
+        {
+            let branch = self.store.branches().active_branch.clone();
+            self.events.emit(
+                MemoryEventKind::SkillRevoked,
+                branch,
+                None,
+                format!("revoked `{logical_id}` ({cnt} version(s)): {reason}"),
+                now,
+            );
+        }
         res
     }
 
@@ -1660,6 +1708,201 @@ impl AgentWiki {
         now: Timestamp,
     ) -> BatchHydrationReport {
         hydrate_nodes(&self.store, ids, agent_id, project_scope, now)
+    }
+
+    /// Forks a new copy-on-write memory branch from the active branch (`axonio-sdk`-inspired).
+    pub fn fork_branch(
+        &mut self,
+        name: &str,
+        description: impl Into<String>,
+        now: Timestamp,
+    ) -> Result<BranchInfo> {
+        let info = fork_branch(&mut self.store, name, description, now)?;
+        self.events.emit(
+            MemoryEventKind::BranchForked,
+            info.name.clone(),
+            None,
+            format!(
+                "forked branch `{}` from `{}`",
+                info.name,
+                info.parent.as_deref().unwrap_or("main")
+            ),
+            now,
+        );
+        Ok(info)
+    }
+
+    /// Checks out an existing copy-on-write memory branch into the live store.
+    pub fn checkout_branch(&mut self, name: &str, now: Timestamp) -> Result<BranchInfo> {
+        checkout_branch(&mut self.store, name, now)
+    }
+
+    /// Lists all memory branches (including the active live branch).
+    #[must_use]
+    pub fn list_branches(&self) -> Vec<BranchInfo> {
+        list_branches(&self.store)
+    }
+
+    /// Deletes a non-active, non-`main` memory branch.
+    pub fn delete_branch(&mut self, name: &str) -> Result<()> {
+        delete_branch(&mut self.store, name)
+    }
+
+    /// Computes a structural node/edge/claim diff between `base` and `head` branches.
+    pub fn diff_branches(&self, base: &str, head: &str) -> Result<BranchDiffReport> {
+        diff_branches(&self.store, base, head)
+    }
+
+    /// 3-way epistemic AGM merge of `source_branch` into the currently active branch.
+    pub fn merge_branch(
+        &mut self,
+        source_branch: &str,
+        strategy: MergeStrategy,
+        now: Timestamp,
+    ) -> Result<BranchMergeReport> {
+        let report = merge_branch(&mut self.store, source_branch, strategy, now)?;
+        self.events.emit(
+            MemoryEventKind::BranchMerged,
+            report.target_branch.clone(),
+            None,
+            format!(
+                "merged `{}` -> `{}` (+{} added, ~{} updated, {} conflicts, {} immutable protected)",
+                report.source_branch,
+                report.target_branch,
+                report.nodes_added,
+                report.nodes_updated,
+                report.conflicts_resolved,
+                report.immutable_protected
+            ),
+            now,
+        );
+        Ok(report)
+    }
+
+    /// Selectively cherry-picks specific nodes + their `Evidence`/`Supports` grounding subgraphs
+    /// from `source_branch` onto the currently active branch.
+    pub fn cherry_pick(
+        &mut self,
+        source_branch: &str,
+        node_ids: &[NodeId],
+        now: Timestamp,
+    ) -> Result<CherryPickReport> {
+        cherry_pick_nodes(&mut self.store, source_branch, node_ids, now)
+    }
+
+    /// Idempotent `mem0`-style memory upsert (`ADD`/`UPDATE`/`DELETE`/`NOOP`/`BLOCKED_IMMUTABLE`).
+    pub fn mem_upsert(
+        &mut self,
+        draft: NodeDraft,
+        target_id: Option<NodeId>,
+        delete: bool,
+        now: Timestamp,
+    ) -> Result<MemUpsertOutcome> {
+        let outcome = mem_upsert(&mut self.store, draft, target_id, delete, now)?;
+        let branch = self.store.branches().active_branch.clone();
+        let ev_kind = match outcome.action {
+            MemAction::Add => MemoryEventKind::MemoryAdded,
+            MemAction::Update => MemoryEventKind::MemoryUpdated,
+            MemAction::Delete => MemoryEventKind::MemoryDeleted,
+            MemAction::Noop => MemoryEventKind::MemoryNoop,
+            MemAction::BlockedImmutable => MemoryEventKind::ConflictDetected,
+        };
+        self.events.emit(
+            ev_kind,
+            branch,
+            (outcome.node_id.raw() > 0).then_some(outcome.node_id),
+            format!("{}: {}", outcome.action.as_str(), outcome.reason),
+            now,
+        );
+        Ok(outcome)
+    }
+
+    /// Reconstructs the chronological version lineage and line-level diff trail for `node_id`.
+    #[must_use]
+    pub fn memory_history(&self, node_id: NodeId) -> MemoryHistoryReport {
+        memory_history(&self.store, node_id)
+    }
+
+    /// Locks or unlocks `immutable` write-protection on `node_id`.
+    pub fn set_immutable(&mut self, node_id: NodeId, immutable: bool) -> bool {
+        set_node_immutable(&mut self.store, node_id, immutable)
+    }
+
+    /// Restores an expired or archived node without re-ingesting (optionally setting a new TTL).
+    pub fn restore_expired(
+        &mut self,
+        node_id: NodeId,
+        new_expires_at: Option<Timestamp>,
+        now: Timestamp,
+    ) -> bool {
+        restore_expired_node(&mut self.store, node_id, new_expires_at, now)
+    }
+
+    /// Records a co-retrieved / co-hydrated node batch into the PMI [`CoAccessTracker`](crate::graph::CoAccessTracker).
+    pub fn record_co_access(&mut self, ids: &[NodeId]) {
+        self.store.record_co_access_quiet(ids);
+    }
+
+    /// Promotes recurring PMI-validated co-accessed node pairs into `EdgeKind::CoAccessed` edges.
+    pub fn promote_co_access(
+        &mut self,
+        cfg: &CoAccessConfig,
+        now: Timestamp,
+    ) -> CoAccessPromoteReport {
+        let report = promote_co_accessed_edges(&mut self.store, cfg, now);
+        if report.edges_created > 0 || report.edges_strengthened > 0 {
+            let branch = self.store.branches().active_branch.clone();
+            self.events.emit(
+                MemoryEventKind::CoAccessPromoted,
+                branch,
+                None,
+                format!(
+                    "+{} CoAccessed edges (~{} strengthened, {} hubs suppressed)",
+                    report.edges_created, report.edges_strengthened, report.hub_pairs_suppressed
+                ),
+                now,
+            );
+        }
+        report
+    }
+
+    /// Scans active peers for near-duplicates / claim conflicts with `node_id` and queues them in $O(k)$.
+    pub fn enqueue_consolidation(
+        &mut self,
+        node_id: NodeId,
+        dup_threshold: f64,
+        now: Timestamp,
+    ) -> usize {
+        enqueue_consolidation_candidates(&mut self.store, node_id, dup_threshold, now)
+    }
+
+    /// Drains the write-time `ConsolidationQueue` in $O(Q)$, fusing duplicates & flagging conflicts
+    /// while respecting `immutable` locks.
+    pub fn drain_consolidation(&mut self, now: Timestamp) -> ConsolidationDrainReport {
+        drain_consolidation_queue(&mut self.store, now)
+    }
+
+    /// Registers a persisted custom domain category with keywords for zero-LLM auto-classification.
+    pub fn register_custom_category(
+        &mut self,
+        name: impl Into<String>,
+        description: impl Into<String>,
+        keywords: Vec<String>,
+    ) {
+        self.store
+            .custom_categories_mut()
+            .register(name, description, keywords);
+    }
+
+    /// Exports knowledge matching a declarative [`StructuredExportSchema`] as deterministic JSON.
+    #[must_use]
+    pub fn export_structured(
+        &self,
+        schema: &StructuredExportSchema,
+        agent_id: Option<&str>,
+        now: Timestamp,
+    ) -> io::JsonValue {
+        export_structured_json(&self.store, schema, agent_id, now)
     }
 
     /// Exports a Karpathy-style Markdown wiki + `SKILL.md` tree to `dir`.

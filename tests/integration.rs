@@ -607,6 +607,15 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert!(t35.auto_privacy_redaction_hooks_session_transcript_ok);
     assert!(t35.three_step_progressive_batch_hydrate_acl_ok);
     assert!(t35.live_subprocess_distill_and_extractors_ok);
+
+    // Track 36: v0.13.0 mem0 + sediment + axonio-sdk Frontier.
+    let t36 = &summary.track36_v0130_mem0_sediment_axonio;
+    assert!(t36.git_branch_diff_agm_merge_and_cherry_pick_ok);
+    assert!(t36.pmi_co_access_hub_suppression_and_consolidation_queue_ok);
+    assert!(t36.soft_project_penalty_and_acl_isolation_ok);
+    assert!(t36.immutable_lock_memory_history_upsert_noop_and_restore_ok);
+    assert!(t36.dynamic_criteria_custom_categories_and_schema_export_ok);
+    assert!(t36.reactive_event_bus_and_v9_persistence_ok);
 }
 
 #[test]
@@ -2589,6 +2598,150 @@ fn v0120_end_to_end_ed25519_v8_persistence_auto_privacy_batch_nodes_and_web_api(
     let tlog_web = handle_http_request(&mut reloaded, "GET", "/api/transparency-log", now);
     assert_eq!(tlog_web.status, 200);
     assert!(tlog_web.body.contains("\"tree_size\":1"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v0130_end_to_end_branch_merge_coaccess_immutable_criteria_and_web_api() {
+    use agent_wiki_rs::graph::{CoAccessConfig, MemAction, MergeStrategy};
+    use agent_wiki_rs::io::handle_http_request;
+
+    let dir = temp_dir("v0130_e2e");
+    let snap = dir.join("store_v9.json");
+    let now = Timestamp(9_000);
+
+    let mut wiki = AgentWiki::new();
+    wiki.register_custom_category(
+        "release_checklist",
+        "Release quality gates",
+        vec![
+            "release".to_string(),
+            "checklist".to_string(),
+            "gate".to_string(),
+        ],
+    );
+
+    let add = wiki
+        .mem_upsert(
+            NodeDraft::new(
+                NodeKind::Skill,
+                "Release Gate Checklist",
+                "Step 1: run forge fmt.",
+                now,
+            )
+            .with_trust(SourceTrust::VerifiedTest, 0.96),
+            None,
+            false,
+            now,
+        )
+        .expect("add");
+    assert_eq!(add.action, MemAction::Add);
+    assert_eq!(
+        wiki.store
+            .node(add.node_id)
+            .and_then(|n| n.custom_category.as_deref()),
+        Some("release_checklist")
+    );
+
+    let upd = wiki
+        .mem_upsert(
+            NodeDraft::new(
+                NodeKind::Skill,
+                "Release Gate Checklist",
+                "Step 1: run forge fmt.\nStep 2: run forge test.",
+                Timestamp(9_010),
+            )
+            .with_trust(SourceTrust::VerifiedTest, 0.98),
+            Some(add.node_id),
+            false,
+            Timestamp(9_010),
+        )
+        .expect("upd");
+    assert_eq!(upd.action, MemAction::Update);
+    assert!(wiki.set_immutable(add.node_id, true));
+
+    let _ = wiki
+        .fork_branch("exp/v0130", "feature branch", Timestamp(9_020))
+        .expect("fork");
+    let _ = wiki
+        .checkout_branch("exp/v0130", Timestamp(9_025))
+        .expect("checkout");
+    let extra = wiki
+        .retain(NodeDraft::new(
+            NodeKind::Fact,
+            "Zero-Dep Guarantee",
+            "Core stays 100% pure-std.",
+            Timestamp(9_030),
+        ))
+        .expect("extra")
+        .node_id;
+    let _ = wiki
+        .checkout_branch("main", Timestamp(9_035))
+        .expect("main");
+    let _ = wiki
+        .merge_branch("exp/v0130", MergeStrategy::AgmTrust, Timestamp(9_040))
+        .expect("merge");
+
+    for _ in 0..3 {
+        wiki.record_co_access(&[add.node_id, extra]);
+    }
+    let _ = wiki.promote_co_access(
+        &CoAccessConfig {
+            min_co_access: 3,
+            min_pmi: -0.1,
+            ..CoAccessConfig::default()
+        },
+        Timestamp(9_045),
+    );
+
+    // Web API checks for all 5 new v0.13.0 endpoints!
+    let br_resp = handle_http_request(&mut wiki, "GET", "/api/branches", now);
+    assert_eq!(br_resp.status, 200);
+    assert!(br_resp.body.contains("exp/v0130"));
+
+    let hist_resp = handle_http_request(
+        &mut wiki,
+        "GET",
+        &format!("/api/history?node=n{}", add.node_id.raw()),
+        now,
+    );
+    assert_eq!(hist_resp.status, 200);
+    assert!(hist_resp.body.contains("\"immutable\":true"));
+    assert!(hist_resp.body.contains("\"count\":2"));
+
+    let ca_resp = handle_http_request(&mut wiki, "GET", "/api/co-access", now);
+    assert_eq!(ca_resp.status, 200);
+    assert!(ca_resp.body.contains("\"tracked_pairs\":1"));
+
+    let exp_resp = handle_http_request(
+        &mut wiki,
+        "GET",
+        "/api/export-schema?category=release_checklist&immutable_only=true",
+        now,
+    );
+    assert_eq!(exp_resp.status, 200);
+    assert!(exp_resp.body.contains("Release Gate Checklist"));
+
+    let ev_resp = handle_http_request(&mut wiki, "GET", "/api/events?limit=10", now);
+    assert_eq!(ev_resp.status, 200);
+    assert!(ev_resp.body.contains("branch_merged"));
+
+    // v9 persistence round-trip check!
+    wiki.save(&snap).expect("save v9");
+    let reloaded = AgentWiki::load(&snap).expect("load v9");
+    assert!(
+        reloaded
+            .list_branches()
+            .iter()
+            .any(|b| b.name == "exp/v0130")
+    );
+    assert!(
+        reloaded
+            .store
+            .node(add.node_id)
+            .is_some_and(|n| n.immutable)
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

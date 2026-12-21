@@ -19,7 +19,8 @@ use agent_wiki_rs::evolve::{
     sanitize_node_draft,
 };
 use agent_wiki_rs::graph::{
-    CommunityConfig, EntityResolutionConfig, StackGraphIndex, git_changed_files,
+    CoAccessConfig, CommunityConfig, EntityResolutionConfig, MergeStrategy, StackGraphIndex,
+    git_changed_files,
 };
 use agent_wiki_rs::ingest::{
     ChunkerConfig, CstKind, MerkleFileLeaf, MerkleTree, parse_ast_rules_yaml,
@@ -34,14 +35,15 @@ use agent_wiki_rs::io::{
     serve_web_ui, wal_path_for, watch_loop,
 };
 use agent_wiki_rs::model::{
-    AccessVisibility, BlockEditOp, BlockVisibility, CoreMemoryBlock, DEFAULT_BLOCK_CHAR_LIMIT,
-    EpisodeId, NodeDraft, NodeId, NodeKind, OntologySchema, ResolutionTier, SourceTrust, Timestamp,
+    AccessVisibility, BlockEditOp, BlockVisibility, ClaimKey, CoreMemoryBlock,
+    DEFAULT_BLOCK_CHAR_LIMIT, EpisodeId, NodeDraft, NodeId, NodeKind, OntologySchema,
+    ResolutionTier, SourceTrust, Timestamp,
 };
 use agent_wiki_rs::retrieval::{
     CompressConfig, DeepResearchConfig, GraphRagConfig, GraphRagMode, LeannConfig,
     LeannSearchConfig, MemR3Config, MetadataFilter, Model2VecModel, PageIndexTree, QueryRequest,
-    SessionSearchConfig, TurboBitWidth, TurboQuantConfig, VfsSearchConfig,
-    render_session_hits_markdown,
+    RetrievalCriteria, SessionSearchConfig, StructuredExportSchema, TurboBitWidth,
+    TurboQuantConfig, VfsSearchConfig, render_session_hits_markdown,
 };
 
 fn main() {
@@ -386,11 +388,15 @@ fn run() -> agent_wiki_rs::error::Result<()> {
         }
         "retain" => {
             if args.len() < 4 {
-                eprintln!("Usage: agent-wiki retain <kind> <title> <body> [--wal] [--sanitize]");
+                eprintln!(
+                    "Usage: agent-wiki retain <kind> <title> <body> [--wal] [--sanitize] [--immutable] [--category <name>]"
+                );
                 process::exit(2);
             }
             let use_wal = args.iter().any(|a| a == "--wal");
             let use_sanitize = args.iter().any(|a| a == "--sanitize");
+            let is_immutable = args.iter().any(|a| a == "--immutable");
+            let custom_cat = flag_value(&args[4..], "--category");
             let mut wiki = load_or_new(&db_path)?;
             let kind = match args[1].as_str() {
                 "raw" => NodeKind::RawSource,
@@ -402,7 +408,11 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             };
             let now = now_ts();
             let mut draft = NodeDraft::new(kind, &args[2], &args[3], now)
-                .with_trust(SourceTrust::HumanSpec, 0.90);
+                .with_trust(SourceTrust::HumanSpec, 0.90)
+                .with_immutable(is_immutable);
+            if let Some(cc) = custom_cat {
+                draft = draft.with_custom_category(cc);
+            }
             let mut redacted = 0_usize;
             if use_sanitize {
                 let s = sanitize_node_draft(&mut draft, &PrivacyConfig::default());
@@ -414,21 +424,21 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 let bytes =
                     AgentWiki::append_wal(&db_path, &WalOp::RetainNode(Box::new(wal_draft)))?;
                 println!(
-                    "Retained {} ({:?}) [WAL +{} bytes, redacted={}]",
-                    res.node_id, res.action, bytes, redacted
+                    "Retained {} ({:?}) [WAL +{} bytes, immutable={}, redacted={}]",
+                    res.node_id, res.action, bytes, is_immutable, redacted
                 );
             } else {
                 let _ = wiki.compact_wal(&db_path)?;
                 println!(
-                    "Retained {} ({:?}, redacted={})",
-                    res.node_id, res.action, redacted
+                    "Retained {} ({:?}, immutable={}, redacted={})",
+                    res.node_id, res.action, is_immutable, redacted
                 );
             }
         }
         "search" => {
             if args.len() < 2 {
                 eprintln!(
-                    "Usage: agent-wiki search <query> [top_k] [--filter <expr>] [--max-per-source N]"
+                    "Usage: agent-wiki search <query> [top_k] [--filter <expr>] [--max-per-source N] [--project <p>] [--soft-project <mult>] [--show-expired] [--criteria <expr>]"
                 );
                 process::exit(2);
             }
@@ -445,6 +455,20 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 flag_value(&args[2..], "--max-per-source").and_then(|s| s.parse::<usize>().ok())
             {
                 req = req.with_max_per_source(mps);
+            }
+            if let Some(proj) = flag_value(&args[2..], "--project") {
+                req = req.with_project_scope(proj);
+            }
+            if let Some(pen) =
+                flag_value(&args[2..], "--soft-project").and_then(|s| s.parse::<f64>().ok())
+            {
+                req = req.with_soft_project_penalty(pen);
+            }
+            if args.iter().any(|a| a == "--show-expired") {
+                req = req.with_show_expired(true);
+            }
+            if let Some(crit_raw) = flag_value(&args[2..], "--criteria") {
+                req = req.with_criteria(RetrievalCriteria::parse_expr(crit_raw)?);
             }
             let res = wiki.search(&req);
             println!(
@@ -3107,6 +3131,286 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             let tl = wiki.timeline(nid, before, after, agent, project, now_ts());
             println!("{}", tl.rendered);
         }
+        "branch" => {
+            let sub = args.get(1).map_or("list", String::as_str);
+            let mut wiki = load_or_new(&db_path)?;
+            match sub {
+                "list" => {
+                    for b in wiki.list_branches() {
+                        let mark = if b.is_active { "*" } else { " " };
+                        println!(
+                            "{mark} {:<24} parent={:<12} nodes={:<5} edges={:<5} — {}",
+                            b.name,
+                            b.parent.as_deref().unwrap_or("-"),
+                            b.node_count,
+                            b.edge_count,
+                            b.description
+                        );
+                    }
+                }
+                "fork" => {
+                    if args.len() < 3 {
+                        eprintln!("Usage: agent-wiki branch fork <name> [--desc <text>]");
+                        process::exit(2);
+                    }
+                    let desc = flag_value(&args[3..], "--desc").unwrap_or("speculative branch");
+                    let info = wiki.fork_branch(&args[2], desc, now_ts())?;
+                    wiki.save(&db_path)?;
+                    println!(
+                        "Forked branch `{}` from `{}` ({} nodes, {} edges)",
+                        info.name,
+                        info.parent.as_deref().unwrap_or("main"),
+                        info.node_count,
+                        info.edge_count
+                    );
+                }
+                "checkout" => {
+                    if args.len() < 3 {
+                        eprintln!("Usage: agent-wiki branch checkout <name>");
+                        process::exit(2);
+                    }
+                    let info = wiki.checkout_branch(&args[2], now_ts())?;
+                    wiki.save(&db_path)?;
+                    println!(
+                        "Switched to branch `{}` ({} nodes, {} edges)",
+                        info.name, info.node_count, info.edge_count
+                    );
+                }
+                "diff" => {
+                    if args.len() < 4 {
+                        eprintln!("Usage: agent-wiki branch diff <base> <head>");
+                        process::exit(2);
+                    }
+                    let rep = wiki.diff_branches(&args[2], &args[3])?;
+                    println!("{}", rep.rendered);
+                }
+                "merge" => {
+                    if args.len() < 3 {
+                        eprintln!(
+                            "Usage: agent-wiki branch merge <source> [--strategy agm_trust|strict_conflict|ours|theirs]"
+                        );
+                        process::exit(2);
+                    }
+                    let strat = MergeStrategy::parse_str(
+                        flag_value(&args[3..], "--strategy").unwrap_or("agm_trust"),
+                    );
+                    let rep = wiki.merge_branch(&args[2], strat, now_ts())?;
+                    wiki.save(&db_path)?;
+                    println!("{}", rep.rendered);
+                }
+                "cherry-pick" => {
+                    if args.len() < 4 {
+                        eprintln!("Usage: agent-wiki branch cherry-pick <source> <node_id...>");
+                        process::exit(2);
+                    }
+                    let ids: Vec<NodeId> = args[3..]
+                        .iter()
+                        .flat_map(|s| s.split(','))
+                        .filter_map(|tok| {
+                            tok.trim()
+                                .strip_prefix('n')
+                                .or_else(|| tok.trim().strip_prefix('N'))
+                                .unwrap_or(tok.trim())
+                                .parse::<u64>()
+                                .ok()
+                                .map(NodeId)
+                        })
+                        .collect();
+                    let rep = wiki.cherry_pick(&args[2], &ids, now_ts())?;
+                    wiki.save(&db_path)?;
+                    println!("{}", rep.rendered);
+                }
+                "delete" => {
+                    if args.len() < 3 {
+                        eprintln!("Usage: agent-wiki branch delete <name>");
+                        process::exit(2);
+                    }
+                    wiki.delete_branch(&args[2])?;
+                    wiki.save(&db_path)?;
+                    println!("Deleted branch `{}`", args[2]);
+                }
+                other => {
+                    eprintln!("Unknown branch subcommand: {other}");
+                    process::exit(2);
+                }
+            }
+        }
+        "history" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki history <node_id>");
+                process::exit(2);
+            }
+            let wiki = load_or_new(&db_path)?;
+            let nid = NodeId(
+                args[1]
+                    .strip_prefix('n')
+                    .or_else(|| args[1].strip_prefix('N'))
+                    .unwrap_or(&args[1])
+                    .parse::<u64>()
+                    .unwrap_or(0),
+            );
+            println!("{}", wiki.memory_history(nid).rendered);
+        }
+        "upsert" => {
+            if args.len() < 4 {
+                eprintln!(
+                    "Usage: agent-wiki upsert <kind> <title> <body> [--target <id>] [--delete] [--immutable] [--category <c>] [--subject <s> --predicate <p> --value <v>]"
+                );
+                process::exit(2);
+            }
+            let mut wiki = load_or_new(&db_path)?;
+            let kind = match args[1].as_str() {
+                "raw" => NodeKind::RawSource,
+                "wiki" => NodeKind::WikiPage,
+                "entity" => NodeKind::Entity,
+                "skill" => NodeKind::Skill,
+                "workflow" => NodeKind::Workflow,
+                _ => NodeKind::Fact,
+            };
+            let now = now_ts();
+            let mut draft = NodeDraft::new(kind, &args[2], &args[3], now)
+                .with_trust(SourceTrust::HumanSpec, 0.90)
+                .with_immutable(args.iter().any(|a| a == "--immutable"));
+            if let Some(cc) = flag_value(&args[4..], "--category") {
+                draft = draft.with_custom_category(cc);
+            }
+            if let (Some(sub), Some(pred), Some(val)) = (
+                flag_value(&args[4..], "--subject"),
+                flag_value(&args[4..], "--predicate"),
+                flag_value(&args[4..], "--value"),
+            ) {
+                let scope = flag_value(&args[4..], "--scope").unwrap_or("global");
+                draft = draft.with_claim(ClaimKey::new(sub, pred, scope, val));
+            }
+            let target = flag_value(&args[4..], "--target").and_then(|s| {
+                s.strip_prefix('n')
+                    .or_else(|| s.strip_prefix('N'))
+                    .unwrap_or(s)
+                    .parse::<u64>()
+                    .ok()
+                    .map(NodeId)
+            });
+            let delete = args.iter().any(|a| a == "--delete");
+            let out = wiki.mem_upsert(draft, target, delete, now)?;
+            wiki.save(&db_path)?;
+            println!(
+                "Upsert {} -> {} ({})",
+                out.node_id,
+                out.action.as_str(),
+                out.reason
+            );
+        }
+        "co-access" => {
+            let sub = args.get(1).map_or("stats", String::as_str);
+            let mut wiki = load_or_new(&db_path)?;
+            if sub == "promote" {
+                let mut cfg = CoAccessConfig::default();
+                if let Some(m) =
+                    flag_value(&args[2..], "--min-count").and_then(|s| s.parse::<u32>().ok())
+                {
+                    cfg.min_co_access = m;
+                }
+                if let Some(p) =
+                    flag_value(&args[2..], "--min-pmi").and_then(|s| s.parse::<f64>().ok())
+                {
+                    cfg.min_pmi = p;
+                }
+                let rep = wiki.promote_co_access(&cfg, now_ts());
+                wiki.save(&db_path)?;
+                print!("{}", rep.rendered);
+            } else {
+                let ca = wiki.store.co_access();
+                println!(
+                    "Co-Access Tracker: events={}, tracked_nodes={}, tracked_pairs={}",
+                    ca.total_events,
+                    ca.node_hits.len(),
+                    ca.pair_hits.len()
+                );
+            }
+        }
+        "consolidate" => {
+            let mut wiki = load_or_new(&db_path)?;
+            if let Some(raw_id) = flag_value(&args[1..], "--enqueue") {
+                let nid = NodeId(
+                    raw_id
+                        .strip_prefix('n')
+                        .or_else(|| raw_id.strip_prefix('N'))
+                        .unwrap_or(raw_id)
+                        .parse::<u64>()
+                        .unwrap_or(0),
+                );
+                let added = wiki.enqueue_consolidation(nid, 0.84, now_ts());
+                println!("Queued {added} candidate(s) for `{nid}`");
+            }
+            let rep = wiki.drain_consolidation(now_ts());
+            wiki.save(&db_path)?;
+            print!("{}", rep.rendered);
+        }
+        "category" => {
+            let sub = args.get(1).map_or("list", String::as_str);
+            let mut wiki = load_or_new(&db_path)?;
+            if sub == "add" {
+                if args.len() < 4 {
+                    eprintln!(
+                        "Usage: agent-wiki category add <name> <kw1,kw2,...> [--desc <text>]"
+                    );
+                    process::exit(2);
+                }
+                let kws: Vec<String> = args[3]
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let desc = flag_value(&args[4..], "--desc").unwrap_or("custom domain category");
+                wiki.register_custom_category(&args[2], desc, kws);
+                wiki.save(&db_path)?;
+                println!("Registered custom category `{}`", args[2]);
+            } else if wiki.store.custom_categories().is_empty() {
+                println!("No custom categories registered.");
+            } else {
+                for spec in wiki.store.custom_categories().categories.values() {
+                    println!(
+                        "  {:<24} keywords={:?} — {}",
+                        spec.name, spec.keywords, spec.description
+                    );
+                }
+            }
+        }
+        "export-schema" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki export-schema <schema.json> [--agent <id>]");
+                process::exit(2);
+            }
+            let wiki = load_or_new(&db_path)?;
+            let raw = fs::read_to_string(&args[1])?;
+            let val = JsonValue::parse(&raw)?;
+            let schema = StructuredExportSchema::from_json(&val)?;
+            let agent = flag_value(&args[2..], "--agent");
+            let out = wiki.export_structured(&schema, agent, now_ts());
+            println!("{}", out.to_json_string());
+        }
+        "events" => {
+            let limit = flag_value(&args[1..], "--limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(20);
+            if let Some(sink) = flag_value(&args[1..], "--sink")
+                && std::path::Path::new(sink).exists()
+            {
+                let raw = fs::read_to_string(sink)?;
+                let lines: Vec<&str> = raw.lines().collect();
+                let start = lines.len().saturating_sub(limit);
+                for line in &lines[start..] {
+                    println!("{line}");
+                }
+            } else {
+                let wiki = load_or_new(&db_path)?;
+                println!(
+                    "EventBus: total_emitted={}, recent={}",
+                    wiki.events.total_emitted(),
+                    wiki.events.recent(limit).len()
+                );
+            }
+        }
         "mcp" => {
             let mut wiki = load_with_local_model(&db_path)?;
             run_mcp_stdio(
@@ -3162,7 +3466,15 @@ fn print_usage() {
            doctor [--dir <workspace>]                                7-point operational health check (store, WAL, 4-bit .rq4, Shield, Lint, Drift, DOX)\n  \
            sync [dir]                                                Parallel pure-std ingest (Markdown + 8-lang code w/ bodies + SQL + CI + OpenAPI + .ipynb)\n  \
            ingest-transcript <file>                                  Extract bi-temporal claims & causal links from transcript\n  \
-           retain <kind> <title> <body> [--wal] [--sanitize]         Retain a fact|wiki|entity|skill|workflow|raw node (optional WAL & privacy redaction)\n  \
+           retain <kind> <title> <body> [--wal] [--sanitize] [--immutable] [--category <c>] Retain a node with optional WAL, privacy, immutable lock & category\n  \
+           upsert <kind> <title> <body> [--target <id>] [--delete] [--immutable]  Idempotent mem0-style ADD/UPDATE/DELETE/NOOP upsert with immutable guard\n  \
+           history <node_id>                                         Inspect chronological version lineage & line-level diff trail for a node\n  \
+           branch <list|fork|checkout|diff|merge|cherry-pick|delete> Git-style copy-on-write memory branching & 3-way epistemic AGM merge\n  \
+           co-access <stats|promote [--min-count N] [--min-pmi F]>   Promote PMI-normalized recurring co-accessed pairs into CoAccessed edges\n  \
+           consolidate [--enqueue <node_id>]                         Enqueue or drain O(Q) write-time near-duplicate/conflict ConsolidationQueue\n  \
+           category <list|add <name> <kw1,kw2>>                      Register persisted custom domain categories for zero-LLM auto-classification\n  \
+           export-schema <schema.json> [--agent <a>]                 Declarative schema-driven structured JSON export with ACL/TTL/Signet filters\n  \
+           events [--limit N] [--sink <events.jsonl>]                Inspect reactive MemoryEventBus NDJSON lifecycle audit events\n  \
            certify <node_id> --id <id> [--reviewer <r>] [--key <k>]  Signet SHACL + RFC 8785 JCS + RFC 8032 Ed25519 + PROV-O + persisted RFC 6962 log\n  \
            verify-cert <logical_id> [--pubkey <hex>] [--key <k>]     Verify persisted Signet Ed25519/HMAC publication, digest, Merkle proof & revocation\n  \
            revoke <node_id> --id <id> --reason <msg> [--key <k>]     Instant Signet kill-switch revocation cascade (archives node + persisted RFC 6962 event)\n  \
@@ -3197,7 +3509,7 @@ fn print_usage() {
            model2vec-quantize <hf_dir> <out.m2v4>                    Quantize HuggingFace Model2Vec .safetensors into compact 4-bit .m2v4 cache\n  \
            model2vec-pack <model|m2v4> <query> [budget]              Hybrid 4-bit Model2Vec + Extended RaBitQ-4bit HNSW + Hypergraph packing\n  \
            communities [--agent <id>] [--limit N]                    Inspect 2-level Attributed Community Hierarchy & zero-LLM extractive reports\n  \
-           search <query> [top_k] [--filter <expr>] [--max-per-source N] Run 5-stage cognitive-spectral search with optional MetadataFilter & diversity cap\n  \
+           search <query> [top_k] [--filter <expr>] [--max-per-source N] [--soft-project <f>] [--show-expired] [--criteria <expr>] Cognitive-spectral search\n  \
            convert <file> [--out <out.md>] [--ingest]                Convert .docx/.xlsx/.pptx/.pdf/.html/.csv/.eml/.epub/.zip via pure-std MarkItDown\n  \
            leann-build [--out <path.leann>]                          Build zero-vector LEANN High-Degree-Pruned CSR index (>90% storage reduction)\n  \
            leann-search <query> [top_k] [--filter <expr>]            Run LEANN Two-Level AQ->EQ search with batched on-the-fly recomputation\n  \
@@ -3242,7 +3554,7 @@ fn print_usage() {
            compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (drift, how-to guides, llms.txt, static HTML)\n  \
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (64 tools + Ed25519 Signet + Live Distill + Batch L2 Get + Privacy)\n\n\
-         Run `forge run --release --bin agent-wiki-bench` for the 35-track benchmark suite."
+           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (72 tools + Branch/Merge + CoAccess + Criteria + Upsert + Events)\n\n\
+         Run `forge run --release --bin agent-wiki-bench` for the 36-track benchmark suite."
     );
 }

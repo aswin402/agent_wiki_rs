@@ -29,8 +29,8 @@ use crate::io::wal::inspect_wal;
 use crate::model::{NodeId, NodeKind, NodeStatus, ResolutionTier, Timestamp};
 use crate::retrieval::{
     DeepResearchConfig, GraphRagConfig, GraphRagMode, LeannSearchConfig, MemR3Config,
-    MetadataFilter, PageIndexTree, QueryRequest, SessionSearchConfig, TurboBitWidth,
-    TurboQuantConfig, vfs_ls,
+    MetadataFilter, PageIndexTree, QueryRequest, SessionSearchConfig, StructuredExportField,
+    StructuredExportSchema, TurboBitWidth, TurboQuantConfig, vfs_ls,
 };
 
 /// Pure HTTP response produced by [`handle_http_request`], enabling deterministic testing without sockets.
@@ -1341,6 +1341,161 @@ pub fn handle_http_request(
                             .collect(),
                     ),
                 ),
+            ]))
+        }
+        "/api/branches" => {
+            let rows: Vec<JsonValue> = wiki
+                .list_branches()
+                .into_iter()
+                .map(|b| {
+                    JsonValue::object(vec![
+                        ("name", JsonValue::String(b.name)),
+                        (
+                            "parent",
+                            b.parent.map_or(JsonValue::Null, JsonValue::String),
+                        ),
+                        ("description", JsonValue::String(b.description)),
+                        ("nodes", JsonValue::Number(b.node_count as f64)),
+                        ("edges", JsonValue::Number(b.edge_count as f64)),
+                        ("is_active", JsonValue::Bool(b.is_active)),
+                    ])
+                })
+                .collect();
+            HttpResponse::json(&JsonValue::object(vec![
+                (
+                    "active_branch",
+                    JsonValue::String(wiki.store.branches().active_branch.clone()),
+                ),
+                ("count", JsonValue::Number(rows.len() as f64)),
+                ("branches", JsonValue::Array(rows)),
+            ]))
+        }
+        "/api/history" => {
+            let node_raw = query_param(query_str, "node").unwrap_or_default();
+            let nid = NodeId(
+                node_raw
+                    .strip_prefix('n')
+                    .or_else(|| node_raw.strip_prefix('N'))
+                    .unwrap_or(&node_raw)
+                    .parse::<u64>()
+                    .unwrap_or(0),
+            );
+            let hist = wiki.memory_history(nid);
+            let entries: Vec<JsonValue> = hist
+                .revisions
+                .iter()
+                .map(|e| {
+                    JsonValue::object(vec![
+                        ("node_id", JsonValue::String(e.node_id.to_string())),
+                        ("version", JsonValue::Number(f64::from(e.version))),
+                        ("status", JsonValue::String(e.status.clone())),
+                        ("title", JsonValue::String(e.title.clone())),
+                        ("immutable", JsonValue::Bool(e.immutable)),
+                        ("valid_from", JsonValue::Number(e.valid_from.raw() as f64)),
+                        ("tx_time", JsonValue::Number(e.tx_time.raw() as f64)),
+                        (
+                            "diff",
+                            e.diff_from_prev
+                                .as_ref()
+                                .map_or(JsonValue::Null, |d| JsonValue::String(d.clone())),
+                        ),
+                    ])
+                })
+                .collect();
+            let is_immutable = wiki.store.node(nid).is_some_and(|n| n.immutable);
+            HttpResponse::json(&JsonValue::object(vec![
+                ("node_id", JsonValue::String(hist.target_id.to_string())),
+                ("immutable", JsonValue::Bool(is_immutable)),
+                ("count", JsonValue::Number(entries.len() as f64)),
+                ("entries", JsonValue::Array(entries)),
+                ("rendered", JsonValue::String(hist.rendered)),
+            ]))
+        }
+        "/api/co-access" => {
+            let ca = wiki.store.co_access();
+            let mut pairs: Vec<(NodeId, NodeId, u32, f64)> = ca
+                .pair_hits
+                .iter()
+                .map(|(&(a, b), &cnt)| (a, b, cnt, ca.pmi(a, b)))
+                .collect();
+            pairs.sort_by(|x, y| y.3.total_cmp(&x.3).then_with(|| y.2.cmp(&x.2)));
+            pairs.truncate(20);
+            let rows: Vec<JsonValue> = pairs
+                .into_iter()
+                .map(|(a, b, cnt, pmi)| {
+                    JsonValue::object(vec![
+                        ("a", JsonValue::String(a.to_string())),
+                        ("b", JsonValue::String(b.to_string())),
+                        ("count", JsonValue::Number(f64::from(cnt))),
+                        ("pmi", JsonValue::Number(pmi)),
+                    ])
+                })
+                .collect();
+            HttpResponse::json(&JsonValue::object(vec![
+                ("total_events", JsonValue::Number(ca.total_events as f64)),
+                (
+                    "tracked_nodes",
+                    JsonValue::Number(ca.node_hits.len() as f64),
+                ),
+                (
+                    "tracked_pairs",
+                    JsonValue::Number(ca.pair_hits.len() as f64),
+                ),
+                ("top_pairs", JsonValue::Array(rows)),
+            ]))
+        }
+        "/api/export-schema" => {
+            let field_name = query_param(query_str, "field").unwrap_or_else(|| "items".to_string());
+            let kind = query_param(query_str, "kind").map(|k| match k.as_str() {
+                "skill" => NodeKind::Skill,
+                "workflow" => NodeKind::Workflow,
+                "wiki" => NodeKind::WikiPage,
+                "entity" => NodeKind::Entity,
+                "raw" => NodeKind::RawSource,
+                _ => NodeKind::Fact,
+            });
+            let category = query_param(query_str, "category");
+            let certified_only =
+                query_param(query_str, "certified_only").is_some_and(|v| v == "1" || v == "true");
+            let immutable_only =
+                query_param(query_str, "immutable_only").is_some_and(|v| v == "1" || v == "true");
+            let limit = query_param(query_str, "limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(20)
+                .clamp(1, 200);
+            let agent = query_param(query_str, "agent");
+            let schema = StructuredExportSchema {
+                schema_name: "api_export".to_string(),
+                fields: vec![StructuredExportField {
+                    field_name,
+                    kind,
+                    category,
+                    filter: None,
+                    certified_only,
+                    immutable_only,
+                    limit,
+                }],
+            };
+            HttpResponse::json(&wiki.export_structured(&schema, agent.as_deref(), now))
+        }
+        "/api/events" => {
+            let limit = query_param(query_str, "limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(20)
+                .clamp(1, 200);
+            let rows: Vec<JsonValue> = wiki
+                .events
+                .recent(limit)
+                .iter()
+                .map(crate::io::MemoryEvent::to_json)
+                .collect();
+            HttpResponse::json(&JsonValue::object(vec![
+                (
+                    "total_emitted",
+                    JsonValue::Number(wiki.events.total_emitted() as f64),
+                ),
+                ("count", JsonValue::Number(rows.len() as f64)),
+                ("events", JsonValue::Array(rows)),
             ]))
         }
         "/api/graph" => {

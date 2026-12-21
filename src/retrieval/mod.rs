@@ -4,6 +4,7 @@
 pub mod auto_router;
 pub mod cognitive;
 pub mod compressor;
+pub mod criteria;
 pub mod deep_research;
 pub mod filter;
 pub mod graph_rag;
@@ -33,6 +34,10 @@ pub use auto_router::{
 pub use cognitive::{QueryRequest, RetrievalEngine, RetrievalResult, RetrievalWeights, ScoredNode};
 pub use compressor::{
     CcrCache, CompressConfig, CompressedOutput, CompressionStats, ContentType, detect_content_type,
+};
+pub use criteria::{
+    CriterionKind, CustomCategoryRegistry, CustomCategorySpec, ProjectScopeMode, RetrievalCriteria,
+    RetrievalCriterion, StructuredExportField, StructuredExportSchema, export_structured_json,
 };
 pub use deep_research::{DeepResearchConfig, DeepResearchDossier, run_deep_research};
 pub use filter::{FilterValue, MetadataFilter};

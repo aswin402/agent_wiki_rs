@@ -2,6 +2,8 @@
 
 pub mod algo;
 pub mod belief_revision;
+pub mod branch;
+pub mod co_access;
 pub mod communities;
 pub mod entity_resolution;
 pub mod motif;
@@ -16,7 +18,19 @@ pub use algo::{
 };
 
 pub use belief_revision::{
-    ConflictAlert, RetainAction, RetainOutcome, active_conflicts, contract_node, retain_node,
+    ConflictAlert, MemAction, MemUpsertOutcome, MemoryHistoryEntry, MemoryHistoryReport,
+    RetainAction, RetainOutcome, active_conflicts, contract_node, mem_upsert, memory_history,
+    restore_expired_node, retain_node, set_node_immutable,
+};
+pub use branch::{
+    BranchDiffReport, BranchInfo, BranchMergeReport, BranchRegistry, BranchSnapshot,
+    CherryPickReport, MergeStrategy, checkout_branch, cherry_pick_nodes, delete_branch,
+    diff_branches, fork_branch, list_branches, merge_branch, node_branch_fingerprint,
+};
+pub use co_access::{
+    CoAccessConfig, CoAccessPromoteReport, CoAccessTracker, ConsolidationCandidate,
+    ConsolidationDrainReport, ConsolidationKind, ConsolidationQueue, drain_consolidation_queue,
+    enqueue_consolidation_candidates, promote_co_accessed_edges,
 };
 pub use communities::{
     CommunityConfig, CommunityDeltaReport, CommunityHierarchy, CommunityReport,

@@ -5,11 +5,13 @@ use std::fmt::Write as _;
 
 use crate::error::{Result, WikiError};
 use crate::evolve::{DialecticModel, EvolutionLedger, GovernanceRegistry, Instinct, RejectedEdit};
+use crate::graph::{BranchRegistry, CoAccessTracker, ConsolidationQueue};
 use crate::model::{
     ActrTrace, BanditStats, BiTemporal, BlockEditOp, BlockEditOutcome, CoreMemoryBlock, EdgeId,
     EdgeKind, EpisodeId, Hyperedge, Node, NodeDraft, NodeId, NodeKind, NodeStatus, OntologySchema,
     Opinion, Participant, ParticipantRole, TemporalQuery, TierContent, Timestamp, apply_block_edit,
 };
+use crate::retrieval::CustomCategoryRegistry;
 
 /// Outcome classification for an executed agent episode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -147,6 +149,14 @@ pub struct HypergraphStore {
     corpus_profile: CorpusProfile,
     /// Persisted `Signet` cryptographic skill governance & RFC 6962 Merkle transparency registry.
     governance: GovernanceRegistry,
+    /// Git-style copy-on-write memory branch registry (`axonio-sdk`-inspired).
+    branches: BranchRegistry,
+    /// Implicit PMI-normalized co-access frequency tracker (`sediment`-inspired).
+    co_access: CoAccessTracker,
+    /// Incremental write-time near-duplicate / conflict consolidation queue (`sediment`-inspired).
+    consolidation_queue: ConsolidationQueue,
+    /// Persisted domain-specific custom category taxonomy (`mem0`-inspired).
+    custom_categories: CustomCategoryRegistry,
     /// Monotonic revision counter bumped on mutations (used for index invalidation).
     revision: u64,
 }
@@ -524,6 +534,14 @@ impl HypergraphStore {
             .map(|t| t.trim().to_ascii_lowercase())
             .filter(|t| !t.is_empty())
             .collect();
+        let custom_category = draft.custom_category.or_else(|| {
+            if self.custom_categories.is_empty() {
+                None
+            } else {
+                self.custom_categories
+                    .classify(&draft.title, &draft.body, &tags)
+            }
+        });
         let content = TierContent::new(draft.kind, &draft.title, &tags, draft.digest, draft.body);
         let opinion = Opinion::from_source(draft.source_trust, draft.confidence);
         let temporal = BiTemporal::new(draft.valid_from, draft.tx_time);
@@ -561,6 +579,8 @@ impl HypergraphStore {
             access: draft.access,
             expires_at: draft.expires_at,
             memory_category: draft.memory_category,
+            immutable: draft.immutable,
+            custom_category,
             version: 1,
         };
         self.nodes.insert(id, node);
@@ -769,5 +789,127 @@ impl HypergraphStore {
     pub fn set_governance(&mut self, gov: GovernanceRegistry) {
         self.governance = gov;
         self.revision += 1;
+    }
+
+    /// Returns a read-only reference to the Git-style [`BranchRegistry`].
+    #[must_use]
+    pub const fn branches(&self) -> &BranchRegistry {
+        &self.branches
+    }
+
+    /// Returns a mutable reference to the Git-style [`BranchRegistry`].
+    pub fn branches_mut(&mut self) -> &mut BranchRegistry {
+        self.revision = self.revision.saturating_add(1);
+        &mut self.branches
+    }
+
+    /// Clones the live branch-scoped graph payload for copy-on-write branching.
+    #[must_use]
+    #[allow(clippy::type_complexity)]
+    pub fn clone_branch_payload(
+        &self,
+    ) -> (
+        BTreeMap<NodeId, Node>,
+        BTreeMap<EdgeId, Hyperedge>,
+        BTreeMap<String, CoreMemoryBlock>,
+        OntologySchema,
+        u64,
+        u64,
+    ) {
+        (
+            self.nodes.clone(),
+            self.edges.clone(),
+            self.core_blocks.clone(),
+            self.ontology.clone(),
+            self.next_node_id,
+            self.next_edge_id,
+        )
+    }
+
+    /// Restores a branch payload into the live store, deterministically rebuilding incidence
+    /// and claim-slot secondary indices and bumping revision.
+    pub fn restore_branch_payload(
+        &mut self,
+        nodes: BTreeMap<NodeId, Node>,
+        edges: BTreeMap<EdgeId, Hyperedge>,
+        core_blocks: BTreeMap<String, CoreMemoryBlock>,
+        ontology: OntologySchema,
+        next_node_id: u64,
+        next_edge_id: u64,
+    ) {
+        self.nodes = nodes;
+        self.edges = edges;
+        self.core_blocks = core_blocks;
+        self.ontology = ontology;
+        self.next_node_id = next_node_id;
+        self.next_edge_id = next_edge_id;
+
+        self.incidence.clear();
+        self.claim_slots.clear();
+        for (&nid, node) in &self.nodes {
+            self.incidence.entry(nid).or_default();
+            if let Some(ref ck) = node.claim_key {
+                self.claim_slots.entry(ck.slot_id()).or_default().push(nid);
+            }
+        }
+        for (&eid, edge) in &self.edges {
+            for p in &edge.participants {
+                let list = self.incidence.entry(p.node).or_default();
+                if !list.contains(&eid) {
+                    list.push(eid);
+                }
+            }
+        }
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    /// Returns a read-only reference to the PMI-normalized [`CoAccessTracker`].
+    #[must_use]
+    pub const fn co_access(&self) -> &CoAccessTracker {
+        &self.co_access
+    }
+
+    /// Mutably accesses [`CoAccessTracker`] without bumping graph revision (keeps search caches hot!).
+    pub fn record_co_access_quiet(&mut self, ids: &[NodeId]) {
+        self.co_access.record_batch(ids);
+    }
+
+    /// Mutably accesses [`CoAccessTracker`].
+    pub fn co_access_mut(&mut self) -> &mut CoAccessTracker {
+        &mut self.co_access
+    }
+
+    /// Replaces the persisted [`CoAccessTracker`] (e.g. during snapshot restore).
+    pub fn set_co_access(&mut self, tracker: CoAccessTracker) {
+        self.co_access = tracker;
+    }
+
+    /// Returns a read-only reference to the write-time [`ConsolidationQueue`].
+    #[must_use]
+    pub const fn consolidation_queue(&self) -> &ConsolidationQueue {
+        &self.consolidation_queue
+    }
+
+    /// Mutably accesses the write-time [`ConsolidationQueue`].
+    pub fn consolidation_queue_mut(&mut self) -> &mut ConsolidationQueue {
+        &mut self.consolidation_queue
+    }
+
+    /// Returns a read-only reference to the persisted [`CustomCategoryRegistry`].
+    #[must_use]
+    pub const fn custom_categories(&self) -> &CustomCategoryRegistry {
+        &self.custom_categories
+    }
+
+    /// Mutably accesses [`CustomCategoryRegistry`] and bumps revision.
+    pub fn custom_categories_mut(&mut self) -> &mut CustomCategoryRegistry {
+        self.revision = self.revision.saturating_add(1);
+        &mut self.custom_categories
+    }
+
+    /// Replaces the persisted [`CustomCategoryRegistry`] (e.g. during snapshot restore).
+    pub fn set_custom_categories(&mut self, reg: CustomCategoryRegistry) {
+        self.custom_categories = reg;
+        self.revision = self.revision.saturating_add(1);
     }
 }

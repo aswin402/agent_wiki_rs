@@ -349,7 +349,9 @@ pub fn commit_session(
             RetainAction::Expanded => "added",
             RetainAction::Corroborated => "corroborated",
             RetainAction::UpdatedTemporal | RetainAction::RevisedOverride => "updated",
-            RetainAction::QuarantinedDisputed | RetainAction::FlaggedConflict => "skipped",
+            RetainAction::QuarantinedDisputed
+            | RetainAction::FlaggedConflict
+            | RetainAction::BlockedImmutable => "skipped",
         };
         if op_verb != "skipped" {
             memories_extracted += 1;

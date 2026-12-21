@@ -247,6 +247,9 @@ pub fn resolve_duplicate_entities(
         }
 
         // 2. Attach duplicate surface form & tags onto canonical survivor so alias queries hit directly!
+        if store.node(dup_id).is_some_and(|n| n.immutable) {
+            continue;
+        }
         let dup_tags = store.node(dup_id).map_or_default(|n| n.tags.clone());
         if let Some(canon_node) = store.node_mut(canon_id) {
             let alias_tag = dup_title.trim().to_ascii_lowercase();

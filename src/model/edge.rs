@@ -49,6 +49,8 @@ pub enum EdgeKind {
     NextPassage,
     /// Bipartite `HippoRAG 2` / `LinearRAG` n-ary hyperedge linking a passage to all entities it mentions.
     MentionsEntity,
+    /// Implicit PMI-normalized co-access associative edge (`sediment`-inspired Hebbian recall link).
+    CoAccessed,
 }
 
 impl EdgeKind {
@@ -63,7 +65,7 @@ impl EdgeKind {
             Self::WikiLink | Self::SchemaReferences => 1.10,
             Self::CodeImports | Self::CodeExtends | Self::Demonstrates => 1.15,
             Self::CodeDefines => 1.05,
-            Self::Supports | Self::ContainsPassage => 1.00,
+            Self::Supports | Self::ContainsPassage | Self::CoAccessed => 1.00,
             Self::Evidence => 0.85,
             Self::NextPassage => 0.80,
             Self::EpisodeTrace => 0.95,
@@ -101,6 +103,7 @@ impl EdgeKind {
             Self::ContainsPassage => "contains_passage",
             Self::NextPassage => "next_passage",
             Self::MentionsEntity => "mentions_entity",
+            Self::CoAccessed => "co_accessed",
         }
     }
 }

@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use crate::graph::{CommunityHierarchy, ConflictAlert, HypergraphStore};
 use crate::model::{NodeId, NodeKind, NodeStatus, RoutingMode, TemporalQuery, Timestamp};
+use crate::retrieval::criteria::{ProjectScopeMode, RetrievalCriteria};
 use crate::retrieval::filter::MetadataFilter;
 use crate::retrieval::hypergraph_ppr::{
     HypergraphCache, HypergraphPprConfig, run_hypergraph_diffusion_cached,
@@ -75,6 +76,12 @@ pub struct QueryRequest {
     pub include_candidates: bool,
     /// Optional active project scope (`Some("proj")` isolates retrieval to global + `"proj"` only).
     pub project_scope: Option<String>,
+    /// Cross-project scoping policy (`HardIsolate` default vs `SoftPenalty(f64)`).
+    pub project_scope_mode: ProjectScopeMode,
+    /// When `true`, TTL-expired memories are surfaced instead of hidden at current time.
+    pub show_expired: bool,
+    /// Optional runtime weighted [`RetrievalCriteria`] re-scorer (`mem0`-inspired).
+    pub criteria: Option<RetrievalCriteria>,
     /// Optional requesting agent ID for `MemCube` RBAC visibility (`Private`/`Shared` ACL gating).
     pub agent_id: Option<String>,
     /// Optional composable `LEANN`-style structured [`MetadataFilter`] predicate.
@@ -98,6 +105,9 @@ impl QueryRequest {
             routing_mode: RoutingMode::Exploit,
             include_candidates: false,
             project_scope: None,
+            project_scope_mode: ProjectScopeMode::HardIsolate,
+            show_expired: false,
+            criteria: None,
             agent_id: None,
             metadata_filter: None,
             max_per_source: None,
@@ -153,6 +163,28 @@ impl QueryRequest {
         } else {
             Some(p)
         };
+        self
+    }
+
+    /// Switches cross-project scoping to soft similarity penalty (`1.0x` active, `penalty` foreign;
+    /// RBAC ACLs and `Private` visibility remain strictly enforced).
+    #[must_use]
+    pub fn with_soft_project_penalty(mut self, penalty: f64) -> Self {
+        self.project_scope_mode = ProjectScopeMode::SoftPenalty(penalty.clamp(0.05, 1.0));
+        self
+    }
+
+    /// Opts into surfacing TTL-expired memories during current-time queries.
+    #[must_use]
+    pub const fn with_show_expired(mut self, show: bool) -> Self {
+        self.show_expired = show;
+        self
+    }
+
+    /// Attaches dynamic runtime weighted [`RetrievalCriteria`] for per-query re-scoring.
+    #[must_use]
+    pub fn with_criteria(mut self, criteria: RetrievalCriteria) -> Self {
+        self.criteria = Some(criteria);
         self
     }
 
@@ -321,6 +353,14 @@ impl RetrievalEngine {
             .metadata_filter
             .as_ref()
             .map_or(0_u64, MetadataFilter::fingerprint);
+        let psm_tag = match req.project_scope_mode {
+            ProjectScopeMode::HardIsolate => "hard".to_string(),
+            ProjectScopeMode::SoftPenalty(p) => format!("soft:{:016x}", p.to_bits()),
+        };
+        let crit_fp = req
+            .criteria
+            .as_ref()
+            .map_or(0_u64, RetrievalCriteria::fingerprint);
         let scope = QueryCacheScope {
             store_revision: store.revision(),
             agent_id: req.agent_id.clone(),
@@ -330,9 +370,10 @@ impl RetrievalEngine {
             tags_key: tags.join(","),
             budget_or_top_k: req.top_k,
             mode_tag: format!(
-                "search:cand={}:flt={flt_fp:016x}:mps={}",
+                "search:cand={}:flt={flt_fp:016x}:mps={}:psm={psm_tag}:exp={}:crit={crit_fp:016x}",
                 req.include_candidates,
-                req.max_per_source.unwrap_or(0)
+                req.max_per_source.unwrap_or(0),
+                req.show_expired
             ),
         };
         let q_emb = self
@@ -585,23 +626,37 @@ impl RetrievalEngine {
                 }
                 TemporalQuery::AllHistory => true,
             };
-            if !status_ok || !node.temporal.matches(req.temporal) {
+            let expired_opt_in = req.show_expired
+                && matches!(req.temporal, TemporalQuery::Current(_))
+                && node.expires_at.is_some()
+                && node.is_expired_at(ref_time)
+                && matches!(node.status, NodeStatus::Active | NodeStatus::Archived);
+            if !expired_opt_in && (!status_ok || !node.temporal.matches(req.temporal)) {
                 continue;
             }
-            // `MemLifecycle` TTL expiration gate: expired ephemeral nodes stay invisible at current time.
-            if matches!(req.temporal, TemporalQuery::Current(_)) && node.is_expired_at(ref_time) {
+            // `MemLifecycle` TTL expiration gate: expired ephemeral nodes stay invisible unless `show_expired`.
+            if !req.show_expired
+                && matches!(req.temporal, TemporalQuery::Current(_))
+                && node.is_expired_at(ref_time)
+            {
                 continue;
             }
             // `MemCube` multi-agent RBAC visibility gate: zero cross-agent private memory leakage!
             if !node.access.can_read(req.agent_id.as_deref()) {
                 continue;
             }
-            // Project-scope isolation gate (`affaan-m/ecc` v2.1: zero cross-project contamination!).
+            // Project-scope isolation gate: strict `HardIsolate` (default) or `SoftPenalty(mult)`.
+            let mut soft_project_mult = 1.0_f64;
             if let Some(ref active_proj) = req.project_scope
                 && let Some(ref node_proj) = node.project_scope
                 && node_proj != active_proj
             {
-                continue;
+                match req.project_scope_mode {
+                    ProjectScopeMode::HardIsolate => continue,
+                    ProjectScopeMode::SoftPenalty(mult) => {
+                        soft_project_mult = mult.clamp(0.05, 1.0);
+                    }
+                }
             }
             if !req.kind_filter.is_empty() && !req.kind_filter.contains(&node.kind) {
                 continue;
@@ -686,6 +741,17 @@ impl RetrievalEngine {
                             .push(format!("Pitfall ({pf_id}): {}", pf_node.content.digest));
                     }
                 }
+            }
+
+            if soft_project_mult < 1.0 {
+                base_score *= soft_project_mult;
+            }
+            if let Some(ref crit) = req.criteria
+                && !crit.is_empty()
+            {
+                let cs = crit.evaluate(node, ref_time);
+                let alpha = crit.blend_alpha.clamp(0.0, 1.0);
+                base_score *= (1.0 - alpha) + alpha * (0.5 + cs);
             }
 
             scored.push(ScoredNode {

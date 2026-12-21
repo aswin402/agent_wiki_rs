@@ -744,6 +744,11 @@ pub struct Node {
     pub expires_at: Option<Timestamp>,
     /// Optional `OpenViking` 6-category memory classification (`User` vs `Agent` scope + Event decay protection).
     pub memory_category: Option<MemoryCategory>,
+    /// Hard immutability lock (`mem0`-inspired): prevents automated supersession, Dream merging,
+    /// entity-resolution rewriting, or branch-merge overwrites until explicitly unlocked.
+    pub immutable: bool,
+    /// Optional domain-specific custom category label (`mem0` `custom_categories` taxonomy).
+    pub custom_category: Option<String>,
     /// Monotonic version counter incremented on revision/refinement.
     pub version: u32,
 }
@@ -818,6 +823,10 @@ pub struct NodeDraft {
     pub expires_at: Option<Timestamp>,
     /// Optional `OpenViking` 6-category memory classification (`User` vs `Agent` scope).
     pub memory_category: Option<MemoryCategory>,
+    /// Hard immutability lock protecting critical invariants from automated overwrite/merge/delete.
+    pub immutable: bool,
+    /// Optional domain-specific custom category label (`custom_categories`).
+    pub custom_category: Option<String>,
 }
 
 impl NodeDraft {
@@ -853,7 +862,26 @@ impl NodeDraft {
             access: AccessPolicy::public(),
             expires_at: None,
             memory_category: None,
+            immutable: false,
+            custom_category: None,
         }
+    }
+
+    /// Marks this node as `immutable` (protected from automated supersession, Dream dedup, and branch merge overwrites).
+    #[must_use]
+    pub const fn with_immutable(mut self, immutable: bool) -> Self {
+        self.immutable = immutable;
+        self
+    }
+
+    /// Assigns a custom domain category label (e.g. `"incident_postmortem"`, `"sql_migration"`).
+    #[must_use]
+    pub fn with_custom_category(mut self, category: impl Into<String>) -> Self {
+        let c = category.into().trim().to_ascii_lowercase();
+        if !c.is_empty() {
+            self.custom_category = Some(c);
+        }
+        self
     }
 
     /// Assigns an `OpenViking` 6-category memory classification (enables `wiki://user|agent/memories/...`

@@ -759,7 +759,30 @@ pub struct SignetPersistenceEd25519LiveDistillV0120Summary {
     pub live_subprocess_distill_and_extractors_ok: bool,
 }
 
-/// Complete 35-track benchmark summary.
+/// Track 36 (`v0.13.0`) `mem0` + `sediment` + `axonio-sdk` Frontier: Git-style copy-on-write
+/// Memory Branching & 3-way Subjective-Logic AGM Merge + Cherry-Pick, PMI-normalized implicit
+/// `CO_ACCESSED` associative graph & $O(Q)$ write-time `ConsolidationQueue`, opt-in
+/// `SoftPenalty` cross-project scoping with strict RBAC isolation, `immutable` node locks +
+/// `memory_history` diffs + idempotent `ADD`/`UPDATE`/`DELETE`/`NOOP` `mem_upsert` +
+/// `show_expired`/`restore_expired`, dynamic `RetrievalCriteria` + `CustomCategoryRegistry` +
+/// schema-driven JSON export, and reactive `MemoryEventBus` + v9 persistence.
+#[derive(Debug, Clone)]
+pub struct Mem0SedimentAxonioV0130Summary {
+    /// Git-style `fork`/`checkout`/`diff`/`merge(AgmTrust)`/`cherry_pick` with `immutable` protection & v9 branch persistence.
+    pub git_branch_diff_agm_merge_and_cherry_pick_ok: bool,
+    /// PMI hub suppression + `EdgeKind::CoAccessed` promotion surfacing zero-overlap associative hits + $O(Q)$ `ConsolidationQueue` respecting `immutable`.
+    pub pmi_co_access_hub_suppression_and_consolidation_queue_ok: bool,
+    /// `HardIsolate` (0% foreign leak) vs `SoftPenalty(0.65)` cross-project decay while still strictly blocking foreign `Private` nodes!
+    pub soft_project_penalty_and_acl_isolation_ok: bool,
+    /// `immutable` write/delete/contract lock + `mem_upsert` (`ADD`/`NOOP`/`UPDATE`/`BLOCKED_IMMUTABLE`) + `memory_history` line diff + `show_expired`/`restore_expired`.
+    pub immutable_lock_memory_history_upsert_noop_and_restore_ok: bool,
+    /// Dynamic runtime `RetrievalCriteria` re-scoring (with cache isolation) + persisted `CustomCategoryRegistry` auto-classification + declarative `export_structured`.
+    pub dynamic_criteria_custom_categories_and_schema_export_ok: bool,
+    /// Reactive `MemoryEventBus` ring + NDJSON `.jsonl` sink + lossless Schema v9 snapshot round-trip across branches, categories, co-access & immutable flags.
+    pub reactive_event_bus_and_v9_persistence_ok: bool,
+}
+
+/// Complete 36-track benchmark summary.
 #[derive(Debug, Clone)]
 pub struct BenchmarkSummary {
     /// Track 1 rows.
@@ -835,9 +858,11 @@ pub struct BenchmarkSummary {
     /// Track 35 `v0.12.0` RFC 8032 Ed25519 + Persisted v8/WAL Governance + Auto-Privacy + Batch L2 Hydration + Live Subprocess Distill.
     pub track35_v0120_ed25519_persistence_live_distill:
         SignetPersistenceEd25519LiveDistillV0120Summary,
+    /// Track 36 `v0.13.0` `mem0` + `sediment` + `axonio-sdk` Frontier (Branch/AGM Merge, PMI `CoAccessed` & Queue, `SoftPenalty`, Immutable/History/Upsert, Criteria/Schema Export, `EventBus` & v9 Persistence).
+    pub track36_v0130_mem0_sediment_axonio: Mem0SedimentAxonioV0130Summary,
 }
 
-/// Runs the entire 35-track benchmark suite comparing baselines against `AgentWiki`.
+/// Runs the entire 36-track benchmark suite comparing baselines against `AgentWiki`.
 #[must_use]
 pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSummary {
     let track1_multihop = run_track1_multihop(weights, label);
@@ -879,6 +904,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         run_track34_v0110_signet_distill_privacy_timeline(weights);
     let track35_v0120_ed25519_persistence_live_distill =
         run_track35_v0120_ed25519_persistence_live_distill(weights);
+    let track36_v0130_mem0_sediment_axonio = run_track36_v0130_mem0_sediment_axonio(weights);
 
     BenchmarkSummary {
         track1_multihop,
@@ -917,6 +943,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         track33_v0100_turbo_petgraph_ast_stack,
         track34_v0110_signet_distill_privacy_timeline,
         track35_v0120_ed25519_persistence_live_distill,
+        track36_v0130_mem0_sediment_axonio,
     }
 }
 
@@ -10510,5 +10537,511 @@ fn run_track35_v0120_ed25519_persistence_live_distill(
         auto_privacy_redaction_hooks_session_transcript_ok,
         three_step_progressive_batch_hydrate_acl_ok,
         live_subprocess_distill_and_extractors_ok,
+    }
+}
+
+fn run_track36_v0130_mem0_sediment_axonio(
+    weights: RetrievalWeights,
+) -> Mem0SedimentAxonioV0130Summary {
+    use std::collections::BTreeSet;
+    use std::fs;
+
+    use crate::AgentWiki;
+    use crate::graph::{CoAccessConfig, MemAction, MergeStrategy, contract_node};
+    use crate::io::JsonValue;
+    use crate::model::{
+        AccessPolicy, AccessVisibility, ClaimKey, EdgeKind, NodeDraft, NodeKind, NodeStatus,
+        Participant, ParticipantRole, SourceTrust, Timestamp,
+    };
+    use crate::retrieval::{QueryRequest, RetrievalCriteria, StructuredExportSchema};
+
+    let now = Timestamp(30_000);
+    let tmp = std::env::temp_dir().join(format!("agent_wiki_t36_v0130_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let _ = fs::create_dir_all(&tmp);
+
+    // 1. Git-Style Copy-on-Write Branching, Structural Diff, 3-Way Epistemic AGM Merge & Cherry-Pick!
+    let mut bwiki = AgentWiki::with_weights(weights);
+    let events_path = tmp.join("events.jsonl");
+    bwiki.events.set_jsonl_sink(&events_path);
+
+    let imm_policy = bwiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Zero Unsafe Policy",
+                "Forbid unsafe_code crate-wide.",
+                now,
+            )
+            .with_claim(ClaimKey::new("crate", "unsafe_code", "global", "forbid"))
+            .with_trust(SourceTrust::HumanSpec, 0.99)
+            .with_immutable(true),
+        )
+        .expect("imm policy")
+        .node_id;
+    let _db_fact = bwiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Primary Storage Engine",
+                "Store uses SQLite.",
+                now,
+            )
+            .with_claim(ClaimKey::new("storage", "engine", "global", "sqlite"))
+            .with_trust(SourceTrust::AgentObserved, 0.72),
+        )
+        .expect("db fact");
+
+    let _ = bwiki
+        .fork_branch("exp/pg", "evaluate postgres migration", Timestamp(30_010))
+        .expect("fork exp/pg");
+    let _ = bwiki
+        .checkout_branch("exp/pg", Timestamp(30_020))
+        .expect("checkout exp/pg");
+    let _ = bwiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Primary Storage Engine",
+                "Verified migration to Postgres 17.",
+                Timestamp(30_030),
+            )
+            .with_claim(ClaimKey::new("storage", "engine", "global", "postgres17"))
+            .with_trust(SourceTrust::VerifiedTest, 0.97),
+        )
+        .expect("pg fact");
+    let exp_skill = bwiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Skill,
+                "Postgres Zero-Downtime Cutover",
+                "## Steps\nEnable logical replication then cut over.\n## Verify\nCheck row parity.",
+                Timestamp(30_035),
+            )
+            .with_trust(SourceTrust::VerifiedTest, 0.95),
+        )
+        .expect("exp skill")
+        .node_id;
+    let diff = bwiki
+        .diff_branches("main", "exp/pg")
+        .expect("diff main..exp/pg");
+
+    // Create a competing lower-trust edit on `main` to force a genuine 3-way conflict!
+    let _ = bwiki
+        .checkout_branch("main", Timestamp(30_040))
+        .expect("checkout main");
+    let _ = bwiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Primary Storage Engine",
+                "Unverified rumor about MariaDB.",
+                Timestamp(30_045),
+            )
+            .with_claim(ClaimKey::new("storage", "engine", "global", "mariadb"))
+            .with_trust(SourceTrust::Unverified, 0.40),
+        )
+        .expect("main rumor");
+    let mrep = bwiki
+        .merge_branch("exp/pg", MergeStrategy::AgmTrust, Timestamp(30_050))
+        .expect("merge exp/pg");
+
+    // Cherry-pick selective node + its `Evidence` grounding edge from a second branch!
+    let _ = bwiki
+        .fork_branch("exp/cherry", "cherry-pick source", Timestamp(30_060))
+        .expect("fork cherry");
+    let _ = bwiki
+        .checkout_branch("exp/cherry", Timestamp(30_065))
+        .expect("checkout cherry");
+    let cp_ev = bwiki
+        .retain(NodeDraft::new(
+            NodeKind::Fact,
+            "Cherry Grounding Benchmark",
+            "Measured 4.2x throughput gain.",
+            Timestamp(30_070),
+        ))
+        .expect("cp_ev")
+        .node_id;
+    let cp_sk = bwiki
+        .retain(NodeDraft::new(
+            NodeKind::Skill,
+            "Cherry Tuned Indexer",
+            "## Steps\nBatch WAL flushes every 64 ops.",
+            Timestamp(30_072),
+        ))
+        .expect("cp_sk")
+        .node_id;
+    let _ = bwiki.link(
+        EdgeKind::Evidence,
+        "grounded_by",
+        vec![
+            Participant::new(cp_sk, ParticipantRole::Subject),
+            Participant::new(cp_ev, ParticipantRole::Object),
+        ],
+        1.0,
+        Timestamp(30_075),
+    );
+    let _ = bwiki
+        .checkout_branch("main", Timestamp(30_080))
+        .expect("back main");
+    let cprep = bwiki
+        .cherry_pick("exp/cherry", &[cp_sk], Timestamp(30_085))
+        .expect("cherry pick");
+
+    let pg_won = bwiki.store.nodes().any(|n| {
+        n.status == NodeStatus::Active
+            && n.claim_key
+                .as_ref()
+                .is_some_and(|c| c.subject == "storage" && c.value == "postgres17")
+    });
+    let imm_intact = bwiki
+        .store
+        .node(imm_policy)
+        .is_some_and(|n| n.immutable && n.status == NodeStatus::Active);
+    let git_branch_diff_agm_merge_and_cherry_pick_ok = !diff.added_nodes.is_empty()
+        && !diff.claim_deltas.is_empty()
+        && pg_won
+        && imm_intact
+        && mrep.nodes_added >= 1
+        && bwiki
+            .store
+            .nodes()
+            .any(|n| n.title == "Postgres Zero-Downtime Cutover" || n.id == exp_skill)
+        && cprep.picked_nodes.len() == 2
+        && cprep.grounding_edges_copied >= 1;
+
+    // 2. PMI-Normalized `CO_ACCESSED` Associative Graph + Hub Suppression + $O(Q)$ ConsolidationQueue!
+    let mut cwiki = AgentWiki::with_weights(weights);
+    let hub = cwiki.store.insert_raw_node(NodeDraft::new(
+        NodeKind::WikiPage,
+        "Workspace Root Index",
+        "Generic workspace entry point.",
+        now,
+    ));
+    let quasar = cwiki.store.insert_raw_node(NodeDraft::new(
+        NodeKind::Fact,
+        "Quasar Wire Framing",
+        "Quasar frames carry 16-bit CRC checksums.",
+        now,
+    ));
+    let helios = cwiki.store.insert_raw_node(NodeDraft::new(
+        NodeKind::Fact,
+        "Helios Opcode Matrix",
+        "Helios decodes 256 compact bytecode opcodes.",
+        now,
+    ));
+    for _ in 0..4 {
+        cwiki.record_co_access(&[hub, quasar, helios]);
+    }
+    for i in 0..8 {
+        let d = cwiki.store.insert_raw_node(NodeDraft::new(
+            NodeKind::Fact,
+            format!("Unrelated Module {i}"),
+            "Background status note.",
+            now,
+        ));
+        cwiki.record_co_access(&[hub, d]);
+    }
+    let promo = cwiki.promote_co_access(&CoAccessConfig::default(), now);
+    let assoc_res = cwiki.search(&QueryRequest::current("Quasar Wire Framing", now).with_top_k(5));
+    let zero_overlap_reached = assoc_res.ranked.iter().any(|r| r.node_id == helios);
+
+    let dup_keep = cwiki.store.insert_raw_node(
+        NodeDraft::new(
+            NodeKind::Fact,
+            "Audit Signing Invariant",
+            "Always anchor skill publications into the RFC 6962 log.",
+            now,
+        )
+        .with_trust(SourceTrust::AgentObserved, 0.70)
+        .with_immutable(true),
+    );
+    let dup_drop = cwiki.store.insert_raw_node(
+        NodeDraft::new(
+            NodeKind::Fact,
+            "Audit Signing Invariant",
+            "Always anchor skill publications into the RFC 6962 log!",
+            Timestamp(now.raw() + 5),
+        )
+        .with_trust(SourceTrust::VerifiedTest, 0.99),
+    );
+    let queued = cwiki.enqueue_consolidation(dup_drop, 0.80, Timestamp(now.raw() + 6));
+    let drained = cwiki.drain_consolidation(Timestamp(now.raw() + 7));
+    let pmi_co_access_hub_suppression_and_consolidation_queue_ok = promo.edges_created == 1
+        && promo.hub_pairs_suppressed >= 2
+        && zero_overlap_reached
+        && queued == 1
+        && drained.duplicates_merged == 1
+        && cwiki.store.node(dup_keep).map(|n| n.status) == Some(NodeStatus::Active)
+        && cwiki.store.node(dup_drop).map(|n| n.status) == Some(NodeStatus::Superseded);
+
+    // 3. Soft Cross-Project Penalty (`SoftPenalty(0.65)`) vs Strict `HardIsolate` + RBAC Isolation!
+    let mut swiki = AgentWiki::with_weights(weights);
+    let alpha_id = swiki.store.insert_raw_node(
+        NodeDraft::new(
+            NodeKind::Fact,
+            "Alpha Distributed Lock Lease",
+            "Distributed lock lease timeout is 30 seconds.",
+            now,
+        )
+        .with_project_scope("proj_alpha"),
+    );
+    let beta_pub_id = swiki.store.insert_raw_node(
+        NodeDraft::new(
+            NodeKind::Fact,
+            "Beta Distributed Lock Lease",
+            "Distributed lock lease timeout uses monotonic clocks.",
+            now,
+        )
+        .with_project_scope("proj_beta"),
+    );
+    let beta_priv_id = swiki.store.insert_raw_node(
+        NodeDraft::new(
+            NodeKind::Fact,
+            "Beta Private Lock Secret",
+            "Distributed lock lease internal signing key.",
+            now,
+        )
+        .with_project_scope("proj_beta")
+        .with_access(AccessPolicy {
+            owner: "alice".to_string(),
+            visibility: AccessVisibility::Private,
+            allowed_agents: BTreeSet::new(),
+        }),
+    );
+    let hard_res = swiki.search(
+        &QueryRequest::current("distributed lock lease", now)
+            .with_project_scope("proj_alpha")
+            .with_agent_id("bob"),
+    );
+    let soft_res = swiki.search(
+        &QueryRequest::current("distributed lock lease", now)
+            .with_project_scope("proj_alpha")
+            .with_soft_project_penalty(0.65)
+            .with_agent_id("bob"),
+    );
+    let soft_project_penalty_and_acl_isolation_ok = hard_res.ranked.len() == 1
+        && hard_res.ranked[0].node_id == alpha_id
+        && soft_res.ranked.len() == 2
+        && soft_res.ranked[0].node_id == alpha_id
+        && soft_res.ranked[1].node_id == beta_pub_id
+        && soft_res.ranked[0].score > soft_res.ranked[1].score
+        && !soft_res.ranked.iter().any(|r| r.node_id == beta_priv_id);
+
+    // 4. `immutable` Lock + `mem_upsert` (`ADD`/`NOOP`/`UPDATE`/`BLOCKED_IMMUTABLE`) + `memory_history` + `show_expired`/`restore_expired`!
+    let mut uwiki = AgentWiki::with_weights(weights);
+    let add_out = uwiki
+        .mem_upsert(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Deploy Target",
+                "Target region: us-east-1.",
+                now,
+            ),
+            None,
+            false,
+            now,
+        )
+        .expect("add");
+    let noop_out = uwiki
+        .mem_upsert(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Deploy Target",
+                "Target region: us-east-1.",
+                now,
+            ),
+            Some(add_out.node_id),
+            false,
+            Timestamp(now.raw() + 5),
+        )
+        .expect("noop");
+    let upd_out = uwiki
+        .mem_upsert(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Deploy Target",
+                "Target region: eu-central-1.",
+                Timestamp(now.raw() + 10),
+            ),
+            Some(add_out.node_id),
+            false,
+            Timestamp(now.raw() + 10),
+        )
+        .expect("update");
+    let hist = uwiki.memory_history(add_out.node_id);
+    assert!(uwiki.set_immutable(add_out.node_id, true));
+    let blk_upd = uwiki
+        .mem_upsert(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Deploy Target",
+                "Tampered.",
+                Timestamp(now.raw() + 20),
+            ),
+            Some(add_out.node_id),
+            false,
+            Timestamp(now.raw() + 20),
+        )
+        .expect("blk upd");
+    let blk_del = uwiki
+        .mem_upsert(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Deploy Target",
+                "",
+                Timestamp(now.raw() + 25),
+            ),
+            Some(add_out.node_id),
+            true,
+            Timestamp(now.raw() + 25),
+        )
+        .expect("blk del");
+    let contract_blocked =
+        !contract_node(&mut uwiki.store, add_out.node_id, Timestamp(now.raw() + 30));
+
+    let ttl_id = uwiki.store.insert_raw_node(
+        NodeDraft::new(
+            NodeKind::Fact,
+            "Ephemeral Canary Token",
+            "Canary rollout checkpoint zeta9.",
+            now,
+        )
+        .with_ttl(Timestamp(now.raw() + 50)),
+    );
+    let t_after = Timestamp(now.raw() + 100);
+    let _ = uwiki.store.sweep_expired(t_after);
+    let hidden_exp = uwiki.search(&QueryRequest::current(
+        "canary rollout checkpoint zeta9",
+        t_after,
+    ));
+    let shown_exp = uwiki.search(
+        &QueryRequest::current("canary rollout checkpoint zeta9", t_after).with_show_expired(true),
+    );
+    let restored = uwiki.restore_expired(ttl_id, Some(Timestamp(now.raw() + 500)), t_after);
+    let visible_after_restore = uwiki.search(&QueryRequest::current(
+        "canary rollout checkpoint zeta9",
+        t_after,
+    ));
+
+    let immutable_lock_memory_history_upsert_noop_and_restore_ok = add_out.action == MemAction::Add
+        && noop_out.action == MemAction::Noop
+        && upd_out.action == MemAction::Update
+        && hist.revisions.len() == 2
+        && hist
+            .revisions
+            .last()
+            .and_then(|r| r.diff_from_prev.as_ref())
+            .is_some()
+        && blk_upd.action == MemAction::BlockedImmutable
+        && blk_del.action == MemAction::BlockedImmutable
+        && contract_blocked
+        && !hidden_exp.ranked.iter().any(|r| r.node_id == ttl_id)
+        && shown_exp.ranked.iter().any(|r| r.node_id == ttl_id)
+        && restored
+        && visible_after_restore
+            .ranked
+            .iter()
+            .any(|r| r.node_id == ttl_id);
+
+    // 5. Dynamic `RetrievalCriteria` + `CustomCategoryRegistry` + Schema-Driven JSON Export!
+    let mut kwiki = AgentWiki::with_weights(weights);
+    let rec_now = Timestamp(10_000_000);
+    kwiki.register_custom_category(
+        "incident_postmortem",
+        "Production outage RCAs",
+        vec![
+            "outage".to_string(),
+            "postmortem".to_string(),
+            "rca".to_string(),
+        ],
+    );
+    let old_inc = kwiki.store.insert_raw_node(
+        NodeDraft::new(
+            NodeKind::WikiPage,
+            "Database Failover Guide",
+            "Database failover postmortem RCA checklist for replica promotion.",
+            Timestamp(10_000),
+        )
+        .with_trust(SourceTrust::VerifiedTest, 0.98)
+        .with_immutable(true),
+    );
+    let new_gen = kwiki.store.insert_raw_node(
+        NodeDraft::new(
+            NodeKind::WikiPage,
+            "Database Failover Guide",
+            "Database failover informal scratch notes for replica promotion.",
+            Timestamp(9_999_900),
+        )
+        .with_trust(SourceTrust::Unverified, 0.45),
+    );
+    let cat_crit = RetrievalCriteria::parse_expr("category(incident_postmortem):0.8,trust:0.2")
+        .expect("cat crit");
+    let rec_crit = RetrievalCriteria::parse_expr("recency:1.0").expect("rec crit");
+    let res_cat = kwiki.engine.search_cached(
+        &kwiki.store,
+        &QueryRequest::current("database failover replica promotion", rec_now)
+            .with_criteria(cat_crit),
+    );
+    let res_rec = kwiki.engine.search_cached(
+        &kwiki.store,
+        &QueryRequest::current("database failover replica promotion", rec_now)
+            .with_criteria(rec_crit),
+    );
+    let schema_json = JsonValue::parse(
+        r#"{"schema_name":"ops_audit","fields":{"locked_incidents":{"category":"incident_postmortem","immutable_only":true,"limit":5}}}"#,
+    )
+    .expect("schema json");
+    let schema = StructuredExportSchema::from_json(&schema_json).expect("schema");
+    let exported = kwiki.export_structured(&schema, None, rec_now);
+    let exported_cnt = exported
+        .field("data")
+        .and_then(|d| d.field("locked_incidents"))
+        .and_then(JsonValue::as_array)
+        .map_or(0, <[JsonValue]>::len);
+    let dynamic_criteria_custom_categories_and_schema_export_ok = kwiki
+        .store
+        .node(old_inc)
+        .and_then(|n| n.custom_category.as_deref())
+        == Some("incident_postmortem")
+        && res_cat.ranked.first().map(|r| r.node_id) == Some(old_inc)
+        && res_rec.ranked.first().map(|r| r.node_id) == Some(new_gen)
+        && exported_cnt == 1;
+
+    // 6. Reactive `MemoryEventBus` NDJSON Sink + Lossless Schema v9 Snapshot Round-Trip!
+    bwiki.register_custom_category(
+        "security_invariant",
+        "Hard safety locks",
+        vec!["unsafe_code".to_string(), "forbid".to_string()],
+    );
+    bwiki.record_co_access(&[imm_policy, exp_skill]);
+    let snap_v9 = tmp.join("store_v9.json");
+    bwiki.save(&snap_v9).expect("save v9");
+    let reloaded_v9 = AgentWiki::load(&snap_v9).expect("load v9");
+    let events_disk = fs::read_to_string(&events_path).unwrap_or_default();
+    let reactive_event_bus_and_v9_persistence_ok = bwiki.events.total_emitted() >= 3
+        && events_disk.contains("branch_forked")
+        && events_disk.contains("branch_merged")
+        && reloaded_v9.list_branches().len() >= 3
+        && reloaded_v9
+            .store
+            .node(imm_policy)
+            .is_some_and(|n| n.immutable)
+        && !reloaded_v9.store.co_access().is_empty()
+        && reloaded_v9
+            .store
+            .custom_categories()
+            .categories
+            .contains_key("security_invariant");
+
+    let _ = fs::remove_dir_all(&tmp);
+
+    Mem0SedimentAxonioV0130Summary {
+        git_branch_diff_agm_merge_and_cherry_pick_ok,
+        pmi_co_access_hub_suppression_and_consolidation_queue_ok,
+        soft_project_penalty_and_acl_isolation_ok,
+        immutable_lock_memory_history_upsert_noop_and_restore_ok,
+        dynamic_criteria_custom_categories_and_schema_export_ok,
+        reactive_event_bus_and_v9_persistence_ok,
     }
 }

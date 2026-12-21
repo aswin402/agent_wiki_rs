@@ -10,14 +10,18 @@ use crate::evolve::{
     ApprovalStatus, GovernanceRegistry, Instinct, InstinctScope, MutationRecord, MutationTarget,
     PreferenceEntry, RejectedEdit,
 };
-use crate::graph::{CorpusProfile, EpisodeOutcome, EpisodeRecord, HypergraphStore};
+use crate::graph::{
+    BranchSnapshot, CoAccessTracker, CorpusProfile, EpisodeOutcome, EpisodeRecord, HypergraphStore,
+};
 use crate::ingest::SyncManifest;
 use crate::io::json::JsonValue;
 use crate::model::{
-    AccessPolicy, AccessVisibility, BiTemporal, BlockVisibility, ClaimKey, CoreMemoryBlock,
-    EdgeKind, EpisodeId, NodeDraft, NodeId, NodeKind, NodeStatus, OntologySchema, Opinion,
-    Participant, ParticipantRole, SourceTrust, Timestamp,
+    AccessPolicy, AccessVisibility, ActrTrace, BanditStats, BiTemporal, BlockVisibility, ClaimKey,
+    CoreMemoryBlock, EdgeId, EdgeKind, EpisodeId, Hyperedge, Node, NodeDraft, NodeId, NodeKind,
+    NodeStatus, OntologySchema, Opinion, Participant, ParticipantRole, SourceTrust, TierContent,
+    Timestamp,
 };
+use crate::retrieval::CustomCategoryRegistry;
 
 /// Saves `store` (with empty manifest) to a deterministic JSON snapshot file.
 pub fn save_snapshot(store: &HypergraphStore, path: impl AsRef<Path>) -> Result<()> {
@@ -178,6 +182,12 @@ pub fn save_full_snapshot(
                     "memory_category",
                     JsonValue::String(cat.as_str().to_string()),
                 ));
+            }
+            if n.immutable {
+                fields.push(("immutable", JsonValue::Bool(true)));
+            }
+            if let Some(ref cc) = n.custom_category {
+                fields.push(("custom_category", JsonValue::String(cc.clone())));
             }
             if let Some(ref c) = n.claim_key {
                 fields.push((
@@ -502,7 +512,7 @@ pub fn save_full_snapshot(
     );
 
     let mut root_fields = vec![
-        ("schema_version", JsonValue::Number(8.0)),
+        ("schema_version", JsonValue::Number(9.0)),
         ("nodes", JsonValue::Array(nodes)),
         ("edges", JsonValue::Array(edges)),
         ("episodes", JsonValue::Array(episodes)),
@@ -551,6 +561,15 @@ pub fn save_full_snapshot(
     }
     if !store.governance().is_empty() {
         root_fields.push(("governance", store.governance().to_json()));
+    }
+    if !store.co_access().is_empty() {
+        root_fields.push(("co_access", store.co_access().to_json()));
+    }
+    if !store.custom_categories().is_empty() {
+        root_fields.push(("custom_categories", store.custom_categories().to_json()));
+    }
+    if !store.branches().is_default_only() {
+        root_fields.push(("branches", encode_branch_registry(store)));
     }
     let root = JsonValue::object(root_fields);
 
@@ -772,6 +791,16 @@ pub fn load_full_snapshot(path: impl AsRef<Path>) -> Result<(HypergraphStore, Sy
                 }
                 if let Some(cat_str) = item.field("memory_category").and_then(JsonValue::as_str) {
                     node.memory_category = crate::model::MemoryCategory::parse(cat_str);
+                }
+                if item
+                    .field("immutable")
+                    .and_then(JsonValue::as_bool)
+                    .unwrap_or(false)
+                {
+                    node.immutable = true;
+                }
+                if let Some(cc) = item.field("custom_category").and_then(JsonValue::as_str) {
+                    node.custom_category = Some(cc.to_string());
                 }
             }
             id_map.insert(old_id, new_id);
@@ -1253,6 +1282,38 @@ pub fn load_full_snapshot(path: impl AsRef<Path>) -> Result<(HypergraphStore, Sy
         store.set_governance(gov);
     }
 
+    if let Some(ca_val) = root.field("co_access")
+        && let Some(raw_ca) = CoAccessTracker::from_json(ca_val)
+    {
+        let mut mapped_ca = CoAccessTracker {
+            total_events: raw_ca.total_events,
+            node_hits: BTreeMap::new(),
+            pair_hits: BTreeMap::new(),
+        };
+        for (old_id, cnt) in raw_ca.node_hits {
+            if let Some(&nid) = id_map.get(&old_id.raw()) {
+                mapped_ca.node_hits.insert(nid, cnt);
+            }
+        }
+        for ((oa, ob), cnt) in raw_ca.pair_hits {
+            if let (Some(&na), Some(&nb)) = (id_map.get(&oa.raw()), id_map.get(&ob.raw())) {
+                let pair = if na < nb { (na, nb) } else { (nb, na) };
+                mapped_ca.pair_hits.insert(pair, cnt);
+            }
+        }
+        store.set_co_access(mapped_ca);
+    }
+
+    if let Some(cc_val) = root.field("custom_categories")
+        && let Some(reg) = CustomCategoryRegistry::from_json(cc_val)
+    {
+        store.set_custom_categories(reg);
+    }
+
+    if let Some(br_val) = root.field("branches") {
+        decode_branch_registry(&mut store, br_val);
+    }
+
     if let Some(JsonValue::Object(map)) = root.field("sync_manifest") {
         for (rel, val) in map {
             if let (Some(hash_hex), Some(old_nid)) = (
@@ -1342,6 +1403,7 @@ pub(crate) fn parse_edge_kind(s: &str) -> EdgeKind {
         "contains_passage" => EdgeKind::ContainsPassage,
         "next_passage" => EdgeKind::NextPassage,
         "mentions_entity" => EdgeKind::MentionsEntity,
+        "co_accessed" => EdgeKind::CoAccessed,
         _ => EdgeKind::WikiLink,
     }
 }
@@ -1369,4 +1431,436 @@ pub(crate) fn parse_node_id(v: &JsonValue) -> Option<NodeId> {
     v.as_str()
         .and_then(|s| s.strip_prefix('n').unwrap_or(s).parse::<u64>().ok())
         .map(NodeId)
+}
+
+fn encode_node_record(n: &Node) -> JsonValue {
+    let mut fields = vec![
+        ("id", JsonValue::Number(n.id.raw() as f64)),
+        ("kind", JsonValue::String(n.kind.as_str().to_string())),
+        ("status", JsonValue::String(n.status.as_str().to_string())),
+        ("title", JsonValue::String(n.title.clone())),
+        ("digest", JsonValue::String(n.content.digest.clone())),
+        ("body", JsonValue::String(n.content.full.clone())),
+        (
+            "tags",
+            JsonValue::Array(n.tags.iter().cloned().map(JsonValue::String).collect()),
+        ),
+        (
+            "triggers",
+            JsonValue::Array(n.triggers.iter().cloned().map(JsonValue::String).collect()),
+        ),
+        (
+            "trust",
+            JsonValue::String(n.source_trust.as_str().to_string()),
+        ),
+        ("belief", JsonValue::Number(n.opinion.belief)),
+        ("disbelief", JsonValue::Number(n.opinion.disbelief)),
+        ("uncertainty", JsonValue::Number(n.opinion.uncertainty)),
+        (
+            "valid_from",
+            JsonValue::Number(n.temporal.valid_from.raw() as f64),
+        ),
+        (
+            "tx_from",
+            JsonValue::Number(n.temporal.tx_from.raw() as f64),
+        ),
+        ("version", JsonValue::Number(f64::from(n.version))),
+        ("immutable", JsonValue::Bool(n.immutable)),
+    ];
+    if let Some(vt) = n.temporal.valid_to {
+        fields.push(("valid_to", JsonValue::Number(vt.raw() as f64)));
+    }
+    if let Some(tt) = n.temporal.tx_to {
+        fields.push(("tx_to", JsonValue::Number(tt.raw() as f64)));
+    }
+    if let Some(ref ps) = n.project_scope {
+        fields.push(("project_scope", JsonValue::String(ps.clone())));
+    }
+    if let Some(ref cc) = n.custom_category {
+        fields.push(("custom_category", JsonValue::String(cc.clone())));
+    }
+    if let Some(exp) = n.expires_at {
+        fields.push(("expires_at", JsonValue::Number(exp.raw() as f64)));
+    }
+    if let Some(ref c) = n.claim_key {
+        fields.push((
+            "claim",
+            JsonValue::object(vec![
+                ("subject", JsonValue::String(c.subject.clone())),
+                ("predicate", JsonValue::String(c.predicate.clone())),
+                ("scope", JsonValue::String(c.scope.clone())),
+                ("value", JsonValue::String(c.value.clone())),
+            ]),
+        ));
+    }
+    JsonValue::object(fields)
+}
+
+fn decode_node_record(item: &JsonValue) -> Option<(NodeId, Node)> {
+    let raw_id = item.field("id").and_then(JsonValue::as_u64)?;
+    let id = NodeId(raw_id);
+    let kind = parse_kind(
+        item.field("kind")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("fact"),
+    );
+    let status = parse_status(
+        item.field("status")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("active"),
+    );
+    let title = item
+        .field("title")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("Untitled")
+        .to_string();
+    let digest = item
+        .field("digest")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("")
+        .to_string();
+    let body = item
+        .field("body")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("")
+        .to_string();
+    let tags = extract_str_array(item.field("tags"));
+    let triggers = extract_str_array(item.field("triggers"));
+    let source_trust = parse_trust(
+        item.field("trust")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("agent_observed"),
+    );
+    let valid_from = Timestamp(
+        item.field("valid_from")
+            .and_then(JsonValue::as_u64)
+            .unwrap_or(0),
+    );
+    let tx_from = Timestamp(
+        item.field("tx_from")
+            .and_then(JsonValue::as_u64)
+            .unwrap_or(0),
+    );
+    let mut temporal = BiTemporal::new(valid_from, tx_from);
+    if let Some(vt) = item.field("valid_to").and_then(JsonValue::as_u64) {
+        temporal.valid_to = Some(Timestamp(vt));
+    }
+    if let Some(tt) = item.field("tx_to").and_then(JsonValue::as_u64) {
+        temporal.tx_to = Some(Timestamp(tt));
+    }
+    let opinion = match (
+        item.field("belief").and_then(JsonValue::as_f64),
+        item.field("disbelief").and_then(JsonValue::as_f64),
+        item.field("uncertainty").and_then(JsonValue::as_f64),
+    ) {
+        (Some(b), Some(d), Some(u)) => Opinion::new(b, d, u, 0.5),
+        _ => Opinion::from_source(source_trust, 0.85),
+    };
+    let claim_key = item.field("claim").map(|c| {
+        ClaimKey::new(
+            c.field("subject").and_then(JsonValue::as_str).unwrap_or(""),
+            c.field("predicate")
+                .and_then(JsonValue::as_str)
+                .unwrap_or(""),
+            c.field("scope")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("global"),
+            c.field("value").and_then(JsonValue::as_str).unwrap_or(""),
+        )
+    });
+    let content = TierContent::new(kind, &title, &tags, digest, body);
+    let node = Node {
+        id,
+        kind,
+        status,
+        title,
+        tags,
+        triggers,
+        content,
+        temporal,
+        opinion,
+        source_trust,
+        claim_key,
+        actr: ActrTrace::new(tx_from),
+        bandit: BanditStats::default(),
+        embedding: None,
+        workflow_steps: Vec::new(),
+        community_id: None,
+        source_loc: None,
+        complexity: 0,
+        project_scope: item
+            .field("project_scope")
+            .and_then(JsonValue::as_str)
+            .map(ToString::to_string),
+        resource_uri: None,
+        okf_type: None,
+        extra_frontmatter: BTreeMap::new(),
+        access: AccessPolicy::default(),
+        expires_at: item
+            .field("expires_at")
+            .and_then(JsonValue::as_u64)
+            .map(Timestamp),
+        memory_category: None,
+        immutable: item
+            .field("immutable")
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(false),
+        custom_category: item
+            .field("custom_category")
+            .and_then(JsonValue::as_str)
+            .map(ToString::to_string),
+        version: item
+            .field("version")
+            .and_then(JsonValue::as_u64)
+            .unwrap_or(1) as u32,
+    };
+    Some((id, node))
+}
+
+fn encode_branch_registry(store: &HypergraphStore) -> JsonValue {
+    let reg = store.branches();
+    let snaps: Vec<JsonValue> = reg
+        .branches
+        .values()
+        .map(|snap| {
+            let nodes: Vec<JsonValue> = snap.nodes.values().map(encode_node_record).collect();
+            let edges: Vec<JsonValue> = snap
+                .edges
+                .values()
+                .map(|e| {
+                    let parts = e
+                        .participants
+                        .iter()
+                        .map(|p| {
+                            JsonValue::object(vec![
+                                ("node", JsonValue::Number(p.node.raw() as f64)),
+                                ("role", JsonValue::String(p.role.as_str().to_string())),
+                                ("weight", JsonValue::Number(p.weight)),
+                            ])
+                        })
+                        .collect();
+                    JsonValue::object(vec![
+                        ("id", JsonValue::Number(e.id.raw() as f64)),
+                        ("kind", JsonValue::String(e.kind.as_str().to_string())),
+                        ("label", JsonValue::String(e.label.clone())),
+                        ("participants", JsonValue::Array(parts)),
+                        ("base_weight", JsonValue::Number(e.base_weight)),
+                        ("hebbian_weight", JsonValue::Number(e.hebbian_weight)),
+                        (
+                            "valid_from",
+                            JsonValue::Number(e.temporal.valid_from.raw() as f64),
+                        ),
+                        (
+                            "tx_from",
+                            JsonValue::Number(e.temporal.tx_from.raw() as f64),
+                        ),
+                    ])
+                })
+                .collect();
+            let fps = JsonValue::Object(
+                snap.fork_base_fingerprints
+                    .iter()
+                    .map(|(nid, &fp)| {
+                        (
+                            nid.raw().to_string(),
+                            JsonValue::String(format!("{fp:016x}")),
+                        )
+                    })
+                    .collect(),
+            );
+            let claims = JsonValue::Object(
+                snap.fork_base_claims
+                    .iter()
+                    .map(|(k, v)| (k.clone(), JsonValue::String(v.clone())))
+                    .collect(),
+            );
+            let mut fields = vec![
+                ("name", JsonValue::String(snap.name.clone())),
+                ("description", JsonValue::String(snap.description.clone())),
+                (
+                    "created_at",
+                    JsonValue::Number(snap.created_at.raw() as f64),
+                ),
+                (
+                    "updated_at",
+                    JsonValue::Number(snap.updated_at.raw() as f64),
+                ),
+                (
+                    "base_revision",
+                    JsonValue::Number(snap.base_revision as f64),
+                ),
+                ("next_node_id", JsonValue::Number(snap.next_node_id as f64)),
+                ("next_edge_id", JsonValue::Number(snap.next_edge_id as f64)),
+                ("fork_base_fingerprints", fps),
+                ("fork_base_claims", claims),
+                ("nodes", JsonValue::Array(nodes)),
+                ("edges", JsonValue::Array(edges)),
+            ];
+            if let Some(ref parent) = snap.parent {
+                fields.push(("parent", JsonValue::String(parent.clone())));
+            }
+            JsonValue::object(fields)
+        })
+        .collect();
+    JsonValue::object(vec![
+        (
+            "active_branch",
+            JsonValue::String(reg.active_branch.clone()),
+        ),
+        ("snapshots", JsonValue::Array(snaps)),
+    ])
+}
+
+fn decode_branch_registry(store: &mut HypergraphStore, val: &JsonValue) {
+    let active = val
+        .field("active_branch")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("main")
+        .to_string();
+    let mut restored_snaps: BTreeMap<String, BranchSnapshot> = BTreeMap::new();
+    if let Some(arr) = val.field("snapshots").and_then(JsonValue::as_array) {
+        for item in arr {
+            let Some(name) = item.field("name").and_then(JsonValue::as_str) else {
+                continue;
+            };
+            let mut nodes = BTreeMap::new();
+            if let Some(narr) = item.field("nodes").and_then(JsonValue::as_array) {
+                for nval in narr {
+                    if let Some((nid, node)) = decode_node_record(nval) {
+                        nodes.insert(nid, node);
+                    }
+                }
+            }
+            let mut edges = BTreeMap::new();
+            if let Some(earr) = item.field("edges").and_then(JsonValue::as_array) {
+                for (idx, eval) in earr.iter().enumerate() {
+                    let eid = EdgeId(
+                        eval.field("id")
+                            .and_then(JsonValue::as_u64)
+                            .unwrap_or((idx + 1) as u64),
+                    );
+                    let kind = parse_edge_kind(
+                        eval.field("kind")
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("wiki_link"),
+                    );
+                    let label = eval
+                        .field("label")
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let base_weight = eval
+                        .field("base_weight")
+                        .and_then(JsonValue::as_f64)
+                        .unwrap_or(1.0);
+                    let hebbian_weight = eval
+                        .field("hebbian_weight")
+                        .and_then(JsonValue::as_f64)
+                        .unwrap_or(1.0);
+                    let valid_from = Timestamp(
+                        eval.field("valid_from")
+                            .and_then(JsonValue::as_u64)
+                            .unwrap_or(0),
+                    );
+                    let tx_from = Timestamp(
+                        eval.field("tx_from")
+                            .and_then(JsonValue::as_u64)
+                            .unwrap_or(0),
+                    );
+                    let mut participants = Vec::new();
+                    if let Some(parr) = eval.field("participants").and_then(JsonValue::as_array) {
+                        for p in parr {
+                            if let Some(nid) = p.field("node").and_then(parse_node_id) {
+                                let role = parse_role(
+                                    p.field("role")
+                                        .and_then(JsonValue::as_str)
+                                        .unwrap_or("member"),
+                                );
+                                let weight =
+                                    p.field("weight").and_then(JsonValue::as_f64).unwrap_or(1.0);
+                                participants.push(Participant::weighted(nid, role, weight));
+                            }
+                        }
+                    }
+                    if participants.len() >= 2 {
+                        edges.insert(
+                            eid,
+                            Hyperedge {
+                                id: eid,
+                                kind,
+                                label,
+                                participants,
+                                base_weight,
+                                hebbian_weight,
+                                temporal: BiTemporal::new(valid_from, tx_from),
+                                opinion: Opinion::default(),
+                            },
+                        );
+                    }
+                }
+            }
+            let mut fork_base_fingerprints = BTreeMap::new();
+            if let Some(JsonValue::Object(fps)) = item.field("fork_base_fingerprints") {
+                for (k, v) in fps {
+                    if let (Ok(nid), Some(hex)) = (k.parse::<u64>(), v.as_str())
+                        && let Ok(fp) = u64::from_str_radix(hex, 16)
+                    {
+                        fork_base_fingerprints.insert(NodeId(nid), fp);
+                    }
+                }
+            }
+            let mut fork_base_claims = BTreeMap::new();
+            if let Some(JsonValue::Object(cm)) = item.field("fork_base_claims") {
+                for (k, v) in cm {
+                    if let Some(s) = v.as_str() {
+                        fork_base_claims.insert(k.clone(), s.to_string());
+                    }
+                }
+            }
+            let snap = BranchSnapshot {
+                name: name.to_string(),
+                parent: item
+                    .field("parent")
+                    .and_then(JsonValue::as_str)
+                    .map(ToString::to_string),
+                description: item
+                    .field("description")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                created_at: Timestamp(
+                    item.field("created_at")
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(0),
+                ),
+                updated_at: Timestamp(
+                    item.field("updated_at")
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(0),
+                ),
+                base_revision: item
+                    .field("base_revision")
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(0),
+                fork_base_fingerprints,
+                fork_base_claims,
+                nodes,
+                edges,
+                core_blocks: store.core_blocks().clone(),
+                ontology: store.ontology().clone(),
+                next_node_id: item
+                    .field("next_node_id")
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(0),
+                next_edge_id: item
+                    .field("next_edge_id")
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(0),
+            };
+            restored_snaps.insert(name.to_string(), snap);
+        }
+    }
+    let reg = store.branches_mut();
+    reg.active_branch = active;
+    reg.branches = restored_snaps;
 }

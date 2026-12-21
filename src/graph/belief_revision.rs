@@ -9,6 +9,9 @@
 //!   or flag an explicit ambiguous [`ConflictAlert`].
 //! - **Contraction**: retracts an active belief cleanly at transaction time.
 
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+
 use crate::error::Result;
 use crate::graph::HypergraphStore;
 use crate::model::{
@@ -36,6 +39,8 @@ pub enum RetainAction {
     QuarantinedDisputed,
     /// Comparable-strength conflict kept active with explicit conflict warning.
     FlaggedConflict,
+    /// Incoming mutation was blocked because an active conflicting node is locked `immutable`.
+    BlockedImmutable,
 }
 
 /// Explicit unresolved epistemic conflict surfaced to the agent harness.
@@ -127,6 +132,34 @@ pub fn retain_node(store: &mut HypergraphStore, draft: NodeDraft) -> Result<Reta
                 action: RetainAction::Corroborated,
                 superseded_nodes: Vec::new(),
                 conflict: None,
+            });
+        }
+    }
+
+    // Step 1B: Hard `immutable` protection — never overwrite or supersede a human-locked invariant!
+    for &eid in &existing_ids {
+        if let Some(existing) = store.node(eid)
+            && existing.immutable
+        {
+            let old_val = existing
+                .claim_key
+                .as_ref()
+                .map_or_else(String::new, |c| c.value.clone());
+            let cscore = existing.opinion.opposition_conflict(incoming_opinion);
+            return Ok(RetainOutcome {
+                node_id: eid,
+                action: RetainAction::BlockedImmutable,
+                superseded_nodes: Vec::new(),
+                conflict: Some(ConflictAlert {
+                    slot_id,
+                    existing_node: eid,
+                    incoming_node: eid,
+                    conflict_score: cscore,
+                    summary: format!(
+                        "blocked overwrite of immutable node `{eid}` ('{old_val}' vs incoming '{}')",
+                        incoming_claim.value
+                    ),
+                }),
             });
         }
     }
@@ -299,13 +332,453 @@ pub fn retain_node(store: &mut HypergraphStore, draft: NodeDraft) -> Result<Reta
 }
 
 /// AGM Contraction: retracts an active belief at transaction time `at`.
+/// Returns `false` if the node does not exist OR is locked `immutable` (unlock first to retract).
 pub fn contract_node(store: &mut HypergraphStore, node_id: NodeId, at: Timestamp) -> bool {
     if let Some(node) = store.node_mut(node_id) {
+        if node.immutable {
+            return false;
+        }
         node.temporal.close_tx(at);
         node.status = NodeStatus::Archived;
         true
     } else {
         false
+    }
+}
+
+/// Explicitly toggles the `immutable` lock on `node_id` (human/operator override).
+pub fn set_node_immutable(store: &mut HypergraphStore, node_id: NodeId, immutable: bool) -> bool {
+    if let Some(node) = store.node_mut(node_id) {
+        node.immutable = immutable;
+        true
+    } else {
+        false
+    }
+}
+
+/// Restores an expired or archived node without re-ingesting (optionally setting a new TTL).
+pub fn restore_expired_node(
+    store: &mut HypergraphStore,
+    node_id: NodeId,
+    new_expires_at: Option<Timestamp>,
+    now: Timestamp,
+) -> bool {
+    if store.governance().is_node_revoked(node_id) {
+        return false;
+    }
+    if let Some(node) = store.node_mut(node_id) {
+        node.expires_at = new_expires_at;
+        node.temporal.valid_to = None;
+        node.temporal.tx_to = None;
+        node.status = NodeStatus::Active;
+        node.actr.record_access(now);
+        node.version = node.version.saturating_add(1);
+        true
+    } else {
+        false
+    }
+}
+
+/// Explicit `mem0`-style idempotent lifecycle action returned by [`mem_upsert`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemAction {
+    /// New atomic memory added cleanly.
+    Add,
+    /// Existing memory evolved/updated (preserving bi-temporal history).
+    Update,
+    /// Existing memory soft-deleted (bi-temporally contracted).
+    Delete,
+    /// Incoming memory added zero net-new information; skipped without churning the store.
+    Noop,
+    /// Mutation rejected because target memory is locked `immutable`.
+    BlockedImmutable,
+}
+
+impl MemAction {
+    /// Canonical uppercase label matching `mem0` lifecycle conventions.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Add => "ADD",
+            Self::Update => "UPDATE",
+            Self::Delete => "DELETE",
+            Self::Noop => "NOOP",
+            Self::BlockedImmutable => "BLOCKED_IMMUTABLE",
+        }
+    }
+}
+
+/// Result returned by [`mem_upsert`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemUpsertOutcome {
+    /// Affected or matched node ID.
+    pub node_id: NodeId,
+    /// Explicit lifecycle action performed (`ADD`, `UPDATE`, `DELETE`, `NOOP`, `BLOCKED_IMMUTABLE`).
+    pub action: MemAction,
+    /// Underlying superseded node IDs (if updated).
+    pub superseded_nodes: Vec<NodeId>,
+    /// Diagnostic explanation.
+    pub reason: String,
+}
+
+/// Idempotent `mem0`-style memory upsert (`ADD` / `UPDATE` / `DELETE` / `NOOP`) with `immutable`
+/// lock enforcement and bi-temporal history preservation.
+pub fn mem_upsert(
+    store: &mut HypergraphStore,
+    draft: NodeDraft,
+    target_id: Option<NodeId>,
+    delete: bool,
+    now: Timestamp,
+) -> Result<MemUpsertOutcome> {
+    if delete {
+        let Some(tid) = target_id else {
+            return Ok(MemUpsertOutcome {
+                node_id: NodeId(0),
+                action: MemAction::Noop,
+                superseded_nodes: Vec::new(),
+                reason: "delete requested without target_id".to_string(),
+            });
+        };
+        if store.node(tid).is_some_and(|n| n.immutable) {
+            return Ok(MemUpsertOutcome {
+                node_id: tid,
+                action: MemAction::BlockedImmutable,
+                superseded_nodes: Vec::new(),
+                reason: format!("cannot delete immutable node `{tid}`"),
+            });
+        }
+        return if contract_node(store, tid, now) {
+            Ok(MemUpsertOutcome {
+                node_id: tid,
+                action: MemAction::Delete,
+                superseded_nodes: Vec::new(),
+                reason: format!("bi-temporally contracted `{tid}`"),
+            })
+        } else {
+            Ok(MemUpsertOutcome {
+                node_id: tid,
+                action: MemAction::Noop,
+                superseded_nodes: Vec::new(),
+                reason: format!("node `{tid}` not found"),
+            })
+        };
+    }
+
+    // Explicit in-place versioned update targeting an existing `node_id`!
+    if let Some(tid) = target_id
+        && let Some(existing) = store.node(tid).cloned()
+    {
+        if existing.immutable {
+            return Ok(MemUpsertOutcome {
+                node_id: tid,
+                action: MemAction::BlockedImmutable,
+                superseded_nodes: Vec::new(),
+                reason: format!("cannot update immutable node `{tid}`"),
+            });
+        }
+        if existing
+            .title
+            .trim()
+            .eq_ignore_ascii_case(draft.title.trim())
+            && existing.content.full.trim() == draft.body.trim()
+        {
+            return Ok(MemUpsertOutcome {
+                node_id: tid,
+                action: MemAction::Noop,
+                superseded_nodes: Vec::new(),
+                reason: format!("identical content already active on `{tid}`"),
+            });
+        }
+        // Preserve previous revision as a Superseded predecessor linked via `Supersedes`!
+        let mut prev_draft = NodeDraft::new(
+            existing.kind,
+            existing.title.clone(),
+            existing.content.full.clone(),
+            existing.temporal.valid_from,
+        )
+        .with_status(NodeStatus::Superseded)
+        .with_trust(
+            existing.source_trust,
+            existing.opinion.projected_probability(),
+        )
+        .with_tags(existing.tags.clone());
+        prev_draft.tx_time = existing.temporal.tx_from;
+        let prev_id = store.insert_raw_node(prev_draft);
+        if let Some(p) = store.node_mut(prev_id) {
+            p.temporal.close_valid(now);
+            p.version = existing.version;
+        }
+        let new_content = crate::model::TierContent::new(
+            draft.kind,
+            &draft.title,
+            &draft.tags,
+            draft.digest,
+            draft.body,
+        );
+        if let Some(cur) = store.node_mut(tid) {
+            cur.title = draft.title;
+            cur.content = new_content;
+            cur.temporal.valid_from = now;
+            cur.temporal.tx_from = now;
+            cur.actr.record_access(now);
+            cur.version = cur.version.saturating_add(1);
+            if !draft.tags.is_empty() {
+                cur.tags = draft.tags;
+            }
+            if draft.custom_category.is_some() {
+                cur.custom_category = draft.custom_category;
+            }
+        }
+        let _ = store.add_hyperedge(
+            EdgeKind::Supersedes,
+            "mem_update",
+            vec![
+                Participant::new(prev_id, ParticipantRole::Older),
+                Participant::new(tid, ParticipantRole::Newer),
+            ],
+            1.0,
+            Opinion::default(),
+            BiTemporal::at(now),
+        );
+        return Ok(MemUpsertOutcome {
+            node_id: tid,
+            action: MemAction::Update,
+            superseded_nodes: vec![prev_id],
+            reason: format!("updated `{tid}` (archived previous snapshot as `{prev_id}`)"),
+        });
+    }
+
+    // Check for net-new NOOP before inserting!
+    let norm_title = draft.title.trim().to_ascii_lowercase();
+    let norm_body = draft.body.trim();
+    if let Some(dup) = store.nodes().find(|n| {
+        n.status == NodeStatus::Active
+            && !n.is_expired_at(now)
+            && n.kind == draft.kind
+            && n.project_scope == draft.project_scope
+            && n.title.trim().eq_ignore_ascii_case(&norm_title)
+            && n.content.full.trim() == norm_body
+    }) {
+        let dup_id = dup.id;
+        return Ok(MemUpsertOutcome {
+            node_id: dup_id,
+            action: MemAction::Noop,
+            superseded_nodes: Vec::new(),
+            reason: format!("exact active memory already exists at `{dup_id}`"),
+        });
+    }
+
+    let out = retain_node(store, draft)?;
+    let (action, reason) = match out.action {
+        RetainAction::Expanded => (MemAction::Add, format!("added new node `{}`", out.node_id)),
+        RetainAction::Corroborated => (
+            MemAction::Noop,
+            format!("corroborated identical active claim `{}`", out.node_id),
+        ),
+        RetainAction::UpdatedTemporal | RetainAction::RevisedOverride => (
+            MemAction::Update,
+            format!("evolved claim into `{}`", out.node_id),
+        ),
+        RetainAction::BlockedImmutable => (
+            MemAction::BlockedImmutable,
+            format!("blocked by immutable node `{}`", out.node_id),
+        ),
+        RetainAction::QuarantinedDisputed | RetainAction::FlaggedConflict => (
+            MemAction::Add,
+            format!(
+                "retained conflicting node `{}` ({:?})",
+                out.node_id, out.action
+            ),
+        ),
+    };
+    Ok(MemUpsertOutcome {
+        node_id: out.node_id,
+        action,
+        superseded_nodes: out.superseded_nodes,
+        reason,
+    })
+}
+
+/// One chronological revision snapshot inside [`MemoryHistoryReport`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemoryHistoryEntry {
+    /// Snapshot node ID.
+    pub node_id: NodeId,
+    /// Monotonic version number.
+    pub version: u32,
+    /// Status at this snapshot (`Active`, `Superseded`, `Archived`, ...).
+    pub status: String,
+    /// Transaction timestamp.
+    pub tx_time: Timestamp,
+    /// Validity start timestamp.
+    pub valid_from: Timestamp,
+    /// Optional validity end timestamp (when superseded).
+    pub valid_to: Option<Timestamp>,
+    /// Projected Subjective Logic trust in `[0, 1]`.
+    pub belief: f64,
+    /// Whether locked `immutable`.
+    pub immutable: bool,
+    /// Snapshot title.
+    pub title: String,
+    /// Snapshot body text.
+    pub body: String,
+    /// Concise line-level diff vs the immediately preceding revision (`None` for root).
+    pub diff_from_prev: Option<String>,
+}
+
+/// Complete per-node version evolution & audit trail (`mem0` `memory_history`-inspired).
+#[derive(Debug, Clone)]
+pub struct MemoryHistoryReport {
+    /// Queried node ID.
+    pub target_id: NodeId,
+    /// Ordered chronological snapshots from oldest ancestor -> newest descendant.
+    pub revisions: Vec<MemoryHistoryEntry>,
+    /// Matching `EvolutionLedger` mutation summaries targeting this node.
+    pub ledger_events: Vec<String>,
+    /// Markdown timeline rendering with line diffs.
+    pub rendered: String,
+}
+
+/// Reconstructs the complete chronological version lineage & line-level diffs for `node_id`
+/// by walking `Supersedes` hyperedges both backward (`Older`) and forward (`Newer`) plus
+/// matching `EvolutionLedger` records.
+#[must_use]
+pub fn memory_history(store: &HypergraphStore, node_id: NodeId) -> MemoryHistoryReport {
+    if store.node(node_id).is_none() {
+        return MemoryHistoryReport {
+            target_id: node_id,
+            revisions: Vec::new(),
+            ledger_events: Vec::new(),
+            rendered: format!("No history found: node `{node_id}` does not exist.\n"),
+        };
+    }
+
+    // BFS along Supersedes edges in both directions to collect the full lineage component.
+    let mut lineage_ids: BTreeSet<NodeId> = BTreeSet::new();
+    let mut queue = vec![node_id];
+    lineage_ids.insert(node_id);
+    while let Some(cur) = queue.pop() {
+        for &eid in store.incident_edges(cur) {
+            if let Some(edge) = store.edge(eid)
+                && edge.kind == EdgeKind::Supersedes
+            {
+                for p in &edge.participants {
+                    if lineage_ids.insert(p.node) {
+                        queue.push(p.node);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut ordered: Vec<&crate::model::Node> = lineage_ids
+        .iter()
+        .filter_map(|&id| store.node(id))
+        .collect();
+    ordered.sort_by(|a, b| {
+        a.temporal
+            .tx_from
+            .cmp(&b.temporal.tx_from)
+            .then_with(|| a.temporal.valid_from.cmp(&b.temporal.valid_from))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    let mut revisions = Vec::with_capacity(ordered.len());
+    let mut prev_body: Option<&str> = None;
+    for node in &ordered {
+        let diff_from_prev = prev_body.map(|pb| compact_line_diff(pb, &node.content.full));
+        revisions.push(MemoryHistoryEntry {
+            node_id: node.id,
+            version: node.version,
+            status: node.status.as_str().to_string(),
+            tx_time: node.temporal.tx_from,
+            valid_from: node.temporal.valid_from,
+            valid_to: node.temporal.valid_to,
+            belief: node.opinion.projected_probability(),
+            immutable: node.immutable,
+            title: node.title.clone(),
+            body: node.content.full.clone(),
+            diff_from_prev,
+        });
+        prev_body = Some(&node.content.full);
+    }
+
+    let target_needle = format!("skill:{}", node_id.raw());
+    let ledger_events: Vec<String> = store
+        .evolution_ledger()
+        .records()
+        .iter()
+        .filter(|r| r.target.as_canonical() == target_needle)
+        .map(|r| {
+            format!(
+                "#{} [t={} | {}] {} ({})",
+                r.id,
+                r.timestamp.raw(),
+                r.status.as_str(),
+                r.kind,
+                r.rationale
+            )
+        })
+        .collect();
+
+    let mut md = format!(
+        "# Memory History for `{node_id}` ({} revisions)\n\n",
+        revisions.len()
+    );
+    for (idx, rev) in revisions.iter().enumerate() {
+        let lock_badge = if rev.immutable { " [IMMUTABLE]" } else { "" };
+        let _ = writeln!(
+            md,
+            "## Rev {} — `{}` [{} | v{}{lock_badge}] (tx={}, valid={}, belief={:.2})\n**{}**\n{}\n",
+            idx + 1,
+            rev.node_id,
+            rev.status,
+            rev.version,
+            rev.tx_time.raw(),
+            rev.valid_from.raw(),
+            rev.belief,
+            rev.title,
+            rev.body
+        );
+        if let Some(ref diff) = rev.diff_from_prev {
+            let _ = writeln!(md, "```diff\n{diff}\n```\n");
+        }
+    }
+    if !ledger_events.is_empty() {
+        md.push_str("## Evolution Ledger Events\n");
+        for ev in &ledger_events {
+            let _ = writeln!(md, "- {ev}");
+        }
+    }
+
+    MemoryHistoryReport {
+        target_id: node_id,
+        revisions,
+        ledger_events,
+        rendered: md,
+    }
+}
+
+fn compact_line_diff(before: &str, after: &str) -> String {
+    let old_lines: Vec<&str> = before.lines().collect();
+    let new_lines: Vec<&str> = after.lines().collect();
+    let old_set: BTreeSet<&str> = old_lines.iter().copied().collect();
+    let new_set: BTreeSet<&str> = new_lines.iter().copied().collect();
+    let mut out = Vec::new();
+    for &l in &old_lines {
+        if !new_set.contains(l) {
+            out.push(format!("- {l}"));
+        }
+    }
+    for &l in &new_lines {
+        if !old_set.contains(l) {
+            out.push(format!("+ {l}"));
+        }
+    }
+    if out.is_empty() {
+        "  (metadata/trust updated; body unchanged)".to_string()
+    } else {
+        out.join("\n")
     }
 }
 
@@ -437,5 +910,139 @@ mod tests {
         assert!(rumor.conflict.is_some());
         let active = store.valid_nodes(TemporalQuery::Current(Timestamp(150)), false);
         assert_eq!(active, vec![truth.node_id]);
+    }
+
+    #[test]
+    fn immutable_upsert_history_and_restore_expired() {
+        use crate::AgentWiki;
+        use crate::retrieval::QueryRequest;
+
+        let now = Timestamp(30_000);
+        let mut uwiki = AgentWiki::new();
+        let add_out = uwiki
+            .mem_upsert(
+                NodeDraft::new(
+                    NodeKind::Fact,
+                    "Deploy Target",
+                    "Target region: us-east-1.",
+                    now,
+                ),
+                None,
+                false,
+                now,
+            )
+            .expect("add");
+        assert_eq!(add_out.action, MemAction::Add);
+        let noop_out = uwiki
+            .mem_upsert(
+                NodeDraft::new(
+                    NodeKind::Fact,
+                    "Deploy Target",
+                    "Target region: us-east-1.",
+                    now,
+                ),
+                Some(add_out.node_id),
+                false,
+                Timestamp(now.raw() + 5),
+            )
+            .expect("noop");
+        assert_eq!(noop_out.action, MemAction::Noop);
+        let upd_out = uwiki
+            .mem_upsert(
+                NodeDraft::new(
+                    NodeKind::Fact,
+                    "Deploy Target",
+                    "Target region: eu-central-1.",
+                    Timestamp(now.raw() + 10),
+                ),
+                Some(add_out.node_id),
+                false,
+                Timestamp(now.raw() + 10),
+            )
+            .expect("update");
+        assert_eq!(upd_out.action, MemAction::Update);
+        let hist = uwiki.memory_history(add_out.node_id);
+        assert_eq!(hist.revisions.len(), 2);
+        assert!(
+            hist.revisions
+                .last()
+                .and_then(|r| r.diff_from_prev.as_ref())
+                .is_some()
+        );
+        assert!(uwiki.set_immutable(add_out.node_id, true));
+        let blk_upd = uwiki
+            .mem_upsert(
+                NodeDraft::new(
+                    NodeKind::Fact,
+                    "Deploy Target",
+                    "Tampered.",
+                    Timestamp(now.raw() + 20),
+                ),
+                Some(add_out.node_id),
+                false,
+                Timestamp(now.raw() + 20),
+            )
+            .expect("blk upd");
+        assert_eq!(blk_upd.action, MemAction::BlockedImmutable);
+        let blk_del = uwiki
+            .mem_upsert(
+                NodeDraft::new(
+                    NodeKind::Fact,
+                    "Deploy Target",
+                    "",
+                    Timestamp(now.raw() + 25),
+                ),
+                Some(add_out.node_id),
+                true,
+                Timestamp(now.raw() + 25),
+            )
+            .expect("blk del");
+        assert_eq!(blk_del.action, MemAction::BlockedImmutable);
+        assert!(!contract_node(
+            &mut uwiki.store,
+            add_out.node_id,
+            Timestamp(now.raw() + 30)
+        ));
+
+        let ttl_id = uwiki.store.insert_raw_node(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Ephemeral Canary Token",
+                "Canary rollout checkpoint zeta9.",
+                now,
+            )
+            .with_ttl(Timestamp(now.raw() + 50)),
+        );
+        let t_after = Timestamp(now.raw() + 100);
+        let _ = uwiki.store.sweep_expired(t_after);
+        let hidden_exp = uwiki.search(&QueryRequest::current(
+            "canary rollout checkpoint zeta9",
+            t_after,
+        ));
+        assert!(
+            !hidden_exp.ranked.iter().any(|r| r.node_id == ttl_id),
+            "expired node must stay hidden by default: {:?}",
+            hidden_exp.ranked
+        );
+        let shown_exp = uwiki.search(
+            &QueryRequest::current("canary rollout checkpoint zeta9", t_after)
+                .with_show_expired(true),
+        );
+        assert!(
+            shown_exp.ranked.iter().any(|r| r.node_id == ttl_id),
+            "shown_exp={:?}",
+            shown_exp.ranked
+        );
+        assert!(uwiki.restore_expired(ttl_id, Some(Timestamp(now.raw() + 500)), t_after));
+        let visible_after_restore = uwiki.search(&QueryRequest::current(
+            "canary rollout checkpoint zeta9",
+            t_after,
+        ));
+        assert!(
+            visible_after_restore
+                .ranked
+                .iter()
+                .any(|r| r.node_id == ttl_id)
+        );
     }
 }

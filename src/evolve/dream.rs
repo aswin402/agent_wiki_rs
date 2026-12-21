@@ -218,12 +218,15 @@ fn merge_near_duplicates(
 
     let mut tokens_compacted = 0_usize;
     for (keep_id, drop_id, dropped_tokens) in &merges {
-        let Some((drop_op, drop_tags, drop_trust)) = store
+        let Some((drop_op, drop_tags, drop_trust, drop_immutable)) = store
             .node(*drop_id)
-            .map(|n| (n.opinion, n.tags.clone(), n.source_trust))
+            .map(|n| (n.opinion, n.tags.clone(), n.source_trust, n.immutable))
         else {
             continue;
         };
+        if drop_immutable {
+            continue;
+        }
 
         if let Some(keeper) = store.node_mut(*keep_id) {
             keeper.opinion = keeper.opinion.cumulative_fuse(drop_op);
@@ -302,6 +305,7 @@ fn prune_broken_procedures(
         .filter(|n| {
             n.kind.is_procedural()
                 && n.status == NodeStatus::Active
+                && !n.immutable
                 && n.bandit.trials >= cfg.prune_min_trials
                 && n.bandit.upper_confidence_bound(&[], 1.5) < cfg.prune_ucb_threshold
         })
