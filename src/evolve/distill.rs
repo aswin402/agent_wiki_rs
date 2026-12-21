@@ -852,15 +852,30 @@ pub fn extract_reference_from_jsonl(
     })
 }
 
-/// Runs the live clean-room **Teacher → Student Subprocess Distillation Loop**:
-/// executes `sub_cfg.student_cmd` inside a fresh isolated temp workdir for each trial with ONLY
-/// the verbatim `reference.task_prompt` (`task_prompt.txt`) and current `SKILL.md` (zero teacher
-/// hints!), parses student trial traces, diagnoses First Divergence, patches `## Pitfalls`, and
-/// gates `ready_for_accept` on real `$k$-of-$n$` passes!
+/// Default hard wall-clock timeout per clean-room student trial (`120 s`).
+pub const DEFAULT_DISTILL_TRIAL_TIMEOUT_MS: u64 = 120_000;
+
+/// Runs the live clean-room **Teacher → Student Subprocess Distillation Loop** with default timeout.
 pub fn run_subprocess_distillation_loop(
     reference: &ReferenceSession,
     distill_cfg: &DistillConfig,
     sub_cfg: &SubprocessDistillConfig,
+) -> Result<DistillationReport> {
+    run_subprocess_distillation_loop_with_timeout(
+        reference,
+        distill_cfg,
+        sub_cfg,
+        DEFAULT_DISTILL_TRIAL_TIMEOUT_MS,
+    )
+}
+
+/// Runs the live clean-room **Teacher → Student Subprocess Distillation Loop** enforcing a hard
+/// wall-clock timeout (`timeout_ms`) per student trial (`kill` on expiry so hung commands cannot stall).
+pub fn run_subprocess_distillation_loop_with_timeout(
+    reference: &ReferenceSession,
+    distill_cfg: &DistillConfig,
+    sub_cfg: &SubprocessDistillConfig,
+    timeout_ms: u64,
 ) -> Result<DistillationReport> {
     let base_root = sub_cfg
         .work_root
@@ -869,6 +884,7 @@ pub fn run_subprocess_distillation_loop(
         .join(format!("agent_wiki_distill_{}", std::process::id()));
     let _ = fs::remove_dir_all(&base_root);
     fs::create_dir_all(&base_root)?;
+    let limit = std::time::Duration::from_millis(timeout_ms.max(50));
 
     let report = run_distillation_loop(reference, distill_cfg, |skill_md, round, trial_idx| {
         let trial_dir = base_root.join(format!("r{round}_t{trial_idx}"));
@@ -887,8 +903,8 @@ pub fn run_subprocess_distillation_loop(
             .replace("{round}", &round.to_string())
             .replace("{trial}", &trial_idx.to_string());
 
-        let out = Command::new("sh")
-            .arg("-c")
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c")
             .arg(&expanded)
             .current_dir(&trial_dir)
             .env("AGENT_WIKI_TASK_PROMPT", &reference.task_prompt)
@@ -897,18 +913,20 @@ pub fn run_subprocess_distillation_loop(
             .env("AGENT_WIKI_WORKDIR", &trial_dir)
             .env("AGENT_WIKI_ROUND", round.to_string())
             .env("AGENT_WIKI_TRIAL", trial_idx.to_string())
-            .output();
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
 
-        let trace = match out {
-            Ok(output) => {
-                let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-                let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-                parse_student_subprocess_output(
-                    trial_idx,
-                    &stdout,
-                    &stderr,
-                    output.status.success(),
-                )
+        let trace = match run_child_with_timeout(&mut cmd, limit) {
+            Ok((stdout, stderr, ok, timed_out)) => {
+                if timed_out {
+                    StudentTrialTrace {
+                        trial_index: trial_idx,
+                        steps: Vec::new(),
+                        final_output: format!("subprocess timed out after {}ms", limit.as_millis()),
+                    }
+                } else {
+                    parse_student_subprocess_output(trial_idx, &stdout, &stderr, ok)
+                }
             }
             Err(err) => StudentTrialTrace {
                 trial_index: trial_idx,
@@ -922,6 +940,34 @@ pub fn run_subprocess_distillation_loop(
 
     let _ = fs::remove_dir_all(&base_root);
     report
+}
+
+fn run_child_with_timeout(
+    cmd: &mut Command,
+    timeout: std::time::Duration,
+) -> std::io::Result<(String, String, bool, bool)> {
+    use std::io::Read as _;
+    let mut child = cmd.spawn()?;
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            let mut out = String::new();
+            let mut err = String::new();
+            if let Some(mut s) = child.stdout.take() {
+                let _ = s.read_to_string(&mut out);
+            }
+            if let Some(mut s) = child.stderr.take() {
+                let _ = s.read_to_string(&mut err);
+            }
+            return Ok((out, err, status.success(), false));
+        }
+        if start.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok((String::new(), String::new(), false, true));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 fn parse_student_subprocess_output(

@@ -274,7 +274,8 @@ pub fn retain_node(store: &mut HypergraphStore, draft: NodeDraft) -> Result<Reta
         new_node.opinion = new_node.opinion.penalize_contradiction(existing_op);
     }
 
-    // Wire explicit AGM provenance hyperedges (`Supersedes` and/or `Contradicts`).
+    // Wire explicit AGM provenance hyperedges (`Supersedes` and/or `Contradicts`) +
+    // live `StateMem` dependency propagation along downstream `DependsOn`/`DerivedFrom`/`Evidence` edges!
     for &old_id in &superseded_nodes {
         let _ = store.add_hyperedge(
             EdgeKind::Supersedes,
@@ -287,6 +288,7 @@ pub fn retain_node(store: &mut HypergraphStore, draft: NodeDraft) -> Result<Reta
             incoming_opinion,
             BiTemporal::at(tx_time),
         );
+        let _ = crate::evolve::propagate_supersession_dependencies(store, old_id, new_id, 3);
     }
 
     let mut conflict_alert = None;

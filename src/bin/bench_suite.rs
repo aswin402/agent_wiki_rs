@@ -1,4 +1,4 @@
-//! CLI runner for the 39-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 40-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v0.16.0 (IWE+Tencent+OpenKB)",
+        "AgentWiki v0.17.0 (Hardened+Speed+2026Frontier)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 39-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 40-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -769,5 +769,25 @@ fn main() {
         t39.tencent_team_rbac_fixed_bindings_pyramid_and_v12_persist_ok,
         t39.openkb_multi_doc_pageindex_forest_beam_pruning_ok,
         t39.openkb_cross_page_synthesis_contradictions_and_skill_factory_ok
+    );
+
+    let t40 = &summary.track40_v0170_security_speed_frontier;
+    println!(
+        "\nTRACK 40: v0.17.0 Security Hardening, Interned Incremental IR, .awbin & 2026 Anti-Poisoning / Cognitive Frontier"
+    );
+    println!("{}", "-".repeat(84));
+    println!(
+        "  LSP/CSRF/SSRF/MCP Sandbox:  {} | Interned Incr Lex ({} µs):   {} | .awbin ({:.2}x JSON)+SHA256:  {}",
+        t40.protocol_hardening_lsp_csrf_ssrf_mcp_timeout_ok,
+        t40.incremental_lexical_sync_us,
+        t40.incremental_interned_lexical_speed_and_parity_ok,
+        t40.awbin_vs_json_size_ratio,
+        t40.awbin_binary_store_compression_tamper_and_canvas_ok
+    );
+    println!(
+        "  Taint+Anti-FARMA PoEM+MIND: {} | StateMem+Kumiho Prospective: {} | JAM JIT + MemSkill Pareto:  {}",
+        t40.anti_poisoning_taint_poem_and_mind_ok,
+        t40.statemem_live_propagation_and_kumiho_prospective_ok,
+        t40.jam_jit_fallback_and_memskill_pareto_evolution_ok
     );
 }

@@ -32,30 +32,34 @@ use crate::evolve::{
     AbEvalConfig, AbEvalReport, AutoTuneConfig, AutoTuneReport, CrossPageCompileReport,
     CurationReport, DialecticSyncReport, DreamConfig, DreamReport, DriftConfig, DriftReport,
     EdgeFeedbackReport, EnvelopeVerificationReport, EpisodeFeedback, EvalCase, EvalSuiteReport,
-    EvolutionEvalCase, EvolutionTarget, ExternalDatasetReport, ExternalQaCase,
+    EvolutionEvalCase, EvolutionTarget, ExecutionReceipt, ExternalDatasetReport, ExternalQaCase,
     ExternalQaEvalReport, FaithfulnessReport, FeedbackSummary, FileBackOutcome, FileBackRequest,
-    FrozenSessionSnapshot, GateDecision, GeneratedTestset, GepaConfig, GepaEvolutionReport,
-    GovernanceRegistry, GraphShapePolicy, InstinctConfig, InstinctDecayReport,
-    InstinctEvolveReport, InstinctObservationOutcome, LedgerActionOutcome, LifecycleConfig,
-    LifecycleReport, LintConfig, LintReport, LiveAbConfig, LiveAbReport, LiveAbTask,
-    MemTaskScheduler, MetaTuneReport, NudgeConfig, PairedObservation, PlaybookDelta,
-    PreferenceOutcome, PrefetchPlan, PrivacyConfig, RagasEvalInput, RagasEvalReport, ReplayCase,
-    SanitizedText, ScheduledTaskKind, SchedulerConfig, ShapeValidationReport, ShieldReport,
-    SkillEvalCase, SkillFactoryConfig, SkillFactoryReport, SkillLifecycleReport, SkillOptConfig,
-    SkillOptReport, SkillPatch, SkillPublicationEnvelope, SleepCycleConfig, SleepCycleReport,
-    TaskDispatchReport, TaskPriority, TestsetGenConfig, TurnObservation, TurnReviewReport,
-    apply_edge_feedback_weights, approve_pending_mutation, attach_drift_edges, auto_tune_corpus,
-    compile_source_into_wiki, curate_node_playbook, decay_and_prune_instincts,
-    detect_doc_code_drift, enforce_shield_quarantine, evaluate_external_qa, evaluate_paired_ab,
-    evaluate_ragas, evolve_instincts_to_skills, evolve_skill_from_traces, evolve_target_gepa,
+    ForgedReasoningVerdict, FrozenSessionSnapshot, GateDecision, GeneratedTestset, GepaConfig,
+    GepaEvolutionReport, GovernanceRegistry, GraphShapePolicy, InstinctConfig, InstinctDecayReport,
+    InstinctEvolveReport, InstinctObservationOutcome, JitRetrieveConfig, JitRetrieveResult,
+    LedgerActionOutcome, LifecycleConfig, LifecycleReport, LintConfig, LintReport, LiveAbConfig,
+    LiveAbReport, LiveAbTask, MemSkillEvalCase, MemSkillEvolutionReport, MemTaskScheduler,
+    MetaTuneReport, MindConfig, MindScreenReport, NudgeConfig, PairedObservation, PlaybookDelta,
+    PreferenceOutcome, PrefetchPlan, PrivacyConfig, ProspectiveIndexReport, RagasEvalInput,
+    RagasEvalReport, ReplayCase, SanitizedText, ScheduledTaskKind, SchedulerConfig,
+    ShapeValidationReport, ShieldReport, SkillEvalCase, SkillFactoryConfig, SkillFactoryReport,
+    SkillLifecycleReport, SkillOptConfig, SkillOptReport, SkillPatch, SkillPublicationEnvelope,
+    SleepCycleConfig, SleepCycleReport, StatePropagationReport, TaskDispatchReport, TaskPriority,
+    TestsetGenConfig, TurnObservation, TurnReviewReport, apply_edge_feedback_weights,
+    apply_prospective_indexing, approve_pending_mutation, attach_drift_edges,
+    attach_receipt_to_node, audit_forged_reasoning, auto_tune_corpus, compile_source_into_wiki,
+    curate_node_playbook, decay_and_prune_instincts, detect_doc_code_drift,
+    enforce_shield_quarantine, evaluate_external_qa, evaluate_paired_ab, evaluate_ragas,
+    evolve_instincts_to_skills, evolve_memory_policy, evolve_skill_from_traces, evolve_target_gepa,
     faithfulness_critic, file_back_synthesis, generate_eval_testset, ingest_locomo_json,
-    ingest_longmemeval_jsonl, meta_tune_weights, mine_eval_cases_from_episodes, observe_instinct,
-    optimize_skill_text, predict_next_turn, prefetch_and_pin_hot_block, record_episode_feedback,
+    ingest_longmemeval_jsonl, issue_execution_receipt, jit_retrieve_or_fallback, meta_tune_weights,
+    mine_eval_cases_from_episodes, observe_instinct, optimize_skill_text, predict_next_turn,
+    prefetch_and_pin_hot_block, propagate_supersession_dependencies, record_episode_feedback,
     reject_pending_mutation, review_turn_and_nudge, rollback_mutation, run_dream_cycle,
     run_eval_suite, run_live_ab_suite, run_memory_lifecycle, run_sleep_cycle, run_structural_lint,
-    sanitize_for_memory, sanitize_node_draft, scan_store_security, sweep_stale_skills,
-    sync_dialectic_blocks, synthesize_domain_skill, validate_and_promote_candidates,
-    validate_graph_shape,
+    sanitize_for_memory, sanitize_node_draft, scan_store_security, screen_retrieved_with_mind,
+    sweep_stale_skills, sync_dialectic_blocks, synthesize_domain_skill,
+    validate_and_promote_candidates, validate_graph_shape, verify_execution_receipt,
 };
 use crate::graph::{
     ArchitectureTopology, BranchDiffReport, BranchInfo, BranchMergeReport, ChartAskResult,
@@ -83,19 +87,19 @@ use crate::ingest::{
 };
 use crate::io::{
     AdoptReport, AgentFileConfig, AgentFileExport, AgentFileImportReport, AgentFileInspection,
-    AttestedComputationReceipt, CompileWikiReport, DoxCompileReport, DoxComplianceReport,
-    DoxResolution, Ed25519Keypair, ExtractReport, HarvestReport, InlineReport, MemCubeExportConfig,
-    MemCubeExportReport, MemCubeMetadata, MemCubeMountReport, MemFsConfig, MemFsPullReport,
-    MemFsPushReport, MemoryEventBus, MemoryEventKind, NormalizeReport, OkfExportReport,
-    OkfImportReport, OkfTrustAuditEntry, OkfTrustTier, OkfValidationReport, ProxyStats,
-    RollbackReport, SessionCommitReport, SessionTurnInput, SkillPackageConfig, SkillPackageReport,
-    SquashConfig, SquashReport, StagedFile, StagedProposalManifest, StaticSiteReport,
-    WalCompactionReport, WalOp, WalReplayReport, WalStatus, WatchConfig, WatchState,
-    WatchTickReport, WikiVerbosity, apply_okf_agent_edit_downgrade, attest_node_computation,
-    audit_okf_trust, commit_session, export_agent_file, export_graph_dot,
+    AttestedComputationReceipt, BinarySnapshotInfo, CompileWikiReport, DoxCompileReport,
+    DoxComplianceReport, DoxResolution, Ed25519Keypair, ExtractReport, HarvestReport, InlineReport,
+    MemCubeExportConfig, MemCubeExportReport, MemCubeMetadata, MemCubeMountReport, MemFsConfig,
+    MemFsPullReport, MemFsPushReport, MemoryEventBus, MemoryEventKind, NormalizeReport,
+    OkfExportReport, OkfImportReport, OkfTrustAuditEntry, OkfTrustTier, OkfValidationReport,
+    ProxyStats, RollbackReport, SessionCommitReport, SessionTurnInput, SkillPackageConfig,
+    SkillPackageReport, SquashConfig, SquashReport, StagedFile, StagedProposalManifest,
+    StaticSiteReport, WalCompactionReport, WalOp, WalReplayReport, WalStatus, WatchConfig,
+    WatchState, WatchTickReport, WikiVerbosity, apply_okf_agent_edit_downgrade,
+    attest_node_computation, audit_okf_trust, commit_session, export_agent_file, export_graph_dot,
     export_okf_bundle_with_viz, extract_section_to_file, import_agent_file, inline_markdown_link,
-    inspect_agent_file, memfs_pull, memfs_push, normalize_markdown_workspace,
-    render_memfs_system_prompt, squash_node_graph, write_agent_file,
+    inspect_agent_file, load_binary_snapshot, memfs_pull, memfs_push, normalize_markdown_workspace,
+    render_memfs_system_prompt, save_binary_snapshot, squash_node_graph, write_agent_file,
 };
 use crate::model::{
     BiTemporal, BlockEditOp, BlockEditOutcome, CoreMemoryBlock, EdgeId, EdgeKind, NodeDraft,
@@ -2412,6 +2416,122 @@ impl AgentWiki {
         now: Timestamp,
     ) -> Result<SkillFactoryReport> {
         synthesize_domain_skill(&mut self.store, topic_or_nodeset, skill_title, cfg, now)
+    }
+
+    /// Saves the complete wiki (`HypergraphStore`, `SyncManifest`, and active `WorkingCanvas`es)
+    /// into a compact, string-interned, SHA-256-checksummed `.awbin` binary snapshot.
+    pub fn save_binary(&self, path: impl AsRef<Path>) -> Result<BinarySnapshotInfo> {
+        save_binary_snapshot(
+            &self.store,
+            &self.sync_manifest,
+            &self.working_canvases,
+            path,
+        )
+    }
+
+    /// Loads an [`AgentWiki`] from a SHA-256-checksummed `.awbin` binary snapshot (rejecting
+    /// truncated or tampered files before deserialization).
+    pub fn load_binary(path: impl AsRef<Path>) -> Result<Self> {
+        let (store, sync_manifest, working_canvases, _info) = load_binary_snapshot(path)?;
+        Ok(Self {
+            store,
+            engine: RetrievalEngine::default(),
+            sync_manifest,
+            ccr: CcrCache::new(),
+            events: MemoryEventBus::new(),
+            task_scheduler: MemTaskScheduler::new(),
+            proxy_stats: ProxyStats::default(),
+            working_canvases,
+        })
+    }
+
+    /// Issues an RFC 8032 `Ed25519`-signed, RFC 6962 Merkle-logged `PoEM` [`ExecutionReceipt`].
+    pub fn issue_execution_receipt(
+        &mut self,
+        tool_name: &str,
+        command: &str,
+        output: &str,
+        exit_code: i32,
+        keypair: &Ed25519Keypair,
+        now: Timestamp,
+    ) -> ExecutionReceipt {
+        issue_execution_receipt(
+            &mut self.store,
+            tool_name,
+            command,
+            output,
+            exit_code,
+            keypair,
+            now,
+        )
+    }
+
+    /// Attaches an issued `PoEM` receipt ID to `node_id`.
+    pub fn attach_execution_receipt(&mut self, node_id: NodeId, receipt_id: &str) -> bool {
+        attach_receipt_to_node(&mut self.store, node_id, receipt_id)
+    }
+
+    /// Verifies a `PoEM` [`ExecutionReceipt`]'s Ed25519 signature and RFC 6962 Merkle inclusion proof.
+    #[must_use]
+    pub fn verify_execution_receipt(&self, receipt: &ExecutionReceipt) -> bool {
+        verify_execution_receipt(&self.store, receipt)
+    }
+
+    /// Audits `node_id` for **Forged Reasoning Attacks (`FARMA`)**.
+    #[must_use]
+    pub fn audit_forged_reasoning(&self, node_id: NodeId) -> Option<ForgedReasoningVerdict> {
+        audit_forged_reasoning(&self.store, node_id)
+    }
+
+    /// Screens candidate retrieved `node_ids` against `root_intent` using **`MIND`** intent-aware
+    /// memory injection defense + `FARMA` receipt verification.
+    #[must_use]
+    pub fn screen_retrieved_with_mind(
+        &self,
+        root_intent: &str,
+        node_ids: &[NodeId],
+        cfg: &MindConfig,
+    ) -> MindScreenReport {
+        screen_retrieved_with_mind(&self.store, root_intent, node_ids, cfg)
+    }
+
+    /// Propagates supersession of `old_node_id` by `new_node_id` along downstream dependency chains (`StateMem`).
+    pub fn propagate_supersession_dependencies(
+        &mut self,
+        old_node_id: NodeId,
+        new_node_id: NodeId,
+        max_depth: usize,
+    ) -> StatePropagationReport {
+        propagate_supersession_dependencies(&mut self.store, old_node_id, new_node_id, max_depth)
+    }
+
+    /// Enriches `node_id` with future-scenario triggers (`Kumiho` Prospective Indexing).
+    pub fn apply_prospective_indexing(
+        &mut self,
+        node_id: NodeId,
+        max_triggers: usize,
+    ) -> Result<ProspectiveIndexReport> {
+        apply_prospective_indexing(&mut self.store, node_id, max_triggers)
+    }
+
+    /// Runs hybrid AOT + Just-In-Time (`JAM`) retrieval with `PageIndexForest` + `CCR` fallback.
+    pub fn jit_retrieve(
+        &mut self,
+        query: &str,
+        cfg: &JitRetrieveConfig,
+        now: Timestamp,
+    ) -> JitRetrieveResult {
+        jit_retrieve_or_fallback(self, query, cfg, now)
+    }
+
+    /// Evolves a domain-specific **`MemSkill`** memory-management policy behind a held-out Pareto gate.
+    pub fn evolve_memory_policy(
+        &mut self,
+        domain: &str,
+        eval_cases: &[MemSkillEvalCase],
+        now: Timestamp,
+    ) -> Result<MemSkillEvolutionReport> {
+        evolve_memory_policy(self, domain, eval_cases, now)
     }
 }
 

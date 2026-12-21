@@ -167,7 +167,8 @@ pub fn run_memory_lifecycle(
                 }
             }
             MemoryTier::LongTermL2 => {
-                if (effective_accesses >= cfg.promote_l2_to_l3_min_accesses || node.immutable)
+                if crate::evolve::can_channel_promote_to_l3(&node)
+                    && (effective_accesses >= cfg.promote_l2_to_l3_min_accesses || node.immutable)
                     && belief >= cfg.promote_l2_to_l3_min_belief
                 {
                     if let Some(m) = store.node_mut(nid) {

@@ -318,18 +318,31 @@ pub fn parse_live_ab_manifest_json(raw: &str) -> Result<Vec<LiveAbTask>> {
     Ok(tasks)
 }
 
+/// Default wall-clock timeout per arm execution (`180 s`).
+pub const DEFAULT_LIVE_AB_TIMEOUT_MS: u64 = 180_000;
+
 /// Runs paired subprocess A/B evaluation across `tasks` and computes statistical significance.
 pub fn run_live_ab_suite(tasks: &[LiveAbTask], cfg: &LiveAbConfig) -> Result<LiveAbReport> {
+    run_live_ab_suite_with_timeout(tasks, cfg, DEFAULT_LIVE_AB_TIMEOUT_MS)
+}
+
+/// Runs paired subprocess A/B evaluation enforcing a hard per-arm wall-clock timeout (`timeout_ms`).
+pub fn run_live_ab_suite_with_timeout(
+    tasks: &[LiveAbTask],
+    cfg: &LiveAbConfig,
+    timeout_ms: u64,
+) -> Result<LiveAbReport> {
     let mut results = Vec::with_capacity(tasks.len());
     let mut paired_obs = Vec::with_capacity(tasks.len());
     let mut total_tokens_a = 0_usize;
     let mut total_tokens_b = 0_usize;
     let mut total_lat_a = 0.0_f64;
     let mut total_lat_b = 0.0_f64;
+    let timeout = std::time::Duration::from_millis(timeout_ms.max(50));
 
     for task in tasks {
-        let arm_a = execute_arm(&cfg.cmd_a, "A", task, cfg.working_dir.as_deref())?;
-        let arm_b = execute_arm(&cfg.cmd_b, "B", task, cfg.working_dir.as_deref())?;
+        let arm_a = execute_arm(&cfg.cmd_a, "A", task, cfg.working_dir.as_deref(), timeout)?;
+        let arm_b = execute_arm(&cfg.cmd_b, "B", task, cfg.working_dir.as_deref(), timeout)?;
 
         total_tokens_a += arm_a.tokens_estimated;
         total_tokens_b += arm_b.tokens_estimated;
@@ -374,7 +387,9 @@ fn execute_arm(
     arm_label: &str,
     task: &LiveAbTask,
     working_dir: Option<&std::path::Path>,
+    timeout: std::time::Duration,
 ) -> Result<ArmOutcome> {
+    use std::io::Read as _;
     let expanded = cmd_template
         .replace("{prompt}", &shell_single_quote(&task.prompt))
         .replace("{task_id}", &shell_single_quote(&task.id));
@@ -398,12 +413,33 @@ fn execute_arm(
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(task.prompt.as_bytes());
     }
-    let output = child.wait_with_output()?;
+    let mut timed_out = false;
+    let exit_code = loop {
+        if let Some(status) = child.try_wait()? {
+            break status.code().unwrap_or(-1);
+        }
+        if t0.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            timed_out = true;
+            break -1;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
     let latency_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
-    let exit_code = output.status.code().unwrap_or(-1);
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    if timed_out {
+        stderr = format!("arm timed out after {}ms", timeout.as_millis());
+    } else {
+        if let Some(mut s) = child.stdout.take() {
+            let _ = s.read_to_string(&mut stdout);
+        }
+        if let Some(mut s) = child.stderr.take() {
+            let _ = s.read_to_string(&mut stderr);
+        }
+    }
     let tokens_estimated = extract_reported_tokens(&stdout)
         .or_else(|| extract_reported_tokens(&stderr))
         .unwrap_or_else(|| estimate_tokens(&task.prompt) + estimate_tokens(&stdout));

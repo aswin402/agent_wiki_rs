@@ -14,15 +14,22 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::error::Result;
+use crate::error::{Result, WikiError};
 use crate::graph::{HypergraphStore, is_node_set_anchor, node_sets_of};
 use crate::io::json::JsonValue;
 use crate::io::okf::{derive_okf_trust_tier, okf_freshness_factor};
 use crate::model::{Node, NodeStatus, Timestamp};
+
+/// Hard maximum LSP message body size (`16 MiB`) preventing `Content-Length` OOM `DoS`.
+pub const MAX_LSP_CONTENT_LENGTH: usize = 16 * 1024 * 1024;
+/// Hard maximum header count per LSP frame.
+pub const MAX_LSP_HEADERS: usize = 64;
+/// Hard maximum byte length of a single LSP header line (`8 KiB`).
+pub const MAX_LSP_HEADER_LINE_BYTES: usize = 8 * 1024;
 
 /// Stateful in-memory LSP 3.17 protocol session (also directly callable in deterministic tests!).
 #[derive(Debug, Clone)]
@@ -284,24 +291,47 @@ pub fn run_lsp_stdio(store: &HypergraphStore, workspace_root: impl Into<PathBuf>
     Ok(())
 }
 
-/// Reads a single `Content-Length`-framed LSP JSON-RPC payload from `reader`.
+/// Reads a single `Content-Length`-framed LSP JSON-RPC payload from `reader` with strict
+/// `DoS` bounds ([`MAX_LSP_CONTENT_LENGTH`], [`MAX_LSP_HEADERS`], [`MAX_LSP_HEADER_LINE_BYTES`]).
 pub fn read_lsp_message<R: BufRead>(reader: &mut R) -> Result<Option<String>> {
     let mut content_length: Option<usize> = None;
+    let mut header_count = 0_usize;
     let mut header = String::new();
     loop {
         header.clear();
-        let n = reader.read_line(&mut header)?;
+        let n = reader
+            .by_ref()
+            .take((MAX_LSP_HEADER_LINE_BYTES + 1) as u64)
+            .read_line(&mut header)?;
         if n == 0 {
             return Ok(None);
+        }
+        if n > MAX_LSP_HEADER_LINE_BYTES {
+            return Err(WikiError::InvalidInput(format!(
+                "LSP header line exceeds {MAX_LSP_HEADER_LINE_BYTES} byte limit"
+            )));
         }
         let trimmed = header.trim();
         if trimmed.is_empty() {
             break;
         }
+        header_count += 1;
+        if header_count > MAX_LSP_HEADERS {
+            return Err(WikiError::InvalidInput(format!(
+                "LSP header count exceeds {MAX_LSP_HEADERS} limit"
+            )));
+        }
         if let Some((k, v)) = trimmed.split_once(':')
             && k.trim().eq_ignore_ascii_case("Content-Length")
-            && let Ok(len) = v.trim().parse::<usize>()
         {
+            let len = v.trim().parse::<usize>().map_err(|_| {
+                WikiError::InvalidInput("invalid LSP Content-Length header".to_string())
+            })?;
+            if len > MAX_LSP_CONTENT_LENGTH {
+                return Err(WikiError::InvalidInput(format!(
+                    "LSP Content-Length {len} exceeds {MAX_LSP_CONTENT_LENGTH} byte limit"
+                )));
+            }
             content_length = Some(len);
         }
     }
@@ -750,5 +780,10 @@ mod tests {
         let mut cursor = std::io::Cursor::new(wire);
         let decoded = read_lsp_message(&mut cursor).expect("read").expect("msg");
         assert!(decoded.contains("docs/wal.md"));
+
+        // Oversized Content-Length must be rejected BEFORE allocation!
+        let oom_attack = b"Content-Length: 999999999999\r\n\r\n{}";
+        let mut bad_cur = std::io::Cursor::new(oom_attack.as_slice());
+        assert!(read_lsp_message(&mut bad_cur).is_err());
     }
 }

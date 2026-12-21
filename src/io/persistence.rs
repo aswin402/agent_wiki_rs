@@ -7,8 +7,8 @@ use std::path::Path;
 
 use crate::error::{Result, WikiError};
 use crate::evolve::{
-    ApprovalStatus, GovernanceRegistry, Instinct, InstinctScope, MutationRecord, MutationTarget,
-    PreferenceEntry, RejectedEdit,
+    ApprovalStatus, ExecutionReceipt, GovernanceRegistry, Instinct, InstinctScope, MutationRecord,
+    MutationTarget, PreferenceEntry, RejectedEdit,
 };
 use crate::graph::{
     BranchSnapshot, ChartRegistry, CoAccessTracker, CorpusProfile, EpisodeOutcome, EpisodeRecord,
@@ -29,12 +29,9 @@ pub fn save_snapshot(store: &HypergraphStore, path: impl AsRef<Path>) -> Result<
     save_full_snapshot(store, &SyncManifest::default(), path)
 }
 
-/// Saves `store` and `manifest` losslessly to a deterministic JSON snapshot file.
-pub fn save_full_snapshot(
-    store: &HypergraphStore,
-    manifest: &SyncManifest,
-    path: impl AsRef<Path>,
-) -> Result<()> {
+/// Encodes `store` and `manifest` into the canonical deterministic [`JsonValue`] tree.
+#[must_use]
+pub fn encode_full_snapshot_json(store: &HypergraphStore, manifest: &SyncManifest) -> JsonValue {
     let nodes: Vec<JsonValue> = store
         .nodes()
         .map(|n| {
@@ -538,7 +535,7 @@ pub fn save_full_snapshot(
     );
 
     let mut root_fields = vec![
-        ("schema_version", JsonValue::Number(12.0)),
+        ("schema_version", JsonValue::Number(13.0)),
         ("nodes", JsonValue::Array(nodes)),
         ("edges", JsonValue::Array(edges)),
         ("episodes", JsonValue::Array(episodes)),
@@ -606,7 +603,24 @@ pub fn save_full_snapshot(
     if !store.teams().is_empty() {
         root_fields.push(("teams", store.teams().to_json()));
     }
-    let root = JsonValue::object(root_fields);
+    if !store.execution_receipts().is_empty() {
+        let receipts_arr: Vec<JsonValue> = store
+            .execution_receipts()
+            .values()
+            .map(ExecutionReceipt::to_json)
+            .collect();
+        root_fields.push(("execution_receipts", JsonValue::Array(receipts_arr)));
+    }
+    JsonValue::object(root_fields)
+}
+
+/// Saves `store` and `manifest` losslessly to a deterministic JSON snapshot file.
+pub fn save_full_snapshot(
+    store: &HypergraphStore,
+    manifest: &SyncManifest,
+    path: impl AsRef<Path>,
+) -> Result<()> {
+    let root = encode_full_snapshot_json(store, manifest);
 
     let target = path.as_ref();
     if let Some(parent) = target.parent()
@@ -638,6 +652,11 @@ pub fn load_snapshot(path: impl AsRef<Path>) -> Result<HypergraphStore> {
 pub fn load_full_snapshot(path: impl AsRef<Path>) -> Result<(HypergraphStore, SyncManifest)> {
     let raw = fs::read_to_string(path)?;
     let root = JsonValue::parse(&raw)?;
+    decode_full_snapshot_json(&root)
+}
+
+/// Decodes a canonical snapshot [`JsonValue`] tree into `(HypergraphStore, SyncManifest)`.
+pub fn decode_full_snapshot_json(root: &JsonValue) -> Result<(HypergraphStore, SyncManifest)> {
     let mut store = HypergraphStore::new();
     let mut manifest = SyncManifest::default();
     let mut id_map: BTreeMap<u64, NodeId> = BTreeMap::new();
@@ -1405,6 +1424,17 @@ pub fn load_full_snapshot(path: impl AsRef<Path>) -> Result<(HypergraphStore, Sy
         }
         if !teams.is_empty() {
             store.set_teams(teams);
+        }
+    }
+
+    if let Some(arr) = root
+        .field("execution_receipts")
+        .and_then(JsonValue::as_array)
+    {
+        for item in arr {
+            if let Some(rec) = ExecutionReceipt::from_json(item) {
+                store.record_execution_receipt(rec);
+            }
         }
     }
 

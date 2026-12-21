@@ -7,19 +7,20 @@
 //! JSON API endpoints (`/api/stats`, `/api/search`, `/api/pack`, `/api/research`, `/api/lint`, `/api/graph`).
 
 use std::fmt::Write as _;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::AgentWiki;
 use crate::error::Result;
 use crate::evolve::{
-    AutoTuneConfig, DriftConfig, GraphShapePolicy, LifecycleConfig, LintConfig, PrivacyConfig,
-    SkillFactoryConfig, TestsetGenConfig,
+    AutoTuneConfig, DriftConfig, GraphShapePolicy, JitRetrieveConfig, LifecycleConfig, LintConfig,
+    MemSkillEvalCase, MindConfig, PrivacyConfig, SkillFactoryConfig, TestsetGenConfig,
 };
 use crate::graph::{CommunityConfig, MemifyConfig, StackGraphIndex};
 use crate::ingest::{CstKind, MemReadConfig};
-use crate::io::crypto_log::hash_to_hex;
+use crate::io::crypto_log::{hash_to_hex, sha256};
 use crate::io::dox::lint_store_dox_contracts;
 use crate::io::json::JsonValue;
 use crate::io::mermaid::{
@@ -77,10 +78,76 @@ impl HttpResponse {
     }
 }
 
+/// Hard maximum header line size (`8 KiB`) on localhost HTTP viewer requests.
+const MAX_WEB_HEADER_LINE_BYTES: usize = 8 * 1024;
+
+/// Returns `true` when `host` is a valid loopback host (`127.0.0.1`, `localhost`, or `[::1]`
+/// with optional `:port`), blocking DNS-rebinding attacks against the local viewer.
+#[must_use]
+pub fn is_allowed_local_host(host: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    if h.is_empty() {
+        return false;
+    }
+    if let Some(rest) = h.strip_prefix("[::1]") {
+        return rest.is_empty()
+            || rest
+                .strip_prefix(':')
+                .is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+    }
+    let (name, port) = h
+        .split_once(':')
+        .map_or((h.as_str(), None), |(n, p)| (n, Some(p)));
+    let valid_port = port.is_none_or(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+    valid_port && matches!(name, "127.0.0.1" | "localhost")
+}
+
+/// Returns `true` for Web API routes that mutate hypergraph state and therefore require
+/// `POST` + `X-AgentWiki-Token` CSRF authorization over live sockets.
+#[must_use]
+pub fn is_mutating_api_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/mem-read" | "/api/memify" | "/api/lifecycle" | "/api/skill-factory" | "/api/memskill"
+    )
+}
+
+/// Constant-time byte slice equality check for CSRF token verification.
+#[must_use]
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0_u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Generates a per-session hex CSRF token using SHA-256 over process/time/monotonic entropy.
+#[must_use]
+pub fn generate_session_csrf_token() -> String {
+    static CSRF_COUNTER: AtomicU64 = AtomicU64::new(1);
+    let seq = CSRF_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let pid = std::process::id();
+    let seed = format!("agent-wiki-csrf:{pid}:{nanos}:{seq}");
+    let digest = sha256(seed.as_bytes());
+    hash_to_hex(&digest)[..32].to_string()
+}
+
 /// Starts a blocking localhost HTTP/1.1 viewer serving `wiki` on `bind_addr` (e.g. `"127.0.0.1:7878"`).
+///
+/// Enforces loopback `Host` validation (DNS-rebinding defense) and requires `POST` +
+/// `X-AgentWiki-Token` CSRF header on all state-mutating API endpoints.
 pub fn serve_web_ui(wiki: &mut AgentWiki, bind_addr: &str) -> Result<()> {
     let listener = TcpListener::bind(bind_addr)?;
+    let csrf_token = generate_session_csrf_token();
     println!("AgentWiki Web Viewer listening on http://{bind_addr}");
+    println!("  CSRF Token (X-AgentWiki-Token for POST mutations): {csrf_token}");
     println!("  Views: /  /graph  /lint  /log  /node/<id>");
     println!(
         "  API:   /api/stats  /api/search?q=...  /api/pack?q=...  /api/graph-rag?q=...  /api/communities  /api/sessions?q=...  /api/research?q=...  /api/lint  /api/graph"
@@ -93,20 +160,39 @@ pub fn serve_web_ui(wiki: &mut AgentWiki, bind_addr: &str) -> Result<()> {
         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
-        let request_line = {
+        let (request_line, host_hdr, token_hdr) = {
             let mut reader = BufReader::new(&stream);
             let mut line = String::new();
-            if reader.read_line(&mut line).is_err() || line.is_empty() {
+            let line_n = reader
+                .by_ref()
+                .take((MAX_WEB_HEADER_LINE_BYTES + 1) as u64)
+                .read_line(&mut line)
+                .unwrap_or(0);
+            if line_n == 0 || line_n > MAX_WEB_HEADER_LINE_BYTES {
                 continue;
             }
-            // Drain headers up to CRLF (bounded to prevent slowloris/oversized headers).
+            let mut host_hdr: Option<String> = None;
+            let mut token_hdr: Option<String> = None;
             for _ in 0..64 {
                 let mut hdr = String::new();
-                if reader.read_line(&mut hdr).is_err() || hdr.trim().is_empty() {
+                let n = reader
+                    .by_ref()
+                    .take((MAX_WEB_HEADER_LINE_BYTES + 1) as u64)
+                    .read_line(&mut hdr)
+                    .unwrap_or(0);
+                if n == 0 || n > MAX_WEB_HEADER_LINE_BYTES || hdr.trim().is_empty() {
                     break;
                 }
+                if let Some((k, v)) = hdr.split_once(':') {
+                    let kl = k.trim();
+                    if kl.eq_ignore_ascii_case("host") {
+                        host_hdr = Some(v.trim().to_string());
+                    } else if kl.eq_ignore_ascii_case("x-agentwiki-token") {
+                        token_hdr = Some(v.trim().to_string());
+                    }
+                }
             }
-            line
+            (line, host_hdr, token_hdr)
         };
 
         let mut parts = request_line.split_whitespace();
@@ -118,9 +204,17 @@ pub fn serve_web_ui(wiki: &mut AgentWiki, bind_addr: &str) -> Result<()> {
                 .map_or(0, |d| d.as_secs()),
         );
 
-        let resp = handle_http_request(wiki, method, raw_path, now);
+        let resp = handle_http_request_secured(
+            wiki,
+            method,
+            raw_path,
+            host_hdr.as_deref(),
+            token_hdr.as_deref(),
+            &csrf_token,
+            now,
+        );
         let header = format!(
-            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n",
             resp.status,
             resp.reason,
             resp.content_type,
@@ -133,6 +227,54 @@ pub fn serve_web_ui(wiki: &mut AgentWiki, bind_addr: &str) -> Result<()> {
     Ok(())
 }
 
+/// Hardened HTTP router enforcing loopback `Host` header validation (DNS-rebinding defense)
+/// and requiring `POST` + constant-time `X-AgentWiki-Token` verification on all mutating routes.
+pub fn handle_http_request_secured(
+    wiki: &mut AgentWiki,
+    method: &str,
+    raw_path: &str,
+    host_header: Option<&str>,
+    token_header: Option<&str>,
+    expected_token: &str,
+    now: Timestamp,
+) -> HttpResponse {
+    if let Some(host) = host_header
+        && !is_allowed_local_host(host)
+    {
+        return HttpResponse {
+            status: 403,
+            reason: "Forbidden",
+            content_type: "application/json; charset=utf-8",
+            body: r#"{"error":"disallowed Host header (loopback only)"}"#.to_string(),
+        };
+    }
+    let path = raw_path.split_once('?').map_or(raw_path, |(p, _)| p);
+    if is_mutating_api_path(path) {
+        if method != "POST" {
+            return HttpResponse {
+                status: 405,
+                reason: "Method Not Allowed",
+                content_type: "application/json; charset=utf-8",
+                body: r#"{"error":"mutating API endpoints require POST with X-AgentWiki-Token"}"#
+                    .to_string(),
+            };
+        }
+        let valid_tok = token_header.is_some_and(|t| {
+            !expected_token.is_empty() && constant_time_eq(t.as_bytes(), expected_token.as_bytes())
+        });
+        if !valid_tok {
+            return HttpResponse {
+                status: 403,
+                reason: "Forbidden",
+                content_type: "application/json; charset=utf-8",
+                body: r#"{"error":"missing or invalid X-AgentWiki-Token CSRF header"}"#.to_string(),
+            };
+        }
+        return handle_http_request_inner(wiki, raw_path, now);
+    }
+    handle_http_request(wiki, method, raw_path, now)
+}
+
 /// Pure, socket-free HTTP router for `AgentWiki` views and JSON APIs.
 pub fn handle_http_request(
     wiki: &mut AgentWiki,
@@ -140,15 +282,18 @@ pub fn handle_http_request(
     raw_path: &str,
     now: Timestamp,
 ) -> HttpResponse {
-    if method != "GET" && method != "HEAD" {
+    if method != "GET" && method != "HEAD" && method != "POST" {
         return HttpResponse {
             status: 405,
             reason: "Method Not Allowed",
             content_type: "text/plain; charset=utf-8",
-            body: "Only GET/HEAD requests are supported.".to_string(),
+            body: "Only GET/HEAD/POST requests are supported.".to_string(),
         };
     }
+    handle_http_request_inner(wiki, raw_path, now)
+}
 
+fn handle_http_request_inner(wiki: &mut AgentWiki, raw_path: &str, now: Timestamp) -> HttpResponse {
     let (path, query_str) = raw_path.split_once('?').unwrap_or((raw_path, ""));
 
     match path {
@@ -1946,6 +2091,143 @@ pub fn handle_http_request(
                     "error",
                     JsonValue::String(e.to_string()),
                 )])),
+            }
+        }
+        "/api/poem" => {
+            let receipts: Vec<JsonValue> = wiki
+                .store
+                .execution_receipts()
+                .values()
+                .map(|r| {
+                    JsonValue::object(vec![
+                        ("receipt_id", JsonValue::String(r.receipt_id.clone())),
+                        ("tool_name", JsonValue::String(r.tool_name.clone())),
+                        ("exit_code", JsonValue::Number(f64::from(r.exit_code))),
+                        ("valid", JsonValue::Bool(wiki.verify_execution_receipt(r))),
+                    ])
+                })
+                .collect();
+            let forged: Vec<JsonValue> = wiki
+                .store
+                .nodes()
+                .filter_map(|n| wiki.audit_forged_reasoning(n.id))
+                .filter(|v| v.is_forged_risk)
+                .map(|v| {
+                    JsonValue::object(vec![
+                        ("node_id", JsonValue::String(v.node_id.to_string())),
+                        ("reason", JsonValue::String(v.reason)),
+                    ])
+                })
+                .collect();
+            HttpResponse::json(&JsonValue::object(vec![
+                ("receipts", JsonValue::Array(receipts)),
+                ("forged_risks", JsonValue::Array(forged)),
+            ]))
+        }
+        "/api/mind-guard" => {
+            let intent = query_param(query_str, "intent")
+                .or_else(|| query_param(query_str, "q"))
+                .unwrap_or_default();
+            let top_k = query_param(query_str, "top_k")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(8)
+                .clamp(1, 32);
+            let req = QueryRequest::current(&intent, now).with_top_k(top_k);
+            let hits = wiki.search(&req);
+            let ids: Vec<NodeId> = hits.ranked.into_iter().map(|h| h.node_id).collect();
+            let rep = wiki.screen_retrieved_with_mind(&intent, &ids, &MindConfig::default());
+            HttpResponse::json(&JsonValue::object(vec![
+                (
+                    "allowed",
+                    JsonValue::Array(
+                        rep.allowed_ids
+                            .into_iter()
+                            .map(|id| JsonValue::String(id.to_string()))
+                            .collect(),
+                    ),
+                ),
+                ("farma_blocked", JsonValue::Number(rep.farma_blocked as f64)),
+                (
+                    "hijack_blocked",
+                    JsonValue::Number(rep.hijack_blocked as f64),
+                ),
+                (
+                    "blocked",
+                    JsonValue::Array(
+                        rep.blocked
+                            .into_iter()
+                            .map(|d| {
+                                JsonValue::object(vec![
+                                    ("node_id", JsonValue::String(d.node_id.to_string())),
+                                    ("risk_score", JsonValue::Number(d.risk_score)),
+                                    ("reason", JsonValue::String(d.reason)),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+            ]))
+        }
+        "/api/jit-ask" => {
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let budget = query_param(query_str, "budget")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(1_200)
+                .clamp(120, 16_000);
+            let cfg = JitRetrieveConfig {
+                token_budget: budget,
+                ..JitRetrieveConfig::default()
+            };
+            let res = wiki.jit_retrieve(&q, &cfg, now);
+            HttpResponse::json(&JsonValue::object(vec![
+                ("used_jit_fallback", JsonValue::Bool(res.used_jit_fallback)),
+                ("aot_confidence", JsonValue::Number(res.aot_confidence)),
+                ("aot_hits", JsonValue::Number(res.aot_hits as f64)),
+                ("forest_hits", JsonValue::Number(res.forest_hits as f64)),
+                ("ccr_recovered", JsonValue::Number(res.ccr_recovered as f64)),
+                ("rendered", JsonValue::String(res.rendered)),
+            ]))
+        }
+        "/api/memskill" => {
+            let domain = query_param(query_str, "domain").unwrap_or_else(|| "default".to_string());
+            let q = query_param(query_str, "q").unwrap_or_else(|| "security review".to_string());
+            let expected = query_param(query_str, "expect")
+                .and_then(|s| {
+                    s.strip_prefix('n')
+                        .or_else(|| s.strip_prefix('N'))
+                        .unwrap_or(&s)
+                        .parse::<u64>()
+                        .ok()
+                })
+                .map(NodeId)
+                .or_else(|| wiki.store.nodes().next().map(|n| n.id));
+            if let Some(exp_id) = expected {
+                let case = MemSkillEvalCase {
+                    query: q,
+                    expected_node_id: exp_id,
+                    must_block_ids: Vec::new(),
+                };
+                match wiki.evolve_memory_policy(&domain, &[case], now) {
+                    Ok(rep) => HttpResponse::json(&JsonValue::object(vec![
+                        ("promoted", JsonValue::Bool(rep.promoted)),
+                        ("baseline_score", JsonValue::Number(rep.baseline_score)),
+                        ("evolved_score", JsonValue::Number(rep.evolved_score)),
+                        (
+                            "policy_node_id",
+                            rep.policy_node_id
+                                .map_or(JsonValue::Null, |id| JsonValue::String(id.to_string())),
+                        ),
+                    ])),
+                    Err(e) => HttpResponse::json(&JsonValue::object(vec![(
+                        "error",
+                        JsonValue::String(e.to_string()),
+                    )])),
+                }
+            } else {
+                HttpResponse::json(&JsonValue::object(vec![(
+                    "error",
+                    JsonValue::String("store is empty".to_string()),
+                )]))
             }
         }
         "/api/graph" => {

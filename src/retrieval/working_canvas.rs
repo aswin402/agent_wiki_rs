@@ -451,12 +451,117 @@ impl WorkingCanvas {
                                 ),
                                 ("raw_tokens", JsonValue::Number(n.raw_tokens as f64)),
                                 ("canvas_tokens", JsonValue::Number(n.canvas_tokens as f64)),
+                                ("recorded_at", JsonValue::Number(n.recorded_at.raw() as f64)),
                             ])
                         })
                         .collect(),
                 ),
             ),
+            (
+                "edges",
+                JsonValue::Array(
+                    self.edges
+                        .iter()
+                        .map(|e| {
+                            JsonValue::object(vec![
+                                ("from", JsonValue::String(e.from.clone())),
+                                ("to", JsonValue::String(e.to.clone())),
+                                ("label", JsonValue::String(e.label.clone())),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+            ("next_seq", JsonValue::Number(f64::from(self.next_seq))),
         ])
+    }
+
+    /// Restores a [`WorkingCanvas`] from JSON (used in Schema v13 / `.awbin` persistence).
+    #[must_use]
+    pub fn from_json(v: &JsonValue) -> Option<Self> {
+        let session_id = v.field("session_id")?.as_str()?.to_string();
+        let goal = v
+            .field("goal")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("")
+            .to_string();
+        let mut nodes = Vec::new();
+        if let Some(arr) = v.field("nodes").and_then(JsonValue::as_array) {
+            for item in arr {
+                let Some(id) = item.field("id").and_then(JsonValue::as_str) else {
+                    continue;
+                };
+                nodes.push(CanvasNode {
+                    id: id.to_string(),
+                    kind: CanvasNodeKind::parse_str(
+                        item.field("kind")
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("observation"),
+                    ),
+                    status: CanvasStatus::parse_str(
+                        item.field("status")
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("active"),
+                    ),
+                    summary: item
+                        .field("summary")
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    ccr_key: item
+                        .field("ccr_key")
+                        .and_then(JsonValue::as_str)
+                        .map(ToString::to_string),
+                    linked_node_id: item
+                        .field("linked_node_id")
+                        .and_then(JsonValue::as_u64)
+                        .map(NodeId),
+                    raw_tokens: item
+                        .field("raw_tokens")
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(4) as usize,
+                    canvas_tokens: item
+                        .field("canvas_tokens")
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(4) as usize,
+                    recorded_at: Timestamp::new(
+                        item.field("recorded_at")
+                            .and_then(JsonValue::as_u64)
+                            .unwrap_or(0),
+                    ),
+                });
+            }
+        }
+        let mut edges = Vec::new();
+        if let Some(arr) = v.field("edges").and_then(JsonValue::as_array) {
+            for item in arr {
+                if let (Some(from), Some(to)) = (
+                    item.field("from").and_then(JsonValue::as_str),
+                    item.field("to").and_then(JsonValue::as_str),
+                ) {
+                    edges.push(CanvasEdge {
+                        from: from.to_string(),
+                        to: to.to_string(),
+                        label: item
+                            .field("label")
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("next")
+                            .to_string(),
+                    });
+                }
+            }
+        }
+        let next_seq = v
+            .field("next_seq")
+            .and_then(JsonValue::as_u64)
+            .map_or((nodes.len() + 1) as u32, |n| n as u32);
+        Some(Self {
+            session_id,
+            goal,
+            nodes,
+            edges,
+            next_seq,
+        })
     }
 }
 

@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::error::{Result, WikiError};
-use crate::evolve::{DialecticModel, EvolutionLedger, GovernanceRegistry, Instinct, RejectedEdit};
+use crate::evolve::{
+    DialecticModel, EvolutionLedger, ExecutionReceipt, GovernanceRegistry, Instinct, RejectedEdit,
+};
 use crate::graph::{BranchRegistry, ChartRegistry, CoAccessTracker, ConsolidationQueue};
 use crate::ingest::LineageTrackingTable;
 use crate::model::{
@@ -165,6 +167,12 @@ pub struct HypergraphStore {
     lineage: LineageTrackingTable,
     /// Enterprise Team RBAC (`Owner`/`Admin`/`Member`) & Fixed Asset Bindings (`TencentDB`-inspired).
     teams: TeamRegistry,
+    /// Persisted `PoEM` cryptographic [`ExecutionReceipt`]s keyed by `receipt_id` (`Anti-FARMA`).
+    execution_receipts: BTreeMap<String, ExecutionReceipt>,
+    /// Bounded ring of recent `(revision, NodeId)` node mutations enabling `O(delta)` incremental index sync.
+    dirty_node_log: Vec<(u64, NodeId)>,
+    /// Minimum revision strictly covered by `dirty_node_log`; older revisions trigger a full rebuild.
+    dirty_log_floor_rev: u64,
     /// Monotonic revision counter bumped on mutations (used for index invalidation).
     revision: u64,
 }
@@ -228,8 +236,42 @@ impl HypergraphStore {
 
     /// Returns a mutable reference to a node by ID and bumps revision.
     pub fn node_mut(&mut self, id: NodeId) -> Option<&mut Node> {
-        self.revision = self.revision.saturating_add(1);
-        self.nodes.get_mut(&id)
+        if self.nodes.contains_key(&id) {
+            self.revision = self.revision.saturating_add(1);
+            self.record_dirty_node(id);
+            self.nodes.get_mut(&id)
+        } else {
+            None
+        }
+    }
+
+    /// Returns the deduplicated list of `NodeId`s mutated strictly after `since_rev`, or `None`
+    /// if the bounded dirty ring overflowed / a bulk reset occurred (signaling a full rebuild).
+    #[must_use]
+    pub fn dirty_nodes_since(&self, since_rev: u64) -> Option<Vec<NodeId>> {
+        if since_rev == 0 || since_rev < self.dirty_log_floor_rev {
+            return None;
+        }
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        for &(rev, nid) in &self.dirty_node_log {
+            if rev > since_rev && seen.insert(nid) {
+                out.push(nid);
+            }
+        }
+        Some(out)
+    }
+
+    fn record_dirty_node(&mut self, id: NodeId) {
+        const MAX_DIRTY_LOG: usize = 128;
+        self.dirty_node_log.push((self.revision, id));
+        if self.dirty_node_log.len() > MAX_DIRTY_LOG {
+            let excess = self.dirty_node_log.len() - MAX_DIRTY_LOG;
+            if let Some(&(dropped_rev, _)) = self.dirty_node_log.get(excess.saturating_sub(1)) {
+                self.dirty_log_floor_rev = self.dirty_log_floor_rev.max(dropped_rev);
+            }
+            self.dirty_node_log.drain(0..excess);
+        }
     }
 
     /// Returns a hyperedge by ID.
@@ -596,6 +638,7 @@ impl HypergraphStore {
         self.nodes.insert(id, node);
         self.incidence.entry(id).or_default();
         self.revision = self.revision.saturating_add(1);
+        self.record_dirty_node(id);
         id
     }
 
@@ -872,6 +915,8 @@ impl HypergraphStore {
             }
         }
         self.revision = self.revision.saturating_add(1);
+        self.dirty_node_log.clear();
+        self.dirty_log_floor_rev = self.revision;
     }
 
     /// Returns a read-only reference to the PMI-normalized [`CoAccessTracker`].
@@ -976,6 +1021,25 @@ impl HypergraphStore {
     /// Replaces the persisted [`TeamRegistry`] (e.g. during Schema v12 restore).
     pub fn set_teams(&mut self, teams: TeamRegistry) {
         self.teams = teams;
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    /// Returns all persisted `PoEM` cryptographic [`ExecutionReceipt`]s.
+    #[must_use]
+    pub const fn execution_receipts(&self) -> &BTreeMap<String, ExecutionReceipt> {
+        &self.execution_receipts
+    }
+
+    /// Looks up a persisted `PoEM` [`ExecutionReceipt`] by `receipt_id`.
+    #[must_use]
+    pub fn execution_receipt(&self, receipt_id: &str) -> Option<&ExecutionReceipt> {
+        self.execution_receipts.get(receipt_id)
+    }
+
+    /// Records a signed `PoEM` [`ExecutionReceipt`] into the store.
+    pub fn record_execution_receipt(&mut self, receipt: ExecutionReceipt) {
+        self.execution_receipts
+            .insert(receipt.receipt_id.clone(), receipt);
         self.revision = self.revision.saturating_add(1);
     }
 }

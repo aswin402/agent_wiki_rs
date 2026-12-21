@@ -3,6 +3,7 @@
 //! declarative evals, and held-out Pareto validation gates.
 
 pub mod auto_tune;
+pub mod cognitive_frontier;
 pub mod curator;
 pub mod distill;
 pub mod dream;
@@ -19,6 +20,7 @@ pub mod lifecycle;
 pub mod lint;
 pub mod live_ab;
 pub mod nudge;
+pub mod poison_guard;
 pub mod privacy;
 pub mod ragas_metrics;
 pub mod scheduler;
@@ -34,6 +36,12 @@ pub mod workflow_miner;
 pub use auto_tune::{
     AutoTuneConfig, AutoTuneReport, RecommendedRetrievalProfile, auto_tune_corpus,
 };
+pub use cognitive_frontier::{
+    JitRetrieveConfig, JitRetrieveResult, MemSkillEvalCase, MemSkillEvolutionReport,
+    MemoryPolicyParams, ProspectiveIndexReport, StatePropagationReport, apply_prospective_indexing,
+    derive_prospective_triggers, evolve_memory_policy, jit_retrieve_or_fallback,
+    propagate_supersession_dependencies,
+};
 pub use curator::{
     CurationReport, Playbook, PlaybookBullet, PlaybookDelta, attribute_episode_to_playbook_bullets,
     curate_node_playbook,
@@ -45,6 +53,7 @@ pub use distill::{
     check_answer_leakage, draft_skill_from_reference, extract_reference_from_episode,
     extract_reference_from_jsonl, filter_self_validating_checks, find_first_divergence,
     run_distillation_loop, run_subprocess_distillation_loop,
+    run_subprocess_distillation_loop_with_timeout,
 };
 pub use dream::{DreamConfig, DreamReport, run_dream_cycle};
 pub use drift::{
@@ -92,11 +101,18 @@ pub use live_ab::{
     ArmOutcome, ExternalDatasetReport, ExternalQaCase, ExternalQaEvalReport, LiveAbConfig,
     LiveAbReport, LiveAbTask, LiveAbTaskResult, SweBenchInstance, evaluate_external_qa,
     extract_patch_files, ingest_locomo_json, ingest_longmemeval_jsonl, parse_live_ab_manifest_json,
-    parse_swebench_tasks_json, run_live_ab_suite, swebench_to_live_ab_tasks,
+    parse_swebench_tasks_json, run_live_ab_suite, run_live_ab_suite_with_timeout,
+    swebench_to_live_ab_tasks,
 };
 pub use nudge::{
     NudgeConfig, NudgeKind, ProposedNudge, SkillLifecycleReport, ToolCallTrace, TurnObservation,
     TurnReviewReport, review_turn_and_nudge, sweep_stale_skills,
+};
+pub use poison_guard::{
+    ExecutionReceipt, ForgedReasoningVerdict, MindConfig, MindScreenDecision, MindScreenReport,
+    WriteChannel, attach_receipt_to_node, audit_forged_reasoning, can_channel_promote_to_l3,
+    issue_execution_receipt, screen_retrieved_with_mind, tag_draft_write_channel,
+    verify_execution_receipt,
 };
 pub use privacy::{PrivacyConfig, SanitizedText, sanitize_for_memory, sanitize_node_draft};
 pub use ragas_metrics::{

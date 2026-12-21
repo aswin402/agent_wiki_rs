@@ -17,8 +17,7 @@ use crate::graph::{ConflictAlert, HypergraphStore};
 use crate::model::node::estimate_tokens;
 use crate::model::{NodeId, NodeKind, ResolutionTier, render_pinned_blocks_budgeted};
 use crate::retrieval::cognitive::{RetrievalResult, ScoredNode};
-use crate::retrieval::lexical::LexicalIndex;
-use crate::retrieval::tokenizer::sparse_cosine;
+use crate::retrieval::lexical::{LexicalIndex, trigram_slice_cosine};
 
 /// Configuration for multi-resolution submodular context packing.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -339,7 +338,7 @@ pub fn pack_context_for_agent(
         for j in (i + 1)..m {
             let tri_j = lexical.node_trigrams(candidates[j].scored.node_id);
             let mut s_ij = match (tri_i, tri_j) {
-                (Some(a), Some(b)) => sparse_cosine(a, b),
+                (Some(a), Some(b)) => trigram_slice_cosine(a, b),
                 _ => 0.0,
             };
             if let (Some(na), Some(nb)) = (

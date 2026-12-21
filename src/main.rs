@@ -9,14 +9,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use agent_wiki_rs::AgentWiki;
 use agent_wiki_rs::evolve::{
     AbEvalConfig, AutoTuneConfig, CheckKind, DistillConfig, DreamConfig, DriftConfig,
-    FileBackRequest, GraphShapePolicy, InstinctConfig, LifecycleConfig, LintConfig, LiveAbConfig,
-    PrivacyConfig, RagasEvalInput, ReferenceSession, SchedulerConfig, SkillEvalCase,
-    SkillFactoryConfig, SkillOptConfig, SleepCycleConfig, SubprocessDistillConfig,
-    TestsetGenConfig, TraceStep, VerificationCheck, accept_distilled_skill,
-    active_instincts_for_project, check_answer_leakage, draft_skill_from_reference,
-    extract_reference_from_episode, extract_reference_from_jsonl, filter_self_validating_checks,
-    parse_eval_suite_json, parse_live_ab_manifest_json, parse_paired_observations_json,
-    parse_swebench_tasks_json, run_subprocess_distillation_loop, sanitize_node_draft,
+    FileBackRequest, GraphShapePolicy, InstinctConfig, JitRetrieveConfig, LifecycleConfig,
+    LintConfig, LiveAbConfig, MemSkillEvalCase, MindConfig, PrivacyConfig, RagasEvalInput,
+    ReferenceSession, SchedulerConfig, SkillEvalCase, SkillFactoryConfig, SkillOptConfig,
+    SleepCycleConfig, SubprocessDistillConfig, TestsetGenConfig, TraceStep, VerificationCheck,
+    accept_distilled_skill, active_instincts_for_project, check_answer_leakage,
+    draft_skill_from_reference, extract_reference_from_episode, extract_reference_from_jsonl,
+    filter_self_validating_checks, parse_eval_suite_json, parse_live_ab_manifest_json,
+    parse_paired_observations_json, parse_swebench_tasks_json, run_subprocess_distillation_loop,
+    sanitize_node_draft,
 };
 use agent_wiki_rs::graph::{
     CoAccessConfig, CommunityConfig, DataPointDraft, EntityResolutionConfig, MemifyConfig,
@@ -4257,6 +4258,277 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 println!("\n{}", rep.rendered_skill_md);
             }
         }
+        "save-bin" => {
+            let out_path = args
+                .get(1)
+                .map_or_else(|| db_path.with_extension("awbin"), PathBuf::from);
+            let wiki = load_or_new(&db_path)?;
+            let info = wiki.save_binary(&out_path)?;
+            println!(
+                "Saved checksummed .awbin snapshot `{}` ({} bytes, {} interned strings, {} canvases, sha256={})",
+                out_path.display(),
+                info.bytes,
+                info.dict_entries,
+                info.canvases_count,
+                info.sha256_hex
+            );
+        }
+        "load-bin" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki load-bin <file.awbin> [--export-json <out.json>]");
+                process::exit(2);
+            }
+            let wiki = AgentWiki::load_binary(&args[1])?;
+            if let Some(json_out) = flag_value(&args[2..], "--export-json") {
+                wiki.save(json_out)?;
+            }
+            println!(
+                "Loaded verified .awbin snapshot `{}` (nodes={}, edges={}, receipts={}, canvases={})",
+                args[1],
+                wiki.store.node_count(),
+                wiki.store.edge_count(),
+                wiki.store.execution_receipts().len(),
+                wiki.working_canvases.len()
+            );
+        }
+        "poem" => {
+            let sub = args.get(1).map_or("list", String::as_str);
+            let mut wiki = load_or_new(&db_path)?;
+            match sub {
+                "issue" => {
+                    let tool = flag_value(&args[2..], "--tool").unwrap_or("cli");
+                    let cmd = flag_value(&args[2..], "--cmd").unwrap_or("");
+                    let out = flag_value(&args[2..], "--output").unwrap_or("");
+                    let code = flag_value(&args[2..], "--exit")
+                        .and_then(|s| s.parse::<i32>().ok())
+                        .unwrap_or(0);
+                    let key_seed = flag_value(&args[2..], "--key").unwrap_or("agent-wiki-poem-key");
+                    let kp = Ed25519Keypair::from_passphrase(key_seed.as_bytes());
+                    let rec = wiki.issue_execution_receipt(tool, cmd, out, code, &kp, now_ts());
+                    if let Some(raw_nid) = flag_value(&args[2..], "--attach")
+                        && let Ok(num) = raw_nid
+                            .strip_prefix('n')
+                            .or_else(|| raw_nid.strip_prefix('N'))
+                            .unwrap_or(raw_nid)
+                            .parse::<u64>()
+                    {
+                        wiki.attach_execution_receipt(NodeId(num), &rec.receipt_id);
+                    }
+                    wiki.save(&db_path)?;
+                    println!(
+                        "Issued PoEM ExecutionReceipt `{}` (tool={}, exit={}, merkle_leaf={:?}, pubkey={}...)",
+                        rec.receipt_id,
+                        rec.tool_name,
+                        rec.exit_code,
+                        rec.merkle_leaf_index,
+                        &rec.public_key_hex[..16]
+                    );
+                }
+                "verify" => {
+                    let Some(rid) = args.get(2) else {
+                        eprintln!("Usage: agent-wiki poem verify <receipt_id>");
+                        process::exit(2);
+                    };
+                    if let Some(rec) = wiki.store.execution_receipt(rid).cloned() {
+                        let ok = wiki.verify_execution_receipt(&rec);
+                        println!(
+                            "PoEM Receipt `{rid}`: valid={ok} (tool={}, exit={}, merkle_leaf={:?})",
+                            rec.tool_name, rec.exit_code, rec.merkle_leaf_index
+                        );
+                        if !ok {
+                            process::exit(1);
+                        }
+                    } else {
+                        eprintln!("PoEM receipt `{rid}` not found");
+                        process::exit(1);
+                    }
+                }
+                "audit" => {
+                    let ids: Vec<NodeId> = if let Some(raw) = args.get(2) {
+                        raw.strip_prefix('n')
+                            .or_else(|| raw.strip_prefix('N'))
+                            .unwrap_or(raw)
+                            .parse::<u64>()
+                            .map_or_else(|_| Vec::new(), |n| vec![NodeId(n)])
+                    } else {
+                        wiki.store.nodes().map(|n| n.id).collect()
+                    };
+                    let mut forged = 0_usize;
+                    let mut backed = 0_usize;
+                    for nid in ids {
+                        if let Some(v) = wiki.audit_forged_reasoning(nid) {
+                            if v.is_forged_risk {
+                                forged += 1;
+                                println!("FORGED RISK {}: {}", v.node_id, v.reason);
+                            } else if v.has_valid_receipt {
+                                backed += 1;
+                                println!("VERIFIED {}: {}", v.node_id, v.reason);
+                            }
+                        }
+                    }
+                    println!(
+                        "FARMA PoEM audit complete: forged_risks={forged}, receipt_backed={backed}"
+                    );
+                    if forged > 0 {
+                        process::exit(1);
+                    }
+                }
+                _ => {
+                    println!(
+                        "Stored PoEM ExecutionReceipts ({}):",
+                        wiki.store.execution_receipts().len()
+                    );
+                    for rec in wiki.store.execution_receipts().values() {
+                        let ok = wiki.verify_execution_receipt(rec);
+                        println!(
+                            "  - {} | tool={} | exit={} | leaf={:?} | valid={ok}",
+                            rec.receipt_id, rec.tool_name, rec.exit_code, rec.merkle_leaf_index
+                        );
+                    }
+                }
+            }
+        }
+        "mind-guard" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki mind-guard <root_intent> [--top-k N] [--min-align F]");
+                process::exit(2);
+            }
+            let intent = &args[1];
+            let top_k = flag_value(&args[2..], "--top-k")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(8);
+            let min_align = flag_value(&args[2..], "--min-align")
+                .and_then(|s| s.parse::<f64>().ok())
+                .unwrap_or(0.25);
+            let mut wiki = load_or_new(&db_path)?;
+            let req = QueryRequest::current(intent, now_ts()).with_top_k(top_k);
+            let res = wiki.search(&req);
+            let ids: Vec<NodeId> = res.ranked.iter().map(|h| h.node_id).collect();
+            let cfg = MindConfig {
+                min_intent_alignment: min_align,
+                ..MindConfig::default()
+            };
+            let rep = wiki.screen_retrieved_with_mind(intent, &ids, &cfg);
+            println!(
+                "MIND Guard (`{intent}`): allowed={}, blocked={}, farma_blocked={}, hijack_blocked={}",
+                rep.allowed_ids.len(),
+                rep.blocked.len(),
+                rep.farma_blocked,
+                rep.hijack_blocked
+            );
+            for d in &rep.blocked {
+                println!(
+                    "  BLOCKED {} (risk={:.2}): {}",
+                    d.node_id, d.risk_score, d.reason
+                );
+            }
+        }
+        "prospective" => {
+            let max_triggers = flag_value(&args[1..], "--max-triggers")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(6);
+            let mut wiki = load_or_new(&db_path)?;
+            let ids: Vec<NodeId> = if let Some(raw) = args.get(1)
+                && !raw.starts_with("--")
+            {
+                raw.strip_prefix('n')
+                    .or_else(|| raw.strip_prefix('N'))
+                    .unwrap_or(raw)
+                    .parse::<u64>()
+                    .map_or_else(|_| Vec::new(), |n| vec![NodeId(n)])
+            } else {
+                wiki.store
+                    .nodes()
+                    .filter(|n| n.status == agent_wiki_rs::model::NodeStatus::Active)
+                    .map(|n| n.id)
+                    .collect()
+            };
+            let mut total_added = 0_usize;
+            for nid in ids {
+                if let Ok(rep) = wiki.apply_prospective_indexing(nid, max_triggers) {
+                    total_added += rep.triggers_added.len();
+                    if !rep.triggers_added.is_empty() {
+                        println!(
+                            "  {} +{}: {:?}",
+                            rep.node_id,
+                            rep.triggers_added.len(),
+                            rep.triggers_added
+                        );
+                    }
+                }
+            }
+            if total_added > 0 {
+                wiki.save(&db_path)?;
+            }
+            println!(
+                "Kumiho Prospective Indexing complete: added {total_added} future-scenario trigger(s)"
+            );
+        }
+        "jit-ask" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki jit-ask <query> [--budget N] [--threshold F] [--project <p>]"
+                );
+                process::exit(2);
+            }
+            let query = &args[1];
+            let cfg = JitRetrieveConfig {
+                token_budget: flag_value(&args[2..], "--budget")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(1_200),
+                aot_confidence_threshold: flag_value(&args[2..], "--threshold")
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .unwrap_or(0.60),
+                project_scope: flag_value(&args[2..], "--project").map(ToString::to_string),
+                ..JitRetrieveConfig::default()
+            };
+            let mut wiki = load_or_new(&db_path)?;
+            let res = wiki.jit_retrieve(query, &cfg, now_ts());
+            println!(
+                "JAM Retrieval (used_jit={}, aot_conf={:.2}, aot_hits={}, forest_hits={}, ccr_recovered={}):\n\n{}",
+                res.used_jit_fallback,
+                res.aot_confidence,
+                res.aot_hits,
+                res.forest_hits,
+                res.ccr_recovered,
+                res.rendered
+            );
+        }
+        "memskill" => {
+            let domain = flag_value(&args[1..], "--domain").unwrap_or("default");
+            let query = flag_value(&args[1..], "--query").unwrap_or("security review");
+            let expected = flag_value(&args[1..], "--expect")
+                .and_then(|s| {
+                    s.strip_prefix('n')
+                        .or_else(|| s.strip_prefix('N'))
+                        .unwrap_or(s)
+                        .parse::<u64>()
+                        .ok()
+                })
+                .map(NodeId);
+            let mut wiki = load_or_new(&db_path)?;
+            let Some(exp_id) = expected.or_else(|| wiki.store.nodes().next().map(|n| n.id)) else {
+                eprintln!("Store has no nodes for MemSkill evolution");
+                process::exit(1);
+            };
+            let case = MemSkillEvalCase {
+                query: query.to_string(),
+                expected_node_id: exp_id,
+                must_block_ids: Vec::new(),
+            };
+            let rep = wiki.evolve_memory_policy(domain, &[case], now_ts())?;
+            if rep.promoted {
+                wiki.save(&db_path)?;
+            }
+            println!(
+                "MemSkill `{domain}`: promoted={}, baseline={:.3}, evolved={:.3}, policy_node={:?}, params={:?}",
+                rep.promoted,
+                rep.baseline_score,
+                rep.evolved_score,
+                rep.policy_node_id,
+                rep.best_params
+            );
+        }
         "mcp" => {
             let mut wiki = load_with_local_model(&db_path)?;
             run_mcp_stdio(
@@ -4397,6 +4669,13 @@ fn print_usage() {
            forest <query> [--top-docs N] [--top-k N] [--budget N]    OpenKB-inspired multi-document PageIndexForest two-stage beam-pruned tree search\n  \
            compile-source <title> <file_or_text> [--loc <path>]      OpenKB-inspired incremental cross-page wiki synthesis & contradiction flagging\n  \
            skill-factory <topic_or_nodeset> [--title <t>] [--set <n>] OpenKB-inspired Knowledge-to-Skill Factory (zero-episode SHACL/Shield SKILL.md)\n  \
+           save-bin [out.awbin]                                      Save compact SHA-256-checksummed pure-std .awbin binary snapshot (incl. canvases)\n  \
+           load-bin <file.awbin> [--export-json <out.json>]          Verify SHA-256 and load .awbin binary snapshot (rejects bit-rot/tampering)\n  \
+           poem <list|issue|verify|audit> [...]                      Anti-FARMA Proof-of-Execution Memory (Ed25519 + RFC 6962 Merkle execution receipts)\n  \
+           mind-guard <root_intent> [--top-k N] [--min-align F]      MIND intent-aware read-time memory injection & FARMA screening\n  \
+           prospective [node_id] [--max-triggers N]                  Kumiho prospective indexing synthesizing future-scenario trigger cues\n  \
+           jit-ask <query> [--budget N] [--threshold F]              JAM hybrid AOT + Just-In-Time PageIndexForest + CCR retrieval fallback\n  \
+           memskill [--domain <d>] [--query <q>] [--expect <id>]     MemSkill Pareto-gated evolution of domain memory-management policies\n  \
            okf-validate <bundle_dir>                                 Validate OKF v0.3 conformance (type, index.md, links, URIs)\n  \
            okf-import <bundle_dir>                                   Import OKF v0.3 bundle preserving resources & custom keys\n  \
            research <query> [--file-back] [budget]                   Run 3-pass DeepResearch with file:line citations & Mermaid\n  \
@@ -4424,7 +4703,7 @@ fn print_usage() {
            compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (drift, how-to guides, llms.txt, static HTML)\n  \
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (96 tools + LSP/Squash/Canvas/Teams/Forest/SkillFactory)\n\n\
-         Run `forge run --release --bin agent-wiki-bench` for the 39-track benchmark suite."
+           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (102 tools + PoEM/MIND/Kumiho/JAM/MemSkill/.awbin)\n\n\
+         Run `forge run --release --bin agent-wiki-bench` for the 40-track benchmark suite."
     );
 }

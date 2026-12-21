@@ -8,25 +8,28 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::error::Result;
+use crate::error::{Result, WikiError};
 use crate::evolve::{
     AutoTuneConfig, CheckKind, DreamConfig, DriftConfig, EpisodeFeedback, EvolutionEvalCase,
     EvolutionTarget, FileBackRequest, GepaConfig, GraphShapePolicy, InstinctConfig,
-    LifecycleConfig, LintConfig, MemTaskScheduler, NudgeConfig, PlaybookDelta, PrivacyConfig,
-    RagasEvalInput, ReferenceSession, ScheduledTaskKind, SchedulerConfig, SkillEvalCase,
-    SkillFactoryConfig, SkillOptConfig, SleepCycleConfig, StudentTrialTrace, TaskPriority,
-    TestsetGenConfig, ToolCallSpec, ToolCallTrace, TraceStep, TurnObservation, VerificationCheck,
-    active_instincts_for_project, apply_pitfall_patch, approve_pending_mutation,
-    attach_drift_edges, auto_tune_corpus, check_answer_leakage, compile_source_into_wiki,
-    curate_node_playbook, detect_doc_code_drift, draft_skill_from_reference,
-    enforce_shield_quarantine, evaluate_ragas, evolve_instincts_to_skills, evolve_target_gepa,
+    JitRetrieveConfig, LifecycleConfig, LintConfig, MemSkillEvalCase, MemTaskScheduler, MindConfig,
+    NudgeConfig, PlaybookDelta, PrivacyConfig, RagasEvalInput, ReferenceSession, ScheduledTaskKind,
+    SchedulerConfig, SkillEvalCase, SkillFactoryConfig, SkillOptConfig, SleepCycleConfig,
+    StudentTrialTrace, TaskPriority, TestsetGenConfig, ToolCallSpec, ToolCallTrace, TraceStep,
+    TurnObservation, VerificationCheck, active_instincts_for_project, apply_pitfall_patch,
+    apply_prospective_indexing, approve_pending_mutation, attach_drift_edges,
+    attach_receipt_to_node, audit_forged_reasoning, auto_tune_corpus, check_answer_leakage,
+    compile_source_into_wiki, curate_node_playbook, detect_doc_code_drift,
+    draft_skill_from_reference, enforce_shield_quarantine, evaluate_ragas,
+    evolve_instincts_to_skills, evolve_memory_policy, evolve_target_gepa,
     extract_reference_from_episode, extract_reference_from_jsonl, faithfulness_critic,
     file_back_synthesis, filter_self_validating_checks, find_first_divergence,
-    generate_eval_testset, observe_instinct, optimize_skill_text, predict_next_turn,
-    prefetch_and_pin_hot_block, record_episode_feedback, reject_pending_mutation,
-    review_turn_and_nudge, rollback_mutation, run_dream_cycle, run_memory_lifecycle,
-    run_sleep_cycle, run_structural_lint, sanitize_for_memory, sanitize_node_draft,
-    scan_store_security, synthesize_domain_skill,
+    generate_eval_testset, issue_execution_receipt, jit_retrieve_or_fallback, observe_instinct,
+    optimize_skill_text, predict_next_turn, prefetch_and_pin_hot_block, record_episode_feedback,
+    reject_pending_mutation, review_turn_and_nudge, rollback_mutation, run_dream_cycle,
+    run_memory_lifecycle, run_sleep_cycle, run_structural_lint, sanitize_for_memory,
+    sanitize_node_draft, scan_store_security, screen_retrieved_with_mind, synthesize_domain_skill,
+    verify_execution_receipt,
 };
 use crate::graph::{
     CoAccessConfig, DEFAULT_COMPLEXITY_THRESHOLD, DataPointDraft, EntityResolutionConfig,
@@ -49,6 +52,7 @@ use crate::ingest::{
 use crate::io::agent_file::{
     AgentFileConfig, export_agent_file, import_agent_file, inspect_agent_file,
 };
+use crate::io::binary_store::{load_binary_snapshot, save_binary_snapshot};
 use crate::io::compile_wiki::{WikiVerbosity, compile_wiki_tree};
 use crate::io::crypto_log::{Ed25519Keypair, hash_to_hex, verify_inclusion_proof};
 use crate::io::dox::resolve_dox_chain;
@@ -126,6 +130,85 @@ pub fn maybe_spill_to_sidechannel(
         );
     }
     content.to_string()
+}
+
+/// Resolves `raw_path` strictly inside `workspace_root`, rejecting null bytes, `..` traversal
+/// escapes, and symlink escapes pointing outside the canonicalized workspace root.
+pub fn resolve_confined_workspace_path(workspace_root: &Path, raw_path: &str) -> Result<PathBuf> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err(WikiError::InvalidInput(
+            "path must be non-empty and free of NUL bytes".to_string(),
+        ));
+    }
+    let canon_root =
+        fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    let candidate = {
+        let p = Path::new(trimmed);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            canon_root.join(p)
+        }
+    };
+    // Lexical normalization without following symlinks yet.
+    let mut normalized = PathBuf::new();
+    for comp in candidate.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    if !normalized.starts_with(&canon_root) {
+        return Err(WikiError::InvalidInput(format!(
+            "path `{trimmed}` escapes workspace root `{}`",
+            canon_root.display()
+        )));
+    }
+    // Canonicalize nearest existing ancestor to block symlink escapes!
+    let mut probe = normalized.as_path();
+    while !probe.exists() {
+        if let Some(parent) = probe.parent() {
+            probe = parent;
+        } else {
+            break;
+        }
+    }
+    if probe.exists() {
+        let canon_ancestor = fs::canonicalize(probe)?;
+        if !canon_ancestor.starts_with(&canon_root) {
+            return Err(WikiError::InvalidInput(format!(
+                "path `{trimmed}` traverses symlink outside workspace root `{}`",
+                canon_root.display()
+            )));
+        }
+    }
+    Ok(normalized)
+}
+
+fn mcp_workspace_root(snapshot_path: Option<&Path>) -> PathBuf {
+    if let Ok(env_root) = std::env::var("AGENT_WIKI_WORKSPACE")
+        && !env_root.trim().is_empty()
+    {
+        return PathBuf::from(env_root);
+    }
+    if let Some(snap) = snapshot_path
+        && let Some(parent) = snap.parent()
+    {
+        if parent.file_name().is_some_and(|n| n == ".agent_wiki")
+            && let Some(grand) = parent.parent()
+            && !grand.as_os_str().is_empty()
+        {
+            return grand.to_path_buf();
+        }
+        if !parent.as_os_str().is_empty() {
+            return parent.to_path_buf();
+        }
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
 /// Runs a line-delimited JSON-RPC 2.0 MCP server over `stdin`/`stdout`.
@@ -225,7 +308,7 @@ pub fn run_mcp_stdio(
                         "serverInfo",
                         JsonValue::object(vec![
                             ("name", JsonValue::String("agent-wiki-rs".to_string())),
-                            ("version", JsonValue::String("0.16.0".to_string())),
+                            ("version", JsonValue::String("0.17.0".to_string())),
                         ]),
                     ),
                 ]),
@@ -4309,21 +4392,27 @@ fn handle_tool_call(
                 .and_then(|a| a.field("dir"))
                 .and_then(JsonValue::as_str)
                 .unwrap_or("./memfs");
-            let git = args
-                .and_then(|a| a.field("git_auto_commit"))
-                .and_then(JsonValue::as_bool)
-                .unwrap_or(false);
-            let cfg = MemFsConfig {
-                git_auto_commit: git,
-                commit_message: args
-                    .and_then(|a| a.field("commit_message"))
-                    .and_then(JsonValue::as_str)
-                    .map(ToString::to_string),
-                ..MemFsConfig::default()
-            };
-            match memfs_push(store, dir, &cfg) {
-                Ok(rep) => rep.rendered,
-                Err(e) => format!("wiki_memfs_push error: {e}"),
+            let ws_root = mcp_workspace_root(snapshot_path);
+            match resolve_confined_workspace_path(&ws_root, dir) {
+                Err(e) => format!("wiki_memfs_push sandbox error: {e}"),
+                Ok(safe_dir) => {
+                    let git = args
+                        .and_then(|a| a.field("git_auto_commit"))
+                        .and_then(JsonValue::as_bool)
+                        .unwrap_or(false);
+                    let cfg = MemFsConfig {
+                        git_auto_commit: git,
+                        commit_message: args
+                            .and_then(|a| a.field("commit_message"))
+                            .and_then(JsonValue::as_str)
+                            .map(ToString::to_string),
+                        ..MemFsConfig::default()
+                    };
+                    match memfs_push(store, &safe_dir, &cfg) {
+                        Ok(rep) => rep.rendered,
+                        Err(e) => format!("wiki_memfs_push error: {e}"),
+                    }
+                }
             }
         }
         "wiki_memfs_pull" => {
@@ -4331,31 +4420,37 @@ fn handle_tool_call(
                 .and_then(|a| a.field("dir"))
                 .and_then(JsonValue::as_str)
                 .unwrap_or("./memfs");
-            let prompt_only = args
-                .and_then(|a| a.field("prompt_only"))
-                .and_then(JsonValue::as_bool)
-                .unwrap_or(false);
-            if prompt_only {
-                match render_memfs_system_prompt(dir) {
-                    Ok(p) => p,
-                    Err(e) => format!("wiki_memfs_pull prompt error: {e}"),
-                }
-            } else {
-                let cfg = MemFsConfig {
-                    agent_edited: args
-                        .and_then(|a| a.field("agent_edited"))
+            let ws_root = mcp_workspace_root(snapshot_path);
+            match resolve_confined_workspace_path(&ws_root, dir) {
+                Err(e) => format!("wiki_memfs_pull sandbox error: {e}"),
+                Ok(safe_dir) => {
+                    let prompt_only = args
+                        .and_then(|a| a.field("prompt_only"))
                         .and_then(JsonValue::as_bool)
-                        .unwrap_or(true),
-                    ..MemFsConfig::default()
-                };
-                match memfs_pull(store, dir, &cfg, now) {
-                    Ok(rep) => {
-                        if let Some(p) = snapshot_path {
-                            let _ = save_full_snapshot(store, manifest, p);
+                        .unwrap_or(false);
+                    if prompt_only {
+                        match render_memfs_system_prompt(&safe_dir) {
+                            Ok(p) => p,
+                            Err(e) => format!("wiki_memfs_pull prompt error: {e}"),
                         }
-                        rep.rendered
+                    } else {
+                        let cfg = MemFsConfig {
+                            agent_edited: args
+                                .and_then(|a| a.field("agent_edited"))
+                                .and_then(JsonValue::as_bool)
+                                .unwrap_or(true),
+                            ..MemFsConfig::default()
+                        };
+                        match memfs_pull(store, &safe_dir, &cfg, now) {
+                            Ok(rep) => {
+                                if let Some(p) = snapshot_path {
+                                    let _ = save_full_snapshot(store, manifest, p);
+                                }
+                                rep.rendered
+                            }
+                            Err(e) => format!("wiki_memfs_pull error: {e}"),
+                        }
                     }
-                    Err(e) => format!("wiki_memfs_pull error: {e}"),
                 }
             }
         }
@@ -4440,6 +4535,7 @@ fn handle_tool_call(
             }
         }
         "wiki_refactor" => {
+            let ws_root = mcp_workspace_root(snapshot_path);
             let action = args
                 .and_then(|a| a.field("action"))
                 .and_then(JsonValue::as_str)
@@ -4458,19 +4554,32 @@ fn handle_tool_call(
                         .and_then(|a| a.field("target_path"))
                         .and_then(JsonValue::as_str)
                         .unwrap_or("");
-                    match extract_section_to_file(src, heading, target) {
-                        Ok(rep) => JsonValue::object(vec![
-                            ("source_file", JsonValue::String(rep.source_file)),
-                            ("extracted_file", JsonValue::String(rep.extracted_file)),
-                            ("extracted_title", JsonValue::String(rep.extracted_title)),
-                            (
-                                "lines_extracted",
-                                JsonValue::Number(rep.lines_extracted as f64),
-                            ),
-                            ("inserted_link", JsonValue::String(rep.inserted_link)),
-                        ])
-                        .to_json_string(),
-                        Err(e) => format!("wiki_refactor extract error: {e}"),
+                    match resolve_confined_workspace_path(&ws_root, src) {
+                        Err(e) => format!("wiki_refactor sandbox error: {e}"),
+                        Ok(safe_src) => {
+                            let target_parent = safe_src.parent().unwrap_or(&ws_root);
+                            if let Err(e) = resolve_confined_workspace_path(
+                                &ws_root,
+                                &target_parent.join(target).to_string_lossy(),
+                            ) {
+                                format!("wiki_refactor target sandbox error: {e}")
+                            } else {
+                                match extract_section_to_file(&safe_src, heading, target) {
+                                    Ok(rep) => JsonValue::object(vec![
+                                        ("source_file", JsonValue::String(rep.source_file)),
+                                        ("extracted_file", JsonValue::String(rep.extracted_file)),
+                                        ("extracted_title", JsonValue::String(rep.extracted_title)),
+                                        (
+                                            "lines_extracted",
+                                            JsonValue::Number(rep.lines_extracted as f64),
+                                        ),
+                                        ("inserted_link", JsonValue::String(rep.inserted_link)),
+                                    ])
+                                    .to_json_string(),
+                                    Err(e) => format!("wiki_refactor extract error: {e}"),
+                                }
+                            }
+                        }
                     }
                 }
                 "inline" => {
@@ -4486,15 +4595,31 @@ fn handle_tool_call(
                         .and_then(|a| a.field("delete_target"))
                         .and_then(JsonValue::as_bool)
                         .unwrap_or(false);
-                    match inline_markdown_link(src, target, remove) {
-                        Ok(rep) => JsonValue::object(vec![
-                            ("source_file", JsonValue::String(rep.source_file)),
-                            ("inlined_file", JsonValue::String(rep.inlined_file)),
-                            ("child_removed", JsonValue::Bool(rep.child_removed)),
-                            ("lines_inlined", JsonValue::Number(rep.lines_inlined as f64)),
-                        ])
-                        .to_json_string(),
-                        Err(e) => format!("wiki_refactor inline error: {e}"),
+                    match resolve_confined_workspace_path(&ws_root, src) {
+                        Err(e) => format!("wiki_refactor sandbox error: {e}"),
+                        Ok(safe_src) => {
+                            let target_parent = safe_src.parent().unwrap_or(&ws_root);
+                            if let Err(e) = resolve_confined_workspace_path(
+                                &ws_root,
+                                &target_parent.join(target).to_string_lossy(),
+                            ) {
+                                format!("wiki_refactor link sandbox error: {e}")
+                            } else {
+                                match inline_markdown_link(&safe_src, target, remove) {
+                                    Ok(rep) => JsonValue::object(vec![
+                                        ("source_file", JsonValue::String(rep.source_file)),
+                                        ("inlined_file", JsonValue::String(rep.inlined_file)),
+                                        ("child_removed", JsonValue::Bool(rep.child_removed)),
+                                        (
+                                            "lines_inlined",
+                                            JsonValue::Number(rep.lines_inlined as f64),
+                                        ),
+                                    ])
+                                    .to_json_string(),
+                                    Err(e) => format!("wiki_refactor inline error: {e}"),
+                                }
+                            }
+                        }
                     }
                 }
                 _ => {
@@ -4502,24 +4627,27 @@ fn handle_tool_call(
                         .and_then(|a| a.field("dir"))
                         .and_then(JsonValue::as_str)
                         .unwrap_or(".");
-                    match normalize_markdown_workspace(dir) {
-                        Ok(rep) => JsonValue::object(vec![
-                            ("files_scanned", JsonValue::Number(rep.files_scanned as f64)),
-                            (
-                                "files_modified",
-                                JsonValue::Number(rep.files_modified as f64),
-                            ),
-                            (
-                                "headings_normalized",
-                                JsonValue::Number(rep.headings_normalized as f64),
-                            ),
-                            (
-                                "links_refreshed",
-                                JsonValue::Number(rep.links_refreshed as f64),
-                            ),
-                        ])
-                        .to_json_string(),
-                        Err(e) => format!("wiki_refactor normalize error: {e}"),
+                    match resolve_confined_workspace_path(&ws_root, dir) {
+                        Err(e) => format!("wiki_refactor sandbox error: {e}"),
+                        Ok(safe_dir) => match normalize_markdown_workspace(&safe_dir) {
+                            Ok(rep) => JsonValue::object(vec![
+                                ("files_scanned", JsonValue::Number(rep.files_scanned as f64)),
+                                (
+                                    "files_modified",
+                                    JsonValue::Number(rep.files_modified as f64),
+                                ),
+                                (
+                                    "headings_normalized",
+                                    JsonValue::Number(rep.headings_normalized as f64),
+                                ),
+                                (
+                                    "links_refreshed",
+                                    JsonValue::Number(rep.links_refreshed as f64),
+                                ),
+                            ])
+                            .to_json_string(),
+                            Err(e) => format!("wiki_refactor normalize error: {e}"),
+                        },
                     }
                 }
             }
@@ -4944,6 +5072,359 @@ fn handle_tool_call(
                 Err(e) => format!("wiki_skill_factory error: {e}"),
             }
         }
+        "wiki_binary_cache" => {
+            let action = args
+                .and_then(|a| a.field("action"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("save");
+            let raw_path = args
+                .and_then(|a| a.field("path"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or(".agent_wiki/store.awbin");
+            let ws_root = mcp_workspace_root(snapshot_path);
+            match resolve_confined_workspace_path(&ws_root, raw_path) {
+                Err(e) => format!("wiki_binary_cache sandbox error: {e}"),
+                Ok(safe_path) => match action {
+                    "load" => match load_binary_snapshot(&safe_path) {
+                        Ok((loaded_store, loaded_manifest, loaded_canvases, _info)) => {
+                            *store = loaded_store;
+                            *manifest = loaded_manifest;
+                            *working_canvases = loaded_canvases;
+                            JsonValue::object(vec![
+                                ("loaded", JsonValue::Bool(true)),
+                                ("nodes", JsonValue::Number(store.node_count() as f64)),
+                                ("edges", JsonValue::Number(store.edge_count() as f64)),
+                                ("canvases", JsonValue::Number(working_canvases.len() as f64)),
+                            ])
+                            .to_json_string()
+                        }
+                        Err(e) => format!("wiki_binary_cache load error: {e}"),
+                    },
+                    _ => {
+                        match save_binary_snapshot(store, manifest, working_canvases, &safe_path) {
+                            Ok(info) => JsonValue::object(vec![
+                                ("saved", JsonValue::Bool(true)),
+                                ("bytes", JsonValue::Number(info.bytes as f64)),
+                                ("dict_entries", JsonValue::Number(info.dict_entries as f64)),
+                                (
+                                    "canvases_count",
+                                    JsonValue::Number(info.canvases_count as f64),
+                                ),
+                                ("sha256_hex", JsonValue::String(info.sha256_hex)),
+                            ])
+                            .to_json_string(),
+                            Err(e) => format!("wiki_binary_cache save error: {e}"),
+                        }
+                    }
+                },
+            }
+        }
+        "wiki_poem_receipt" => {
+            let action = args
+                .and_then(|a| a.field("action"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("audit");
+            match action {
+                "issue" => {
+                    let tool_name = args
+                        .and_then(|a| a.field("tool_name"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("mcp_tool");
+                    let command = args
+                        .and_then(|a| a.field("command"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let output = args
+                        .and_then(|a| a.field("output"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let exit_code = args
+                        .and_then(|a| a.field("exit_code"))
+                        .and_then(JsonValue::as_f64)
+                        .unwrap_or(0.0) as i32;
+                    let key_seed = args
+                        .and_then(|a| a.field("key"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("agent-wiki-poem-key");
+                    let kp = Ed25519Keypair::from_passphrase(key_seed.as_bytes());
+                    let rec = issue_execution_receipt(
+                        store, tool_name, command, output, exit_code, &kp, now,
+                    );
+                    if let Some(nid) = args
+                        .and_then(|a| a.field("node_id"))
+                        .and_then(parse_node_id)
+                    {
+                        attach_receipt_to_node(store, nid, &rec.receipt_id);
+                    }
+                    if let Some(p) = snapshot_path {
+                        let _ = save_full_snapshot(store, manifest, p);
+                    }
+                    rec.to_json().to_json_string()
+                }
+                "verify" => {
+                    let rid = args
+                        .and_then(|a| a.field("receipt_id"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let valid = store
+                        .execution_receipt(rid)
+                        .is_some_and(|r| verify_execution_receipt(store, r));
+                    JsonValue::object(vec![
+                        ("receipt_id", JsonValue::String(rid.to_string())),
+                        ("valid", JsonValue::Bool(valid)),
+                    ])
+                    .to_json_string()
+                }
+                _ => {
+                    if let Some(nid) = args
+                        .and_then(|a| a.field("node_id"))
+                        .and_then(parse_node_id)
+                    {
+                        audit_forged_reasoning(store, nid).map_or_else(
+                            || format!("node `{nid}` not found"),
+                            |v| {
+                                JsonValue::object(vec![
+                                    ("node_id", JsonValue::String(v.node_id.to_string())),
+                                    (
+                                        "claims_prior_verification",
+                                        JsonValue::Bool(v.claims_prior_verification),
+                                    ),
+                                    ("has_valid_receipt", JsonValue::Bool(v.has_valid_receipt)),
+                                    ("is_forged_risk", JsonValue::Bool(v.is_forged_risk)),
+                                    ("reason", JsonValue::String(v.reason)),
+                                ])
+                                .to_json_string()
+                            },
+                        )
+                    } else {
+                        let forged: Vec<JsonValue> = store
+                            .nodes()
+                            .filter_map(|n| audit_forged_reasoning(store, n.id))
+                            .filter(|v| v.is_forged_risk)
+                            .map(|v| {
+                                JsonValue::object(vec![
+                                    ("node_id", JsonValue::String(v.node_id.to_string())),
+                                    ("reason", JsonValue::String(v.reason)),
+                                ])
+                            })
+                            .collect();
+                        JsonValue::object(vec![
+                            (
+                                "receipts_count",
+                                JsonValue::Number(store.execution_receipts().len() as f64),
+                            ),
+                            ("forged_risks", JsonValue::Array(forged)),
+                        ])
+                        .to_json_string()
+                    }
+                }
+            }
+        }
+        "wiki_mind_guard" => {
+            let intent = args
+                .and_then(|a| a.field("root_intent"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let min_align = args
+                .and_then(|a| a.field("min_intent_alignment"))
+                .and_then(JsonValue::as_f64)
+                .unwrap_or(0.25);
+            let explicit_ids = id_list(args.and_then(|a| a.field("node_ids")));
+            let ids = if explicit_ids.is_empty() {
+                let top_k = args
+                    .and_then(|a| a.field("top_k"))
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(8) as usize;
+                let req = QueryRequest::current(intent, now).with_top_k(top_k);
+                engine
+                    .search(store, &req)
+                    .ranked
+                    .into_iter()
+                    .map(|h| h.node_id)
+                    .collect()
+            } else {
+                explicit_ids
+            };
+            let cfg = MindConfig {
+                min_intent_alignment: min_align,
+                ..MindConfig::default()
+            };
+            let rep = screen_retrieved_with_mind(store, intent, &ids, &cfg);
+            JsonValue::object(vec![
+                (
+                    "allowed",
+                    JsonValue::Array(
+                        rep.allowed_ids
+                            .into_iter()
+                            .map(|id| JsonValue::String(id.to_string()))
+                            .collect(),
+                    ),
+                ),
+                ("farma_blocked", JsonValue::Number(rep.farma_blocked as f64)),
+                (
+                    "hijack_blocked",
+                    JsonValue::Number(rep.hijack_blocked as f64),
+                ),
+                (
+                    "blocked",
+                    JsonValue::Array(
+                        rep.blocked
+                            .into_iter()
+                            .map(|d| {
+                                JsonValue::object(vec![
+                                    ("node_id", JsonValue::String(d.node_id.to_string())),
+                                    ("risk_score", JsonValue::Number(d.risk_score)),
+                                    ("reason", JsonValue::String(d.reason)),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+            ])
+            .to_json_string()
+        }
+        "wiki_prospective_index" => {
+            let max_triggers = args
+                .and_then(|a| a.field("max_triggers"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(6) as usize;
+            let targets: Vec<crate::model::NodeId> = if let Some(nid) = args
+                .and_then(|a| a.field("node_id"))
+                .and_then(parse_node_id)
+            {
+                vec![nid]
+            } else {
+                store
+                    .nodes()
+                    .filter(|n| n.status == crate::model::NodeStatus::Active)
+                    .map(|n| n.id)
+                    .collect()
+            };
+            let mut total_added = 0_usize;
+            let mut updated_nodes = 0_usize;
+            for nid in targets {
+                if let Ok(rep) = apply_prospective_indexing(store, nid, max_triggers)
+                    && !rep.triggers_added.is_empty()
+                {
+                    total_added += rep.triggers_added.len();
+                    updated_nodes += 1;
+                }
+            }
+            if total_added > 0
+                && let Some(p) = snapshot_path
+            {
+                let _ = save_full_snapshot(store, manifest, p);
+            }
+            JsonValue::object(vec![
+                ("updated_nodes", JsonValue::Number(updated_nodes as f64)),
+                ("triggers_added", JsonValue::Number(total_added as f64)),
+            ])
+            .to_json_string()
+        }
+        "wiki_jit_ask" => {
+            let query = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let cfg = JitRetrieveConfig {
+                token_budget: args
+                    .and_then(|a| a.field("token_budget"))
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(1_200) as usize,
+                aot_confidence_threshold: args
+                    .and_then(|a| a.field("aot_confidence_threshold"))
+                    .and_then(JsonValue::as_f64)
+                    .unwrap_or(0.60),
+                project_scope: args
+                    .and_then(|a| a.field("project_scope"))
+                    .and_then(JsonValue::as_str)
+                    .map(ToString::to_string),
+                node_set: args
+                    .and_then(|a| a.field("node_set"))
+                    .and_then(JsonValue::as_str)
+                    .map(ToString::to_string),
+                ..JitRetrieveConfig::default()
+            };
+            let mut tmp_wiki = crate::AgentWiki {
+                store: store.clone(),
+                engine: engine.clone(),
+                sync_manifest: manifest.clone(),
+                ccr: ccr.clone(),
+                ..crate::AgentWiki::new()
+            };
+            let res = jit_retrieve_or_fallback(&mut tmp_wiki, query, &cfg, now);
+            JsonValue::object(vec![
+                ("used_jit_fallback", JsonValue::Bool(res.used_jit_fallback)),
+                ("aot_confidence", JsonValue::Number(res.aot_confidence)),
+                ("aot_hits", JsonValue::Number(res.aot_hits as f64)),
+                ("forest_hits", JsonValue::Number(res.forest_hits as f64)),
+                ("ccr_recovered", JsonValue::Number(res.ccr_recovered as f64)),
+                ("rendered", JsonValue::String(res.rendered)),
+            ])
+            .to_json_string()
+        }
+        "wiki_memskill_evolve" => {
+            let domain = args
+                .and_then(|a| a.field("domain"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("default");
+            let query = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("security review");
+            let expected = args
+                .and_then(|a| a.field("expected_node_id"))
+                .and_then(parse_node_id)
+                .or_else(|| store.nodes().next().map(|n| n.id));
+            let must_block = id_list(args.and_then(|a| a.field("must_block_ids")));
+            if let Some(exp_id) = expected {
+                let mut tmp_wiki = crate::AgentWiki {
+                    store: store.clone(),
+                    engine: engine.clone(),
+                    sync_manifest: manifest.clone(),
+                    ccr: ccr.clone(),
+                    ..crate::AgentWiki::new()
+                };
+                let case = MemSkillEvalCase {
+                    query: query.to_string(),
+                    expected_node_id: exp_id,
+                    must_block_ids: must_block,
+                };
+                match evolve_memory_policy(&mut tmp_wiki, domain, &[case], now) {
+                    Ok(rep) => {
+                        if rep.promoted {
+                            *store = tmp_wiki.store;
+                            if let Some(p) = snapshot_path {
+                                let _ = save_full_snapshot(store, manifest, p);
+                            }
+                        }
+                        JsonValue::object(vec![
+                            ("promoted", JsonValue::Bool(rep.promoted)),
+                            ("baseline_score", JsonValue::Number(rep.baseline_score)),
+                            ("evolved_score", JsonValue::Number(rep.evolved_score)),
+                            (
+                                "policy_node_id",
+                                rep.policy_node_id.map_or(JsonValue::Null, |id| {
+                                    JsonValue::String(id.to_string())
+                                }),
+                            ),
+                            (
+                                "prospective_indexing",
+                                JsonValue::Bool(rep.best_params.enable_prospective_indexing),
+                            ),
+                            (
+                                "mind_guard",
+                                JsonValue::Bool(rep.best_params.enable_mind_guard),
+                            ),
+                        ])
+                        .to_json_string()
+                    }
+                    Err(e) => format!("wiki_memskill_evolve error: {e}"),
+                }
+            } else {
+                "wiki_memskill_evolve requires at least one node in store".to_string()
+            }
+        }
         _ => format!("unknown tool: {tool}"),
     };
 
@@ -5341,6 +5822,30 @@ fn tool_manifest(store: &HypergraphStore) -> JsonValue {
         (
             "wiki_skill_factory",
             "OpenKB-inspired Knowledge-to-Skill Factory: compiles a NodeSet or topic neighborhood directly into an AgentShield-clean, SHACL-compliant SKILL.md node even with zero prior agent episodes.",
+        ),
+        (
+            "wiki_binary_cache",
+            "Save or load compact, string-interned, SHA-256-checksummed pure-std .awbin binary snapshots (preserving HypergraphStore, SyncManifest, and active WorkingCanvases with strict workspace path confinement).",
+        ),
+        (
+            "wiki_poem_receipt",
+            "Anti-FARMA Proof-of-Execution Memory (PoEM): issue Ed25519-signed + RFC 6962 Merkle-logged execution receipts, verify receipts, or audit nodes for unbacked forged reasoning claims.",
+        ),
+        (
+            "wiki_mind_guard",
+            "MIND Intent-Aware Memory Injection Defense: read-time Information-Bottleneck screening blocking cross-turn hijacks, exfiltration payloads, and unbacked FARMA claims against root session intent.",
+        ),
+        (
+            "wiki_prospective_index",
+            "Kumiho Prospective Indexing: deterministically synthesize future-scenario trigger cues from constraints, file scopes, and ontology ancestors for proactive retrieval.",
+        ),
+        (
+            "wiki_jit_ask",
+            "JAM Hybrid AOT + Just-In-Time Retrieval: fast cognitive-spectral search with dynamic fallback to PageIndexForest sections and CcrCache raw logs on low confidence or verbatim queries.",
+        ),
+        (
+            "wiki_memskill_evolve",
+            "MemSkill Evolvable Memory Policies: Pareto-gated evolution of domain-specific memory-management parameters (prospective indexing + MIND guard) stored as versioned skills.",
         ),
     ];
     let tools: Vec<JsonValue> = base_tools

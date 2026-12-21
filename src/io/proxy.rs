@@ -214,8 +214,70 @@ pub fn process_proxy_request(
     }
 }
 
+/// Hard maximum HTTP header count accepted by the context proxy.
+pub const MAX_PROXY_HEADERS: usize = 64;
+/// Hard maximum byte length of a single HTTP header line (`8 KiB`).
+pub const MAX_PROXY_HEADER_LINE_BYTES: usize = 8 * 1024;
+/// Hard maximum HTTP body size accepted by the context proxy (`16 MiB`).
+pub const MAX_PROXY_BODY_BYTES: usize = 16 * 1024 * 1024;
+
+/// Validates `upstream_url` against SSRF attacks (blocks non-HTTP schemes, link-local / cloud
+/// metadata endpoints such as `169.254.169.254`, `fe80::`, `0.0.0.0`, and `metadata.google.internal`).
+pub fn validate_upstream_url(upstream_url: &str) -> Result<()> {
+    let trimmed = upstream_url.trim();
+    let rest = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+        .ok_or_else(|| {
+            WikiError::InvalidInput(format!(
+                "upstream URL `{trimmed}` must start with http:// or https://"
+            ))
+        })?;
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err(WikiError::InvalidInput(format!(
+            "invalid upstream authority in `{trimmed}`"
+        )));
+    }
+    let host_low = if authority.starts_with('[') {
+        authority
+            .split(']')
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('[')
+            .to_ascii_lowercase()
+    } else {
+        authority
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    };
+    if host_low.is_empty() {
+        return Err(WikiError::InvalidInput(
+            "upstream URL host cannot be empty".to_string(),
+        ));
+    }
+    let blocked = host_low.starts_with("169.254.")
+        || host_low.starts_with("fe80:")
+        || host_low.starts_with("fd00:ec2:")
+        || host_low == "0.0.0.0"
+        || host_low == "::"
+        || host_low == "metadata.google.internal"
+        || host_low == "metadata"
+        || host_low.ends_with(".internal.cloudapp.net")
+        || host_low == "100.100.100.200";
+    if blocked {
+        return Err(WikiError::InvalidInput(format!(
+            "SSRF guard blocked disallowed upstream host `{host_low}`"
+        )));
+    }
+    Ok(())
+}
+
 /// Starts a blocking localhost transparent HTTP/1.1 LLM context-compression proxy (`agent-wiki proxy`).
 pub fn serve_context_proxy(cfg: &ProxyConfig, ccr: &mut CcrCache) -> Result<()> {
+    validate_upstream_url(&cfg.upstream_base_url)?;
     let listener = TcpListener::bind(&cfg.bind_addr)?;
     let mut stats = ProxyStats::default();
     let timeout = Duration::from_millis(cfg.timeout_ms.max(1_000));
@@ -282,7 +344,15 @@ fn read_http_request(
 ) -> Result<(String, String, Option<String>, String)> {
     let mut reader = BufReader::new(stream);
     let mut request_line = String::new();
-    reader.read_line(&mut request_line)?;
+    let req_n = reader
+        .by_ref()
+        .take((MAX_PROXY_HEADER_LINE_BYTES + 1) as u64)
+        .read_line(&mut request_line)?;
+    if req_n == 0 || req_n > MAX_PROXY_HEADER_LINE_BYTES {
+        return Err(WikiError::Parse(
+            "missing or oversized HTTP request line".to_string(),
+        ));
+    }
     let parts: Vec<&str> = request_line.split_whitespace().collect();
     if parts.len() < 2 {
         return Err(WikiError::Parse("malformed HTTP request line".to_string()));
@@ -292,17 +362,36 @@ fn read_http_request(
 
     let mut content_len = 0_usize;
     let mut bearer = None;
+    let mut header_count = 0_usize;
     loop {
         let mut line = String::new();
-        let n = reader.read_line(&mut line)?;
+        let n = reader
+            .by_ref()
+            .take((MAX_PROXY_HEADER_LINE_BYTES + 1) as u64)
+            .read_line(&mut line)?;
+        if n > MAX_PROXY_HEADER_LINE_BYTES {
+            return Err(WikiError::Parse("oversized HTTP header line".to_string()));
+        }
         if n == 0 || line == "\r\n" || line == "\n" {
             break;
+        }
+        header_count += 1;
+        if header_count > MAX_PROXY_HEADERS {
+            return Err(WikiError::Parse("too many HTTP headers".to_string()));
         }
         if let Some((k, v)) = line.split_once(':') {
             let kl = k.trim().to_ascii_lowercase();
             let val = v.trim();
             if kl == "content-length" {
-                content_len = val.parse::<usize>().unwrap_or(0).min(16 * 1024 * 1024);
+                let parsed = val
+                    .parse::<usize>()
+                    .map_err(|_| WikiError::Parse("invalid Content-Length header".to_string()))?;
+                if parsed > MAX_PROXY_BODY_BYTES {
+                    return Err(WikiError::InvalidInput(format!(
+                        "proxy body {parsed} exceeds {MAX_PROXY_BODY_BYTES} byte limit"
+                    )));
+                }
+                content_len = parsed;
             } else if kl == "authorization"
                 && let Some(tok) = val.strip_prefix("Bearer ")
             {

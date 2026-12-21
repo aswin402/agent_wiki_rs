@@ -27,9 +27,9 @@
     <br />
     <a href="docs/EXTERNAL_BENCHMARK_SHOWDOWN.md">External Showdown</a>
     &middot;
-    <a href="docs/BENCHMARK_LOG.md">39-Track Benchmarks</a>
+    <a href="docs/BENCHMARK_LOG.md">40-Track Benchmarks</a>
     &middot;
-    <a href="CHANGELOG.md">Changelog (v0.16.0)</a>
+    <a href="CHANGELOG.md">Changelog (v0.17.0)</a>
     &middot;
     <a href="https://github.com/aswin402/agent_wiki_rs/issues/new">Report Bug</a>
     &middot;
@@ -147,6 +147,8 @@ flowchart TD
 | **Git Memory Branching + PMI `CO_ACCESSED` + `mem0` Lifecycle & EventBus (`v0.13.0`)** | **Copy-on-Write Branches & 3-Way AGM Merge + PMI Hub-Suppressed `CoAccessed` & $O(Q)$ Queue + `SoftPenalty` + `immutable` / `memory_history` / `mem_upsert` + Dynamic `RetrievalCriteria` / Schema Export + `MemoryEventBus`** | Isolates speculative subagent edits on named Schema `v9` branches with 3-way Subjective-Logic AGM merge & evidence-carrying cherry-picks; discovers zero-overlap associative `CoAccessed` links while suppressing noisy hubs; enables opt-in `SoftPenalty` cross-project recall without breaking RBAC; guards invariants with `immutable` locks, line-diff `memory_history`, and zero-churn `NOOP` upserts; re-scores dynamically via runtime `RetrievalCriteria`; exports structured JSON schemas; and streams lifecycle events to NDJSON/webhooks |
 | **Hash-Pinned Charts + KV-Aligned Proxy + `OKF` v0.3 Attestation + `MemOS` Lifecycle (`v0.14.0`)** | **`capn-hook` SHA-256/CST Worktree Charts + `headroom` Tool-Schema `CacheAligner` / Live-Zone Proxy / Diff & CST `SmartCrusher` + `OKF` v0.3 Trust Tiers / Ed25519 `Attested Computation` / `viz.html` + `MemOS` 3-Tier `MemLifecycle` / Priority `MemTaskScheduler` / Multi-Modal `MemReader`** | Pins codebase discoveries to FIPS 180-4 file & `ast-grep` symbol hashes (auto-invalidating on edit and auto-restoring on revert/worktree); aligns tool schemas & stabilizes volatile system tokens while compressing only live-zone tool outputs (`86.6%` savings, 100% prefix KV-cache hit); enforces OKF trust downgrade, soft `stale_after`, Ed25519 computation proofs & standalone `viz.html`; promotes `L1→L2→L3` into pinned Core Blocks; schedules priority-budgeted ticks; and routes files/diffs/logs/transcripts through one redacted, idempotent `MemReader` front door |
 | **Incremental Lineage + `NodeSet`s/`DataPoint`s + Git `MemFS` & `.af` Bundles (`v0.15.0`)** | **`CocoIndex` Dataflow Lineage Table / Function Memoization / Cascading Orphan Delete & CST `SplitRecursively` + `Cognee` Hyperedge `feedback_weight` / `memify()` / Materialized `NodeSet`s (`BelongsToSet`) / `DataPoint` `index_fields` + `Letta` Bi-Directional Git `MemFS` (`system/` vs `reference/`) & SHA-256 `.af` Agent File** | Enforces `Target = F(Source)` preserving unchanged symbol IDs on edit and cleanly archiving orphans on file delete; chunks code along real CST boundaries; learns per-edge retrieval utility & auto-distills `coding_rules`; enables overlapping `NodeSet` algebra (`Any`/`All`/`Exclude`) & noise-free structured `DataPoint` indexing; projects live memory into a Git-committed progressive `MemFS` tree; and exports/imports complete stateful agents in a tamper-evident `.af` bundle |
+| **Wiki LSP + Mermaid Canvas + Team RBAC + `PageIndexForest` & Skill Factory (`v0.16.0`)** | **`iwe` Pure-`std` Wiki LSP 3.17 / Graph `squash` / Refactor / `DOT` + `TencentDB` Mermaid `WorkingCanvas` / Enterprise Team RBAC / 4-Layer Pyramid + `OpenKB` Multi-Doc `PageIndexForest` / Cross-Page Synthesis / Zero-Episode Skill Factory** | Brings zero-dep IDE navigation (`definition`, `references`, `hover` with belief/OKF/Signet, `codeAction`) and cycle-safe graph squashing; compresses debugging traces into Mermaid canvases with byte-exact CCR drill-down; enforces Team RBAC + Fixed Asset Bindings + `L3→L0` pyramids; prunes unrelated docs in `PageIndexForest`; and compiles cross-page contradictions & zero-episode `SHACL`-clean `SKILL.md`s |
+| **Hardening + Interned Incremental IR + `.awbin` + 2026 Anti-Poisoning & Cognitive Frontier (`v0.17.0`)** | **LSP/CSRF/SSRF/MCP/Timeout Hardening + `TermId(u32)` Incremental `LexicalIndex` & Flat Trigram Arena + SHA-256 `.awbin` Binary Store + Write-Channel Taint / Anti-FARMA `PoEM` / `MIND` + `StateMem` / `Kumiho` / `JAM` / `MemSkill`** | Locks down every local server/subprocess boundary; cuts 5K–25K retrieval p50 latency `22.6%–33.0%` (`15 µs` 1-node incremental sync); cuts snapshot size up to `48%` (`0.52×`) with SHA-256 tamper protection & `WorkingCanvas` persistence; stops untrusted L3 crystallization, forged reasoning attacks (`Ed25519` + RFC 6962 Merkle), and read-time injection hijacks; propagates AGM supersessions to downstream dependents; synthesizes prospective future triggers; falls back to JIT `PageIndexForest`+`CCR`; and evolves Pareto-gated memory policies |
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -164,9 +166,9 @@ flowchart TD
 <!-- BENCHMARKS -->
 ## Benchmarks
 
-Measured deterministically across **38 adversarial evaluation tracks** (`forge run --release --bin agent-wiki-bench`) against standard harness baselines (`FlatBM25`, `HybridRRF`, `BinaryGraphPPR`). See the full `v1 → v29` iteration log in [docs/BENCHMARK_LOG.md](docs/BENCHMARK_LOG.md).
+Measured deterministically across **40 adversarial evaluation tracks** (`forge run --release --bin agent-wiki-bench`) against standard harness baselines (`FlatBM25`, `HybridRRF`, `BinaryGraphPPR`). See the full `v1 → v31` iteration log in [docs/BENCHMARK_LOG.md](docs/BENCHMARK_LOG.md).
 
-| Track & Metric | FlatBM25 (FTS5-like) | HybridRRF (QMD-like) | BinaryGraphPPR (GraphRAG-like) | **`agent_wiki_rs` v0.15.0** |
+| Track & Metric | FlatBM25 (FTS5-like) | HybridRRF (QMD-like) | BinaryGraphPPR (GraphRAG-like) | **`agent_wiki_rs` v0.17.0** |
 |---|---:|---:|---:|---:|
 | **T1 — Multi-Hop Recall@5 / MRR / NDCG@10** | 44.4% / 0.173 / 0.275 | 47.2% / 0.179 / 0.272 | 80.6% / 0.319 / 0.516 | **100.0% / 0.944 / 0.961** |
 | **T1 — 3-Hop Hit@5 / Hub-Clean%** | 50.0% / 77.8% | 60.0% / 77.8% | 40.0% / 44.4% | **100.0% / 100.0%** |
@@ -178,7 +180,7 @@ Measured deterministically across **38 adversarial evaluation tracks** (`forge r
 | **T4 — Cumulative Regret (↓) / Adapt Lag (↓)** | 84.40 / 20.0ep | 84.40 / 20.0ep | 84.40 / 20.0ep | **5.62 / 0.7ep** |
 | **T4B — Context Split (PG / SQLite) + Pitfall** | — | — | — | **100% / 100% / Blocked** |
 | **T5 — Held-Out Lift / Harmful Candidate Gate** | — | — | — | **0.930 → 1.000 / Rejected 1/1** |
-| **T6 — Search p50 (500 / 2k / 5k / 10k nodes)** | — | — | — | **560µs / 801µs / 1.41ms / 1.95ms** |
+| **T6 — Search p50 (500 / 2k / 5k / 10k nodes)** | — | — | — | **727µs / 857µs / 1.05ms / 1.41ms** |
 | **T6 — Dream Consolidation (5k / 10k nodes)** | — | — | — | **30.9 ms / 56.3 ms** |
 | **T7 — Auto-Transcript Temporal / Synonym@3** | 33.3% / 0.0% | 33.3% / 12.5% | — | **100.0% / 100.0%** |
 | **T7 — Cross-Session Hop / Abstention Safety** | 50.0% / 68.8% | 50.0% / 77.1% | — | **100.0% / 100.0%** |
@@ -214,6 +216,7 @@ Measured deterministically across **38 adversarial evaluation tracks** (`forge r
 | **T37 — `v0.14.0` `capn-hook` + `headroom` + `OKF` v0.3 + `MemOS` Frontier (Charts+Worktree+v10 / Align+Diff+Proxy / OKF Trust+Attest+Viz / 3-Tier Lifecycle+Pin / Priority-Budgeted Scheduler / Unified `MemReader`)** | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
 | **T38 — `v0.15.0` `CocoIndex` + `Cognee` + `Letta` Frontier (Lineage+Memo+Delete / `SplitRecursively` CST / Edge `feedback_weight`+`memify` / `NodeSet`s+`DataPoint` `index_fields` / Git `MemFS` / Portable `.af`)** | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
 | **T39 — `v0.16.0` `iwe` + `TencentDB-Agent-Memory` + `OpenKB` Frontier (Pure-`std` Wiki LSP 3.17 / Squash+Refactor+DOT / Mermaid Canvas+CCR Drill / Team RBAC+Bindings+4-Layer Pyramid+v12 / Multi-Doc `PageIndexForest` / Cross-Page+Skill Factory)** | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
+| **T40 — `v0.17.0` Hardening, Interned Incremental IR, `.awbin` & 2026 Anti-Poisoning / Cognitive Frontier (LSP/CSRF/SSRF/MCP Sandbox / Interned Incr Lex / `.awbin`+SHA-256 / Taint+`PoEM`+`MIND` / `StateMem`+`Kumiho` / `JAM`+`MemSkill`)** | — | — | — | **Exact / Exact (`15µs`) / Exact (`0.52×`) / Exact / Exact / Exact** |
 
 ### Real-World External Datasets, 4-Bit `Model2Vec` (`4.51 MB` RAM) & Live OpenAI Codex CLI A/B (`v0.5.0`)
 
@@ -269,7 +272,7 @@ bash benchmarks/run_live_codex_ab.sh /tmp/agent_wiki_ext_datasets /tmp/agent_wik
    ```sh
    cargo test
    ```
-4. Reproduce the full 39-track benchmark suite
+4. Reproduce the full 40-track benchmark suite
    ```sh
    forge run --release --bin agent-wiki-bench
    ```
@@ -523,7 +526,8 @@ _For architectural specifications and mathematical derivations, see [docs/RESEAR
 - [x] `v0.14.0` `capn-hook` + `headroom` + `OKF` v0.3 + `MemOS` Frontier: Hash-pinned, self-invalidating Git-worktree-portable navigational charts (`ChartRegistry` + `ast-grep` CST symbol anchors + Schema `v10` / `WalOp::SyncCharts`), `headroom` Tool-Schema `CacheAligner` + Live-Zone-Only tool-output compressor + Diff/CST `SmartCrusher` + transparent pure-`std` HTTP/1.1 LLM proxy (`/health`, `/stats`, `/ccr/<key>`), `OKF` v0.3 trust tiers + agent-edit downgrade + soft `stale_after` + RFC 8032 Ed25519 `Attested Computation` + standalone `viz.html` explorer, `MemOS` 3-tier `MemLifecycle` (`L1→L2→L3` Core Block pinning), latency-budgeted 4-priority `MemTaskScheduler`, and unified multi-modal `MemReader` front door
 - [x] `v0.15.0` `CocoIndex` + `Cognee` + `Letta` Frontier: Incremental dataflow `LineageTrackingTable` (`Target = F(Source)`), function-level memoization (`upsert_synced_node_preserving`), cascading orphan-delete reconciliation + `CocoInsight` reverse/forward inspector, CST-backed syntax-aware `SplitRecursively`, dynamic associative hyperedge `feedback_weight` reinforcement + `memify()` `CodingRules` distillation, materialized graph `NodeSet`s (`EdgeKind::BelongsToSet` `Any`/`All`/`Exclude`) + typed `DataPoint` field-selective `index_fields`, bi-directional Git-backed `MemFS` (`system/` vs `reference/` + auto-commit + `AgentShield`/`immutable`/`OKF` guarded pull), and tamper-evident SHA-256 `.af` (Agent File) whole-agent serialization
 - [x] `v0.16.0` `iwe` + `TencentDB-Agent-Memory` + `OpenKB` Frontier: Built-in pure-`std` Wiki LSP 3.17 stdio server (`definition`, `references`, `hover` with belief/OKF/Signet, `completion`, `workspace/symbol`, `codeAction`), cycle-safe heading-shifted graph `squash` + structural Markdown refactoring (`extract`/`inline`/`normalize`) + Graphviz `export-dot`, symbolic Mermaid `WorkingCanvas` with automatic CCR raw-log offloading & white-box `drill_down`, Enterprise `TeamRegistry` RBAC (`Owner`/`Admin`/`Member`) + Fixed Asset Bindings + bidirectional 4-layer Progressive Pyramid (`L3 Persona → L2 Scenario → L1 Atom → L0 Raw/CCR`), corpus-wide multi-document `PageIndexForest` two-stage beam-pruned tree search, and incremental cross-page wiki synthesis (`## Contradictions & Disagreements`) + zero-episode `AgentShield`/`SHACL`-compliant Knowledge-to-Skill Factory
-- [x] 39-track comparative benchmark suite scaling to 25,000+ nodes & 96-tool MCP server (schema v12)
+- [x] `v0.17.0` Protocol & Sandbox Security Hardening, Incremental Interned IR, `.awbin` Binary Store & 2026 Anti-Poisoning / Cognitive Frontier: LSP frame/header caps, Web UI DNS-rebinding & constant-time CSRF `POST` gate, Proxy SSRF guard, MCP canonicalized workspace path confinement, subprocess timeouts, `TermId(u32)` interned incremental `LexicalIndex` + flat trigram arena (`15 µs` 1-node sync, `1.03 ms` 25K p50), SHA-256-checksummed pure-`std` `.awbin` binary snapshots (`0.52×` JSON incl. `WorkingCanvas`), Write-Channel Taint blocking L3 promotion, Anti-FARMA `PoEM` (Ed25519 + RFC 6962 Merkle receipts persisted in Schema `v13`), `MIND` read-time injection defense, live `StateMem` supersession dependency propagation, `Kumiho` prospective indexing, `JAM` hybrid AOT+JIT retrieval, and `MemSkill` Pareto-gated policy evolution
+- [x] 40-track comparative benchmark suite scaling to 25,000+ nodes & 102-tool MCP server (schema v13 + `.awbin`)
 - [ ] Optional TLS (`https://`) feature flag for remote OpenAI/Anthropic embedding & extraction APIs
 - [ ] Published crates.io release & Homebrew tap formula for one-line global installs
 
@@ -581,8 +585,8 @@ Design ideas and algorithmic inspirations synthesized from across the AI agent &
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- MARKDOWN LINKS & IMAGES -->
-[release-shield]: https://img.shields.io/badge/version-v0.16.0-F97316?style=for-the-badge
-[release-url]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.16.0
+[release-shield]: https://img.shields.io/badge/version-v0.17.0-F97316?style=for-the-badge
+[release-url]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.17.0
 [repo-url]: https://github.com/aswin402/agent_wiki_rs
 [zero-deps-shield]: https://img.shields.io/badge/dependencies-0_crates-10B981?style=for-the-badge
 [contributors-shield]: https://img.shields.io/github/contributors/aswin402/agent_wiki_rs.svg?style=for-the-badge

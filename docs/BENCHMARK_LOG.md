@@ -1,6 +1,6 @@
-# Iterative Benchmark Log (`v1` → `v30`)
+# Iterative Benchmark Log (`v1` → `v31`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 39-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 40-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
@@ -38,6 +38,24 @@ Every architectural decision in `agent_wiki_rs` was verified through a repeatabl
 | **T37: `v0.14.0` `capn-hook` + `headroom` + `OKF` v0.3 + `MemOS` Frontier (Charts+Worktree+v10, Align+Diff+Proxy, OKF Trust+Attest+Viz, 3-Tier Lifecycle+Pin, Priority-Budgeted Scheduler, Multi-Modal `MemReader`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
 | **T38: `v0.15.0` `CocoIndex` + `Cognee` + `Letta` Frontier (Lineage+Memo+Delete, `SplitRecursively` CST, Edge `feedback_weight`+`memify`, `NodeSet`s+`DataPoint` `index_fields`, Git `MemFS`, Portable `.af`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
 | **T39: `v0.16.0` `iwe` + `TencentDB-Agent-Memory` + `OpenKB` Frontier (Pure-`std` Wiki LSP 3.17, Squash/Refactor/DOT, Mermaid Canvas+CCR Drill, Team RBAC+Bindings+4-Layer Pyramid+v12, Multi-Doc `PageIndexForest`, Cross-Page Synthesis+Skill Factory)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
+| **T40: `v0.17.0` Hardening, Interned Incremental IR, `.awbin` & 2026 Anti-Poisoning / Cognitive Frontier (LSP/CSRF/SSRF/MCP Sandbox, Interned Incr Lex `15µs`, `.awbin` `0.52×`+SHA-256, Taint+`PoEM`+`MIND`, `StateMem`+`Kumiho`, `JAM`+`MemSkill`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact (`15µs`, 25K `1.03ms`) / Exact (`0.52×`) / Exact / Exact / Exact** |
+
+## v30 → v31 (`v0.16.0` → `v0.17.0`): Protocol Hardening, Incremental Interned IR, `.awbin` Binary Store & 2026 Anti-Poisoning / Cognitive Frontier (Track 40)
+
+Hardened all local server, proxy, MCP, and subprocess boundaries, eliminated `String`-keyed inverted-index duplication and per-document trigram heap allocations via `TermId(u32)` interning + contiguous flat trigram arenas + $O(\Delta)$ incremental index syncing, shipped a pure-`std` SHA-256-checksummed `.awbin` binary store, and integrated 2026 anti-poisoning (`WriteChannel` taint, Anti-FARMA `PoEM`, `MIND`) and cognitive-memory (`StateMem`, `Kumiho`, `JAM`, `MemSkill`) architectures — verified across **40/40 tracks** (`150/150` unit & integration tests, 0 warnings) and live repo CLI + **102-tool MCP** self-audit (`148` files / `2,135` nodes, `AgentShield PASS (clean, 0 findings)`):
+
+- **Measured Latency & Storage Gains (`v0.16.0 → v0.17.0` Release):**
+  - **Track 6 — 5,000-node Search p50:** `1.43 ms → 1.05 ms` (**`-26.5%`** faster)
+  - **Track 6 — 10,000-node Search p50:** `2.10 ms → 1.41 ms` (**`-33.0%`** faster)
+  - **Track 25 — 25,000-node Search p50:** `1.33 ms → 1.03 ms` (**`-22.6%`** faster)
+  - **Track 26 / 27 / 28 Vector IR:** `Int8` HNSW `29.0 µs` (`11.8×`), `RaBitQ-4bit` HNSW `36.0 µs`, `.rq4` cold load `39.0 µs`
+  - **Track 4 — Skill Routing & Drift:** **`88.3% / 85.0% / 5.62 / 0.7ep`** (exact zero regression)
+  - **Track 40 — Incremental 1-Node `LexicalIndex::sync`:** **`15 µs`** (with $O(1)$ skip on non-node writes and 100% score-exact `Block-Max WAND` parity)
+  - **Track 40 — `.awbin` Binary Store:** **`0.52×`** JSON size on benchmark store (`48%` smaller); **`2.3 MB`** vs **`3.7 MB`** JSON live on this 2,135-node repo (`37.8%` smaller, `9,477` interned strings, SHA-256 tamper rejection & `WorkingCanvas` persistence)
+- **Verified Track 40 Security & 2026 Frontier Results:**
+  - **Hardening:** Oversized LSP `Content-Length` rejected without OOM; Web UI rejects non-loopback `Host` (`403`), `GET` mutations (`405`), and missing/invalid CSRF `X-AgentWiki-Token` (`403`); Proxy blocks cloud metadata/link-local SSRF (`169.254.*`, `metadata.google.internal`, `file://`); MCP confines all file operations to canonicalized workspace root; `distill`/`live_ab` enforce subprocess timeouts.
+  - **Anti-Poisoning:** `WriteChannel::UntrustedExternalTool` blocked from `ActivationL3` crystallization; Anti-FARMA `PoEM` issues RFC 8032 `Ed25519` + RFC 6962 Merkle receipts persisted in Schema `v13` and flags unbacked verification-bypass claims; `MIND` screens retrieved nodes against root session intent blocking cross-turn hijacks & unbacked FARMA nodes.
+  - **Cognitive Frontier:** Live AGM supersession propagates `needs_reverification` + uncertainty shift along `StateMem` dependency chains; `Kumiho` synthesizes future-scenario triggers; `JAM` falls back cleanly to `PageIndexForest` (`177/181` docs pruned live) + `CcrCache` raw logs; `MemSkill` promotes Pareto-superior memory policies as versioned skills.
 
 ## v29 → v30 (`v0.15.0` → `v0.16.0`): `iwe` Wiki LSP / Squash / Refactor / DOT, `TencentDB` Mermaid Canvas / Team RBAC / 4-Layer Pyramid, and `OpenKB` Multi-Doc `PageIndexForest` / Cross-Page Synthesis / Skill Factory (Track 39)
 

@@ -2,6 +2,7 @@
 //! auto-compiled codebase wikis, local HTTP viewer, deterministic JSON, and MCP server.
 
 pub mod agent_file;
+pub mod binary_store;
 pub mod compile_wiki;
 pub mod crypto_log;
 pub mod dox;
@@ -32,6 +33,10 @@ pub use agent_file::{
     AGENT_FILE_SCHEMA, AgentFileConfig, AgentFileExport, AgentFileImportReport,
     AgentFileInspection, export_agent_file, import_agent_file, inspect_agent_file,
     write_agent_file,
+};
+pub use binary_store::{
+    AWBIN_MAGIC, AWBIN_VERSION, BinarySnapshotInfo, decode_binary_snapshot, encode_binary_snapshot,
+    load_binary_snapshot, save_binary_snapshot,
 };
 pub use compile_wiki::{CompileWikiReport, WikiVerbosity, compile_wiki_tree};
 pub use crypto_log::{
@@ -66,7 +71,7 @@ pub use markdown_refactor::{
     adjust_markdown_headings, export_graph_dot, extract_section_to_file, inline_markdown_link,
     normalize_markdown_workspace, shift_markdown_headings, squash_node_graph,
 };
-pub use mcp::{maybe_spill_to_sidechannel, run_mcp_stdio};
+pub use mcp::{maybe_spill_to_sidechannel, resolve_confined_workspace_path, run_mcp_stdio};
 pub use memcube::{
     MemCubeExportConfig, MemCubeExportReport, MemCubeMetadata, MemCubeMountReport, export_memcube,
     inspect_memcube, mount_memcube,
@@ -87,8 +92,14 @@ pub use okf::{
     okf_freshness_factor, parse_attested_computation, parse_okf_timestamp, render_okf_viz_html,
     validate_okf_bundle, verify_attested_computation,
 };
-pub use persistence::{load_full_snapshot, load_snapshot, save_full_snapshot, save_snapshot};
-pub use proxy::{ProxyAction, ProxyConfig, ProxyStats, process_proxy_request, serve_context_proxy};
+pub use persistence::{
+    decode_full_snapshot_json, encode_full_snapshot_json, load_full_snapshot, load_snapshot,
+    save_full_snapshot, save_snapshot,
+};
+pub use proxy::{
+    MAX_PROXY_BODY_BYTES, MAX_PROXY_HEADER_LINE_BYTES, MAX_PROXY_HEADERS, ProxyAction, ProxyConfig,
+    ProxyStats, process_proxy_request, serve_context_proxy, validate_upstream_url,
+};
 pub use session_commit::{
     MemoryDiffOp, SessionCommitReport, SessionTurnInput, commit_session,
     parse_session_transcript_text,
@@ -111,4 +122,7 @@ pub use watch::{
     FileFingerprint, WatchConfig, WatchDelta, WatchSessionReport, WatchState, WatchTickReport,
     diff_fingerprints, scan_directory_fingerprints, watch_loop, watch_once,
 };
-pub use web::{HttpResponse, handle_http_request, serve_web_ui};
+pub use web::{
+    HttpResponse, constant_time_eq, generate_session_csrf_token, handle_http_request,
+    handle_http_request_secured, is_allowed_local_host, is_mutating_api_path, serve_web_ui,
+};

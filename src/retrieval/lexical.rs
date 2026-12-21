@@ -1,10 +1,11 @@
-//! Flat-array indexed BM25+, df-pruned inverted subword character-trigram cosine,
-//! optional dense embeddings, and Reciprocal Rank Fusion (RRF) seed generation.
+//! Flat-array interned BM25+, df-pruned inverted subword character-trigram cosine over a
+//! contiguous flat trigram arena, `O(delta)` incremental delta sync, optional dense embeddings,
+//! and Reciprocal Rank Fusion (RRF) seed generation.
 
 use std::collections::{BTreeMap, HashMap};
 
 use crate::graph::HypergraphStore;
-use crate::model::NodeId;
+use crate::model::{Node, NodeId};
 use crate::retrieval::tokenizer::{char_trigram_weights, tokenize};
 
 /// BM25+ saturation parameter `k1`.
@@ -39,11 +40,14 @@ impl Embedder for NoopEmbedder {
 }
 
 /// Indexed document metadata stored in a contiguous flat `Vec` indexed by dense doc index.
-#[derive(Debug, Clone)]
+/// Trigram weights live in one contiguous `trigram_arena` slice `(trigram_start, trigram_len)`
+/// to eliminate per-document heap `BTreeMap` allocations.
+#[derive(Debug, Clone, Copy)]
 struct IndexedDoc {
     id: NodeId,
     weighted_len: f64,
-    trigrams: BTreeMap<u32, f64>,
+    trigram_start: u32,
+    trigram_len: u32,
     trigger_len: usize,
 }
 
@@ -57,9 +61,9 @@ struct PostingBlock {
     max_doc_idx: usize,
     /// Exact upper bound on `idf * tf_sat` achievable by any document in this block.
     max_score: f64,
-    /// Inclusive start offset into `postings[term]`.
+    /// Inclusive start offset into `postings[term_id]`.
     start: usize,
-    /// Exclusive end offset into `postings[term]`.
+    /// Exclusive end offset into `postings[term_id]`.
     end: usize,
 }
 
@@ -100,30 +104,42 @@ impl BmwTermCursor<'_> {
     }
 }
 
-/// Zero-hash hot-path lexical & subword inverted index synchronized with [`HypergraphStore::revision`].
+/// Zero-hash hot-path lexical & subword inverted index with `TermId(u32)` string interning,
+/// contiguous flat trigram arena, and `O(delta)` incremental sync against [`HypergraphStore`].
 #[derive(Debug, Clone, Default)]
 pub struct LexicalIndex {
     built_revision: u64,
     doc_count: usize,
+    total_weighted_len: f64,
     avg_doc_len: f64,
+    /// Average document length at the last full `Block-Max WAND` build (guards drift < 2%).
+    bmw_ref_avg_len: f64,
+    /// Telemetry counters for incremental delta sync vs full rebuilds.
+    incremental_syncs: usize,
+    full_rebuilds: usize,
     /// Dense doc index lookup (`NodeId -> doc_idx`).
     id_to_idx: HashMap<NodeId, usize>,
     /// Contiguous per-document metadata.
     docs: Vec<IndexedDoc>,
-    /// Inverted term postings using dense doc indices: `term -> Vec<(doc_idx, weighted_tf)>`.
-    postings: HashMap<String, Vec<(usize, f64)>>,
-    /// `Block-Max WAND` 64-doc block upper-bound summaries per term.
-    block_max: HashMap<String, Vec<PostingBlock>>,
-    /// Global per-term maximum BM25+ contribution across all blocks.
-    term_max_score: HashMap<String, f64>,
+    /// Single flat contiguous sorted `(trigram_id, weight)` arena shared by all documents.
+    trigram_arena: Vec<(u32, f32)>,
+    /// String interning table mapping every unique normalized token once to compact `TermId(u32)`.
+    term_to_id: HashMap<String, u32>,
+    /// Interned term postings indexed by `TermId`: `term_id -> Vec<(doc_idx, weighted_tf)>`.
+    postings: Vec<Vec<(usize, f64)>>,
+    /// `Block-Max WAND` 64-doc block upper-bound summaries indexed by `TermId`.
+    block_max: Vec<Vec<PostingBlock>>,
+    /// Global per-term maximum BM25+ contribution indexed by `TermId`.
+    term_max_score: Vec<f64>,
+    /// Interned trigger postings indexed by `TermId`: `term_id -> Vec<doc_idx>`.
+    trigger_postings: Vec<Vec<usize>>,
     /// Inverted character-trigram postings using dense doc indices: `trigram -> Vec<(doc_idx, weight)>`.
     trigram_postings: HashMap<u32, Vec<(usize, f64)>>,
-    /// Inverted trigger postings using dense doc indices: `token -> Vec<doc_idx>`.
-    trigger_postings: HashMap<String, Vec<usize>>,
     /// Dense doc indices of nodes carrying external embeddings.
     dense_docs: Vec<usize>,
-    // Pre-allocated O(touched) reusable scratchpad arrays (eliminates O(N) zeroing per query!).
+    // Pre-allocated O(touched) reusable scratchpad arrays (eliminates O(N) zeroing & per-query HashMaps!).
     scratch_bm25: Vec<f64>,
+    scratch_term_hits: Vec<u16>,
     scratch_tri: Vec<f64>,
     scratch_trig: Vec<f64>,
     scratch_trig_hits: Vec<usize>,
@@ -158,173 +174,311 @@ impl LexicalIndex {
         Self::default()
     }
 
-    /// Rebuilds the index if the hypergraph has mutated since the last sync.
+    /// Returns `(incremental_syncs, full_rebuilds)` telemetry counters.
+    #[must_use]
+    pub const fn sync_stats(&self) -> (usize, usize) {
+        (self.incremental_syncs, self.full_rebuilds)
+    }
+
+    /// Returns the number of uniquely interned vocabulary terms (`TermId` table size).
+    #[must_use]
+    pub fn vocab_size(&self) -> usize {
+        self.term_to_id.len()
+    }
+
+    /// Returns the total `(trigram, weight)` entries stored inside the flat contiguous arena.
+    #[must_use]
+    pub fn trigram_arena_len(&self) -> usize {
+        self.trigram_arena.len()
+    }
+
+    fn intern_term(&mut self, term: &str) -> usize {
+        if let Some(&tid) = self.term_to_id.get(term) {
+            return tid as usize;
+        }
+        let tid = self.postings.len();
+        self.term_to_id.insert(term.to_string(), tid as u32);
+        self.postings.push(Vec::new());
+        self.block_max.push(Vec::new());
+        self.term_max_score.push(0.0);
+        self.trigger_postings.push(Vec::new());
+        tid
+    }
+
+    #[inline]
+    fn lookup_term(&self, term: &str) -> Option<usize> {
+        self.term_to_id.get(term).map(|&id| id as usize)
+    }
+
+    /// Synchronizes the index with `store`, automatically taking the `O(delta)` incremental
+    /// fast path when only a small batch of newly appended nodes (or non-node mutations like
+    /// edges/episodes/teams) changed since the previous sync.
     pub fn sync(&mut self, store: &HypergraphStore) {
-        if self.built_revision == store.revision() && self.doc_count == store.node_count() {
+        let store_rev = store.revision();
+        if self.built_revision == store_rev && self.doc_count == store.node_count() {
             return;
         }
+
+        // Attempt O(delta) incremental sync when an index already exists and the store dirty ring covers it!
+        if self.built_revision > 0
+            && self.doc_count > 0
+            && store.node_count() >= self.doc_count
+            && let Some(dirty_ids) = store.dirty_nodes_since(self.built_revision)
+        {
+            if dirty_ids.is_empty() && store.node_count() == self.doc_count {
+                // Only edges, episodes, teams, or metadata outside node text mutated -> O(1) skip!
+                self.built_revision = store_rev;
+                self.incremental_syncs += 1;
+                return;
+            }
+            let can_append = dirty_ids.len() <= 64
+                && self.doc_count + dirty_ids.len() == store.node_count()
+                && dirty_ids
+                    .iter()
+                    .all(|nid| !self.id_to_idx.contains_key(nid) && store.node(*nid).is_some());
+            if can_append && self.try_incremental_append(store, &dirty_ids, store_rev) {
+                self.incremental_syncs += 1;
+                return;
+            }
+        }
+
+        self.rebuild_full(store);
+    }
+
+    fn try_incremental_append(
+        &mut self,
+        store: &HypergraphStore,
+        new_ids: &[NodeId],
+        store_rev: u64,
+    ) -> bool {
+        let mut sorted_ids = new_ids.to_vec();
+        sorted_ids.sort();
+        let mut touched_terms: Vec<usize> = Vec::with_capacity(new_ids.len() * 16);
+
+        for nid in sorted_ids {
+            let Some(node) = store.node(nid) else {
+                return false;
+            };
+            self.index_single_node(node, Some(&mut touched_terms));
+        }
+
+        self.doc_count = self.docs.len();
+        self.avg_doc_len = if self.doc_count == 0 {
+            1.0
+        } else {
+            (self.total_weighted_len / self.doc_count as f64).max(1.0)
+        };
+
+        // If avg_doc_len drifted > 2% from the Block-Max WAND reference length, fall back to a
+        // fresh full rebuild so every 64-doc upper bound remains 100% score-exact!
+        let rel_drift =
+            (self.avg_doc_len - self.bmw_ref_avg_len).abs() / self.bmw_ref_avg_len.max(1.0);
+        if rel_drift > 0.02 {
+            return false;
+        }
+
+        // Recompute Block-Max WAND blocks ONLY for the touched TermIds!
+        touched_terms.sort_unstable();
+        touched_terms.dedup();
+        let n_docs = self.doc_count as f64;
+        for tid in touched_terms {
+            self.rebuild_term_blocks(tid, n_docs);
+        }
+
+        // Grow reusable O(touched) scratch arrays without reallocating untouched prefixes.
+        self.resize_scratch(self.doc_count);
+        self.built_revision = store_rev;
+        true
+    }
+
+    fn rebuild_full(&mut self, store: &HypergraphStore) {
         self.id_to_idx.clear();
         self.docs.clear();
+        self.trigram_arena.clear();
+        self.term_to_id.clear();
         self.postings.clear();
         self.block_max.clear();
         self.term_max_score.clear();
         self.trigram_postings.clear();
         self.trigger_postings.clear();
         self.dense_docs.clear();
+        self.total_weighted_len = 0.0;
         self.doc_count = store.node_count();
         self.docs.reserve(self.doc_count);
         self.id_to_idx.reserve(self.doc_count);
 
-        let mut total_len = 0.0;
         for node in store.nodes() {
-            let doc_idx = self.docs.len();
-            self.id_to_idx.insert(node.id, doc_idx);
-
-            let mut tf: HashMap<String, f64> = HashMap::new();
-            accumulate_field(&mut tf, &node.title, 3.0);
-            for trig in &node.triggers {
-                accumulate_field(&mut tf, trig, 3.2);
-            }
-            for tag in &node.tags {
-                accumulate_field(&mut tf, tag, 2.4);
-            }
-            let combined_text = if node.index_fields.is_empty() {
-                accumulate_field(&mut tf, &node.content.digest, 1.5);
-                accumulate_field(&mut tf, &node.content.full, 1.0);
-                if let Some(ref claim) = node.claim_key {
-                    accumulate_field(&mut tf, &claim.subject, 2.6);
-                    accumulate_field(&mut tf, &claim.predicate, 2.2);
-                    accumulate_field(&mut tf, &claim.value, 2.2);
-                }
-                for step in &node.workflow_steps {
-                    accumulate_field(&mut tf, step, 1.8);
-                }
-                format!(
-                    "{} {} {} {}",
-                    node.title,
-                    node.tags.join(" "),
-                    node.triggers.join(" "),
-                    node.content.digest
-                )
-            } else {
-                // `Cognee` `DataPoint` field-selective indexing: ONLY whitelisted `extra_frontmatter`
-                // keys enter BM25+ & trigrams, preventing noisy metadata fields from diluting recall!
-                let mut selective_parts = vec![node.title.clone(), node.tags.join(" ")];
-                for key in &node.index_fields {
-                    if let Some(val) = node.extra_frontmatter.get(key) {
-                        accumulate_field(&mut tf, val, 2.0);
-                        selective_parts.push(val.clone());
-                    }
-                }
-                selective_parts.join(" ")
-            };
-
-            let weighted_len: f64 = tf.values().sum::<f64>().max(1.0);
-            total_len += weighted_len;
-
-            for (term, weight) in tf {
-                self.postings
-                    .entry(term)
-                    .or_default()
-                    .push((doc_idx, weight));
-            }
-
-            let trigrams = char_trigram_weights(&combined_text);
-            for (&tg, &w) in &trigrams {
-                self.trigram_postings
-                    .entry(tg)
-                    .or_default()
-                    .push((doc_idx, w));
-            }
-
-            let mut trigger_tokens: Vec<String> =
-                node.triggers.iter().flat_map(|t| tokenize(t)).collect();
-            trigger_tokens.sort();
-            trigger_tokens.dedup();
-            let trigger_len = trigger_tokens.len();
-            for tok in trigger_tokens {
-                self.trigger_postings.entry(tok).or_default().push(doc_idx);
-            }
-
-            if node.embedding.is_some() {
-                self.dense_docs.push(doc_idx);
-            }
-
-            self.docs.push(IndexedDoc {
-                id: node.id,
-                weighted_len,
-                trigrams,
-                trigger_len,
-            });
+            self.index_single_node(node, None);
         }
 
         self.avg_doc_len = if self.doc_count == 0 {
             1.0
         } else {
-            (total_len / self.doc_count as f64).max(1.0)
+            (self.total_weighted_len / self.doc_count as f64).max(1.0)
         };
-        // Precompute exact 64-doc `Block-Max WAND` upper bounds per term for dynamic pruning.
+        self.bmw_ref_avg_len = self.avg_doc_len;
+
+        // Precompute exact 64-doc `Block-Max WAND` upper bounds per interned TermId.
         let n_docs = self.doc_count as f64;
-        for (term, list) in &self.postings {
-            let df = list.len() as f64;
-            let idf = ((n_docs + 1.0) / (df + 0.5)).ln().max(0.15);
-            let mut blocks = Vec::with_capacity(list.len().div_ceil(BMW_BLOCK_SIZE));
-            let mut global_max = 0.0_f64;
-            let mut start = 0_usize;
-            while start < list.len() {
-                let end = (start + BMW_BLOCK_SIZE).min(list.len());
-                let mut blk_max = 0.0_f64;
-                for &(doc_idx, tf) in &list[start..end] {
-                    let doc_len = self.docs[doc_idx].weighted_len;
-                    let norm = 1.0 - BM25_B + BM25_B * (doc_len / self.avg_doc_len);
-                    let tf_sat = ((tf * (BM25_K1 + 1.0)) / (tf + BM25_K1 * norm)) + BM25_DELTA;
-                    let sc = idf * tf_sat;
-                    if sc > blk_max {
-                        blk_max = sc;
-                    }
-                }
-                if blk_max > global_max {
-                    global_max = blk_max;
-                }
-                blocks.push(PostingBlock {
-                    max_doc_idx: list[end - 1].0,
-                    max_score: blk_max,
-                    start,
-                    end,
-                });
-                start = end;
-            }
-            self.term_max_score.insert(term.clone(), global_max);
-            self.block_max.insert(term.clone(), blocks);
+        for tid in 0..self.postings.len() {
+            self.rebuild_term_blocks(tid, n_docs);
         }
-        // Size reusable O(touched) query scratch buffers once per corpus mutation.
-        self.scratch_bm25.clear();
-        self.scratch_bm25.resize(self.doc_count, 0.0);
-        self.scratch_tri.clear();
-        self.scratch_tri.resize(self.doc_count, 0.0);
-        self.scratch_trig.clear();
-        self.scratch_trig.resize(self.doc_count, 0.0);
-        self.scratch_trig_hits.clear();
-        self.scratch_trig_hits.resize(self.doc_count, 0);
-        self.scratch_dense.clear();
-        self.scratch_dense.resize(self.doc_count, 0.0);
-        self.scratch_rrf.clear();
-        self.scratch_rrf.resize(self.doc_count, 0.0);
-        self.scratch_touched.clear();
-        self.scratch_touched.resize(self.doc_count, false);
+
+        self.resize_scratch(self.doc_count);
         self.built_revision = store.revision();
+        self.full_rebuilds += 1;
     }
 
-    /// Returns precomputed trigram vector for a node (used by submodular Facility Location packer).
+    fn index_single_node(&mut self, node: &Node, mut touched_terms: Option<&mut Vec<usize>>) {
+        let doc_idx = self.docs.len();
+        self.id_to_idx.insert(node.id, doc_idx);
+
+        let mut tf: HashMap<String, f64> = HashMap::new();
+        accumulate_field(&mut tf, &node.title, 3.0);
+        for trig in &node.triggers {
+            accumulate_field(&mut tf, trig, 3.2);
+        }
+        for tag in &node.tags {
+            accumulate_field(&mut tf, tag, 2.4);
+        }
+        let combined_text = if node.index_fields.is_empty() {
+            accumulate_field(&mut tf, &node.content.digest, 1.5);
+            accumulate_field(&mut tf, &node.content.full, 1.0);
+            if let Some(ref claim) = node.claim_key {
+                accumulate_field(&mut tf, &claim.subject, 2.6);
+                accumulate_field(&mut tf, &claim.predicate, 2.2);
+                accumulate_field(&mut tf, &claim.value, 2.2);
+            }
+            for step in &node.workflow_steps {
+                accumulate_field(&mut tf, step, 1.8);
+            }
+            format!(
+                "{} {} {} {}",
+                node.title,
+                node.tags.join(" "),
+                node.triggers.join(" "),
+                node.content.digest
+            )
+        } else {
+            // `Cognee` `DataPoint` field-selective indexing: ONLY whitelisted `extra_frontmatter`
+            // keys enter BM25+ & trigrams, preventing noisy metadata fields from diluting recall!
+            let mut selective_parts = vec![node.title.clone(), node.tags.join(" ")];
+            for key in &node.index_fields {
+                if let Some(val) = node.extra_frontmatter.get(key) {
+                    accumulate_field(&mut tf, val, 2.0);
+                    selective_parts.push(val.clone());
+                }
+            }
+            selective_parts.join(" ")
+        };
+
+        let weighted_len: f64 = tf.values().sum::<f64>().max(1.0);
+        self.total_weighted_len += weighted_len;
+
+        for (term, weight) in tf {
+            let tid = self.intern_term(&term);
+            self.postings[tid].push((doc_idx, weight));
+            if let Some(ref mut touched) = touched_terms {
+                touched.push(tid);
+            }
+        }
+
+        let trigrams = char_trigram_weights(&combined_text);
+        let trigram_start = self.trigram_arena.len() as u32;
+        for (&tg, &w) in &trigrams {
+            self.trigram_arena.push((tg, w as f32));
+            self.trigram_postings
+                .entry(tg)
+                .or_default()
+                .push((doc_idx, w));
+        }
+        let trigram_len = self.trigram_arena.len() as u32 - trigram_start;
+
+        let mut trigger_tokens: Vec<String> =
+            node.triggers.iter().flat_map(|t| tokenize(t)).collect();
+        trigger_tokens.sort();
+        trigger_tokens.dedup();
+        let trigger_len = trigger_tokens.len();
+        for tok in trigger_tokens {
+            let tid = self.intern_term(&tok);
+            self.trigger_postings[tid].push(doc_idx);
+        }
+
+        if node.embedding.is_some() {
+            self.dense_docs.push(doc_idx);
+        }
+
+        self.docs.push(IndexedDoc {
+            id: node.id,
+            weighted_len,
+            trigram_start,
+            trigram_len,
+            trigger_len,
+        });
+    }
+
+    fn rebuild_term_blocks(&mut self, tid: usize, n_docs: f64) {
+        let list = &self.postings[tid];
+        if list.is_empty() {
+            self.block_max[tid].clear();
+            self.term_max_score[tid] = 0.0;
+            return;
+        }
+        let df = list.len() as f64;
+        let idf = ((n_docs + 1.0) / (df + 0.5)).ln().max(0.15);
+        let mut blocks = Vec::with_capacity(list.len().div_ceil(BMW_BLOCK_SIZE));
+        let mut global_max = 0.0_f64;
+        let mut start = 0_usize;
+        while start < list.len() {
+            let end = (start + BMW_BLOCK_SIZE).min(list.len());
+            let mut blk_max = 0.0_f64;
+            for &(doc_idx, tf) in &list[start..end] {
+                let doc_len = self.docs[doc_idx].weighted_len;
+                let norm = 1.0 - BM25_B + BM25_B * (doc_len / self.avg_doc_len);
+                let tf_sat = ((tf * (BM25_K1 + 1.0)) / (tf + BM25_K1 * norm)) + BM25_DELTA;
+                let sc = idf * tf_sat;
+                if sc > blk_max {
+                    blk_max = sc;
+                }
+            }
+            if blk_max > global_max {
+                global_max = blk_max;
+            }
+            blocks.push(PostingBlock {
+                max_doc_idx: list[end - 1].0,
+                max_score: blk_max,
+                start,
+                end,
+            });
+            start = end;
+        }
+        self.term_max_score[tid] = global_max;
+        self.block_max[tid] = blocks;
+    }
+
+    fn resize_scratch(&mut self, n: usize) {
+        self.scratch_bm25.resize(n, 0.0);
+        self.scratch_term_hits.resize(n, 0);
+        self.scratch_tri.resize(n, 0.0);
+        self.scratch_trig.resize(n, 0.0);
+        self.scratch_trig_hits.resize(n, 0);
+        self.scratch_dense.resize(n, 0.0);
+        self.scratch_rrf.resize(n, 0.0);
+        self.scratch_touched.resize(n, false);
+    }
+
+    /// Returns precomputed sorted `(trigram_id, weight)` slice from the flat contiguous arena
+    /// (used by submodular Facility Location packer with zero per-doc heap allocations).
     #[must_use]
-    pub fn node_trigrams(&self, id: NodeId) -> Option<&BTreeMap<u32, f64>> {
-        self.id_to_idx
-            .get(&id)
-            .and_then(|&idx| self.docs.get(idx))
-            .map(|d| &d.trigrams)
+    pub fn node_trigrams(&self, id: NodeId) -> Option<&[(u32, f32)]> {
+        let &idx = self.id_to_idx.get(&id)?;
+        let doc = self.docs.get(idx)?;
+        let start = doc.trigram_start as usize;
+        let end = start + doc.trigram_len as usize;
+        self.trigram_arena.get(start..end)
     }
 
-    /// Zero-allocation O(touched) hot-path scorer reusing pre-allocated scratch buffers.
+    /// Zero-allocation O(touched) hot-path scorer reusing pre-allocated flat scratch buffers.
     pub fn score_query_fast(
         &mut self,
         store: &HypergraphStore,
@@ -353,31 +507,34 @@ impl LexicalIndex {
                 query_tf.push((tok, 1));
             }
         }
+        // Resolve query tokens once to compact interned `TermId`s!
+        let query_ids: Vec<(usize, usize)> = query_tf
+            .iter()
+            .filter_map(|(term, cnt)| self.lookup_term(term).map(|tid| (tid, *cnt)))
+            .collect();
 
         let mut touched: Vec<usize> = Vec::with_capacity(64);
         let mut bm25_touched: Vec<usize> = Vec::with_capacity(64);
-        let mut term_hits: HashMap<usize, usize> = HashMap::with_capacity(64);
         let unique_q_terms = query_tf.len().max(1) as f64;
 
-        // 1. Inverted BM25+ scoring with exact term-coverage counts.
-        //    On large corpora (>= 2,048 docs, multi-term queries), dynamically engage score-exact
-        //    64-doc `Block-Max WAND` pruning to skip non-competitive blocks in O(skipped << N)!
-        if self.doc_count >= 2_048 && query_tf.len() >= 2 {
-            let bmw_hits = self.bmw_top_k_indices(&query_tf, 160);
+        // 1. Inverted BM25+ scoring with exact term-coverage counts (zero HashMaps!).
+        if self.doc_count >= 2_048 && query_ids.len() >= 2 {
+            let bmw_hits = self.bmw_top_k_indices(&query_ids, 160);
             for (doc_idx, score, hits) in bmw_hits {
                 self.scratch_bm25[doc_idx] = score;
+                self.scratch_term_hits[doc_idx] = hits.min(usize::from(u16::MAX)) as u16;
                 bm25_touched.push(doc_idx);
                 if !self.scratch_touched[doc_idx] {
                     self.scratch_touched[doc_idx] = true;
                     touched.push(doc_idx);
                 }
-                term_hits.insert(doc_idx, hits);
             }
         } else {
-            for (term, q_count) in &query_tf {
-                let Some(postings) = self.postings.get(term) else {
+            for &(tid, q_count) in &query_ids {
+                let postings = &self.postings[tid];
+                if postings.is_empty() {
                     continue;
-                };
+                }
                 let df = postings.len() as f64;
                 let idf = ((n_docs + 1.0) / (df + 0.5)).ln().max(0.15);
                 let q_boost = 1.0 + (q_count.saturating_sub(1) as f64 * 0.25);
@@ -394,7 +551,8 @@ impl LexicalIndex {
                         }
                     }
                     self.scratch_bm25[doc_idx] += idf * tf_sat * q_boost;
-                    *term_hits.entry(doc_idx).or_insert(0) += 1;
+                    self.scratch_term_hits[doc_idx] =
+                        self.scratch_term_hits[doc_idx].saturating_add(1);
                 }
             }
         }
@@ -428,16 +586,15 @@ impl LexicalIndex {
             }
         });
 
-        // 3. Inverted trigger hits.
+        // 3. Inverted trigger hits (flat `TermId` indexing!).
         let mut trig_touched = Vec::new();
-        for (term, _) in &query_tf {
-            if let Some(docs) = self.trigger_postings.get(term) {
-                for &doc_idx in docs {
-                    if self.scratch_trig_hits[doc_idx] == 0 {
-                        trig_touched.push(doc_idx);
-                    }
-                    self.scratch_trig_hits[doc_idx] += 1;
+        for &(tid, _) in &query_ids {
+            let docs = &self.trigger_postings[tid];
+            for &doc_idx in docs {
+                if self.scratch_trig_hits[doc_idx] == 0 {
+                    trig_touched.push(doc_idx);
                 }
+                self.scratch_trig_hits[doc_idx] += 1;
             }
         }
         for &doc_idx in &trig_touched {
@@ -518,7 +675,7 @@ impl LexicalIndex {
         for &idx in &touched {
             let raw_b = self.scratch_bm25[idx];
             let bm25_n = raw_b / max_bm25;
-            let cov = term_hits.get(&idx).copied().unwrap_or(0) as f64 / unique_q_terms;
+            let cov = f64::from(self.scratch_term_hits[idx]) / unique_q_terms;
             let tri = self.scratch_tri[idx].min(1.0);
             let den = self.scratch_dense[idx];
             let trig_hit = self.scratch_trig[idx];
@@ -526,6 +683,7 @@ impl LexicalIndex {
 
             // Clear scratch entries in O(touched) so next query starts cleanly with zero allocations!
             self.scratch_bm25[idx] = 0.0;
+            self.scratch_term_hits[idx] = 0;
             self.scratch_tri[idx] = 0.0;
             self.scratch_trig[idx] = 0.0;
             self.scratch_dense[idx] = 0.0;
@@ -598,8 +756,11 @@ impl LexicalIndex {
                 query_tf.push((tok, 1));
             }
         }
+        let query_ids: Vec<(usize, usize)> = query_tf
+            .iter()
+            .filter_map(|(term, cnt)| self.lookup_term(term).map(|tid| (tid, *cnt)))
+            .collect();
 
-        // Flat array accumulators with touched-index tracking for O(touched) post-processing.
         let mut bm25_arr = vec![0.0_f64; n];
         let mut tri_arr = vec![0.0_f64; n];
         let mut trig_arr = vec![0.0_f64; n];
@@ -607,12 +768,12 @@ impl LexicalIndex {
         let mut touched_flag = vec![false; n];
         let mut touched: Vec<usize> = Vec::with_capacity(64);
 
-        // 1. Inverted BM25+ scoring.
         let mut bm25_touched: Vec<usize> = Vec::with_capacity(64);
-        for (term, q_count) in &query_tf {
-            let Some(postings) = self.postings.get(term) else {
+        for &(tid, q_count) in &query_ids {
+            let postings = &self.postings[tid];
+            if postings.is_empty() {
                 continue;
-            };
+            }
             let df = postings.len() as f64;
             let idf = ((n_docs + 1.0) / (df + 0.5)).ln().max(0.15);
             let q_boost = 1.0 + (q_count.saturating_sub(1) as f64 * 0.25);
@@ -632,7 +793,6 @@ impl LexicalIndex {
             }
         }
 
-        // 2. Inverted sparse trigram dot-product with aggressive stop-trigram DF pruning!
         let q_trigrams = char_trigram_weights(&format!("{query} {}", query_tags.join(" ")));
         let max_tg_df = ((n_docs * 0.22) as usize).clamp(80, 350);
         let mut tri_touched: Vec<usize> = Vec::with_capacity(64);
@@ -648,7 +808,6 @@ impl LexicalIndex {
                 }
             }
         }
-        // Filter weak trigram noise and mark survivors as touched.
         tri_touched.retain(|&idx| {
             if tri_arr[idx] > 0.08 {
                 if !touched_flag[idx] {
@@ -662,17 +821,14 @@ impl LexicalIndex {
             }
         });
 
-        // 3. Inverted trigger hits.
         let mut trig_hits = vec![0_usize; n];
         let mut trig_touched = Vec::new();
-        for (term, _) in &query_tf {
-            if let Some(docs) = self.trigger_postings.get(term) {
-                for &doc_idx in docs {
-                    if trig_hits[doc_idx] == 0 {
-                        trig_touched.push(doc_idx);
-                    }
-                    trig_hits[doc_idx] += 1;
+        for &(tid, _) in &query_ids {
+            for &doc_idx in &self.trigger_postings[tid] {
+                if trig_hits[doc_idx] == 0 {
+                    trig_touched.push(doc_idx);
                 }
+                trig_hits[doc_idx] += 1;
             }
         }
         for doc_idx in trig_touched {
@@ -686,7 +842,6 @@ impl LexicalIndex {
             }
         }
 
-        // 4. Optional external dense vector cosine.
         let mut dense_touched = Vec::new();
         if let Some(q_emb) = query_embedding {
             for &doc_idx in &self.dense_docs {
@@ -716,7 +871,6 @@ impl LexicalIndex {
             .fold(0.0_f64, f64::max)
             .max(1e-9);
 
-        // Compute RRF ranks using flat arrays (zero HashMaps!).
         let mut rrf_arr = vec![0.0_f64; n];
         add_rrf_ranks(&mut bm25_touched, &bm25_arr, 1.0, &mut rrf_arr, &self.docs);
         add_rrf_ranks(&mut tri_touched, &tri_arr, 0.65, &mut rrf_arr, &self.docs);
@@ -737,7 +891,6 @@ impl LexicalIndex {
             .fold(0.0_f64, f64::max)
             .max(1e-9);
 
-        // Keep top-96 lexical/subword seeds so downstream cognitive scoring stays O(1) even on huge corpora!
         let mut scored_pairs: Vec<(usize, SeedSignals)> = Vec::with_capacity(touched.len());
         for idx in touched {
             let raw_b = bm25_arr[idx];
@@ -784,10 +937,6 @@ impl LexicalIndex {
     }
 
     /// Score-exact `Block-Max WAND` top-`k` BM25+ retrieval returning `(top_k_hits, blocks_skipped)`.
-    ///
-    /// Dynamically skips entire 64-document posting blocks whose exact upper-bound BM25+ sum
-    /// cannot beat the current `k`-th best score threshold, matching exhaustive BM25+ rankings
-    /// identically while avoiding unnecessary posting scans on large corpora.
     #[must_use]
     pub fn score_bm25_block_max_wand(
         &self,
@@ -814,25 +963,25 @@ impl LexicalIndex {
         let n_docs = n as f64;
         let mut cursors: Vec<BmwTermCursor<'_>> = Vec::new();
         for (term, q_count) in &query_tf {
-            if let (Some(postings), Some(blocks), Some(&gmax)) = (
-                self.postings.get(term),
-                self.block_max.get(term),
-                self.term_max_score.get(term),
-            ) && !postings.is_empty()
-            {
-                let idf = ((n_docs + 1.0) / (postings.len() as f64 + 0.5))
-                    .ln()
-                    .max(0.15);
-                let q_boost = 1.0 + (q_count.saturating_sub(1) as f64 * 0.25);
-                cursors.push(BmwTermCursor {
-                    postings,
-                    blocks,
-                    idf,
-                    q_boost,
-                    max_upper: gmax * q_boost,
-                    pos: 0,
-                    blk_idx: 0,
-                });
+            if let Some(tid) = self.lookup_term(term) {
+                let postings = &self.postings[tid];
+                if !postings.is_empty() {
+                    let blocks = &self.block_max[tid];
+                    let gmax = self.term_max_score[tid];
+                    let idf = ((n_docs + 1.0) / (postings.len() as f64 + 0.5))
+                        .ln()
+                        .max(0.15);
+                    let q_boost = 1.0 + (q_count.saturating_sub(1) as f64 * 0.25);
+                    cursors.push(BmwTermCursor {
+                        postings,
+                        blocks,
+                        idf,
+                        q_boost,
+                        max_upper: gmax * q_boost,
+                        pos: 0,
+                        blk_idx: 0,
+                    });
+                }
             }
         }
         if cursors.is_empty() {
@@ -848,7 +997,6 @@ impl LexicalIndex {
             if cursors[0].cur_doc() == usize::MAX {
                 break;
             }
-            // Find pivot term where cumulative global upper bound exceeds current threshold.
             let mut acc_ub = 0.0_f64;
             let mut pivot_idx = None;
             for (i, c) in cursors.iter().enumerate() {
@@ -866,14 +1014,12 @@ impl LexicalIndex {
             };
             let pivot_doc = cursors[p_idx].cur_doc();
 
-            // Block-Max refinement: verify tight block-level upper bound at `pivot_doc`.
             let mut blk_ub = 0.0_f64;
             let mut min_blk_end = usize::MAX;
             for c in &mut cursors {
                 if c.cur_doc() > pivot_doc {
                     break;
                 }
-                // Peek block containing `pivot_doc` without losing exact evaluation.
                 let mut b = c.blk_idx;
                 while b < c.blocks.len() && c.blocks[b].max_doc_idx < pivot_doc {
                     b += 1;
@@ -885,7 +1031,6 @@ impl LexicalIndex {
             }
 
             if blk_ub <= threshold {
-                // Entire block window up to `min_blk_end` cannot enter top-k — skip forward!
                 let next_doc = min_blk_end
                     .saturating_add(1)
                     .max(pivot_doc.saturating_add(1));
@@ -898,7 +1043,6 @@ impl LexicalIndex {
             }
 
             if cursors[0].cur_doc() == pivot_doc {
-                // Evaluate exact BM25+ score for `pivot_doc`.
                 let mut score = 0.0_f64;
                 for c in &mut cursors {
                     if c.cur_doc() == pivot_doc {
@@ -929,7 +1073,6 @@ impl LexicalIndex {
                     }
                 }
             } else {
-                // Advance leading cursor directly to `pivot_doc` (skipping intervening blocks!).
                 cursors[0].advance_to(pivot_doc, &mut blocks_skipped);
             }
         }
@@ -941,21 +1084,19 @@ impl LexicalIndex {
         (results, blocks_skipped)
     }
 
-    /// Score-exact `Block-Max WAND` internal hot path returning `(doc_idx, bm25_score, matched_terms)`.
+    /// Score-exact `Block-Max WAND` internal hot path over interned `(TermId, q_count)` pairs.
     fn bmw_top_k_indices(
         &self,
-        query_tf: &[(String, usize)],
+        query_ids: &[(usize, usize)],
         top_k: usize,
     ) -> Vec<(usize, f64, usize)> {
         let n_docs = self.docs.len() as f64;
-        let mut cursors: Vec<BmwTermCursor<'_>> = Vec::with_capacity(query_tf.len());
-        for (term, q_count) in query_tf {
-            if let (Some(postings), Some(blocks), Some(&gmax)) = (
-                self.postings.get(term),
-                self.block_max.get(term),
-                self.term_max_score.get(term),
-            ) && !postings.is_empty()
-            {
+        let mut cursors: Vec<BmwTermCursor<'_>> = Vec::with_capacity(query_ids.len());
+        for &(tid, q_count) in query_ids {
+            let postings = &self.postings[tid];
+            if !postings.is_empty() {
+                let blocks = &self.block_max[tid];
+                let gmax = self.term_max_score[tid];
                 let idf = ((n_docs + 1.0) / (postings.len() as f64 + 0.5))
                     .ln()
                     .max(0.15);
@@ -1069,6 +1210,29 @@ impl LexicalIndex {
     }
 }
 
+/// Computes exact cosine similarity over two sorted `(trigram_id, l2_weight)` slices in `O(|a| + |b|)`
+/// with zero heap allocations.
+#[must_use]
+pub fn trigram_slice_cosine(a: &[(u32, f32)], b: &[(u32, f32)]) -> f64 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let (mut i, mut j) = (0_usize, 0_usize);
+    let mut dot = 0.0_f64;
+    while i < a.len() && j < b.len() {
+        match a[i].0.cmp(&b[j].0) {
+            std::cmp::Ordering::Equal => {
+                dot += f64::from(a[i].1) * f64::from(b[j].1);
+                i += 1;
+                j += 1;
+            }
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+        }
+    }
+    dot.clamp(0.0, 1.0)
+}
+
 fn add_rrf_ranks(
     indices: &mut [usize],
     scores: &[f64],
@@ -1113,5 +1277,74 @@ pub fn dense_cosine(a: &[f32], b: &[f32]) -> f64 {
         0.0
     } else {
         (dot / denom).clamp(0.0, 1.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{
+        BiTemporal, EdgeKind, NodeDraft, NodeKind, Opinion, Participant, ParticipantRole, Timestamp,
+    };
+
+    #[test]
+    fn incremental_interned_lexical_sync_matches_full_rebuild_and_skips_non_node_writes() {
+        let mut store = HypergraphStore::new();
+        let now = Timestamp::new(100);
+        let mut ids = Vec::new();
+        for i in 0..300 {
+            let id = store.insert_raw_node(NodeDraft::new(
+                NodeKind::Fact,
+                format!("Shard Node #{i}"),
+                format!("Distributed Raft consensus shard {i} stores WAL frames."),
+                now,
+            ));
+            ids.push(id);
+        }
+
+        let mut inc = LexicalIndex::new();
+        inc.sync(&store);
+        assert_eq!(inc.sync_stats(), (0, 1));
+        assert!(inc.vocab_size() > 5);
+        assert!(inc.trigram_arena_len() > 100);
+
+        // Non-node mutation (adding an edge) must take the O(1) incremental skip path!
+        let _ = store.add_hyperedge(
+            EdgeKind::WikiLink,
+            "link",
+            vec![
+                Participant::new(ids[0], ParticipantRole::Subject),
+                Participant::new(ids[1], ParticipantRole::Object),
+            ],
+            1.0,
+            Opinion::default(),
+            BiTemporal::new(now, now),
+        );
+        inc.sync(&store);
+        assert_eq!(inc.sync_stats(), (1, 1));
+
+        // Appending a brand-new node must take the O(delta) incremental append path!
+        let needle_id = store.insert_raw_node(NodeDraft::new(
+            NodeKind::Fact,
+            "Quorum Lease Expiry",
+            "BGP route flap triggered quorum lease expiry on shard 999.",
+            Timestamp::new(120),
+        ));
+        inc.sync(&store);
+        assert_eq!(inc.sync_stats(), (2, 1));
+
+        // Score parity against a fresh full rebuild!
+        let mut fresh = LexicalIndex::new();
+        fresh.sync(&store);
+        let s_inc = inc.score_query_fast(&store, "BGP route flap quorum lease expiry", &[], None);
+        let s_full =
+            fresh.score_query_fast(&store, "BGP route flap quorum lease expiry", &[], None);
+        assert!(s_inc.contains_key(&needle_id));
+        let d_inc = s_inc[&needle_id].raw_bm25;
+        let d_full = s_full[&needle_id].raw_bm25;
+        assert!(
+            (d_inc - d_full).abs() < 1e-6,
+            "inc={d_inc} vs full={d_full}"
+        );
     }
 }
