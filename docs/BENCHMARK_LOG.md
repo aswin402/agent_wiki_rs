@@ -1,6 +1,6 @@
-# Iterative Benchmark Log (`v1` → `v22`)
+# Iterative Benchmark Log (`v1` → `v23`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 31-track Rust benchmark suite (`cargo run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 32-track Rust benchmark suite (`cargo run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
@@ -30,6 +30,18 @@ Every architectural decision in `agent_wiki_rs` was verified through a repeatabl
 | **T29: `v0.6.0` `OpenViking` + `Microsoft GraphRAG` Frontier (ER, `LazyGraphRAG`+`q`, DynComm Prune, Covariates+Citations, Auto-Tune, 6-Cat+Event, `dedup_turns`, `session commit`, `TypedQuery`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / `6` Pruned / Exact / Exact / Exact / `-80.0%` tok / Exact / 3-Scope Exact** |
 | **T30: `v0.7.0` Algorithmic Purification & Non-Dev Generalization (Closed-Loop `CorpusProfile`, Graph Entropy + Structural Risks, Non-Dev Corpus-Affinity, Ontology+IDF Slots, Z-Score + German Drain Anomaly, Token DOX + Onto Semantic)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
 | **T31: `v0.8.0` `Ragas` + `graphrag-rs` Frontier (Incremental Delta Communities, LRU `SemanticQueryCache`, `ROGRAG` Symbolic+Fallback, Pure-`std` `Ragas` Triad+Agentic, `FileBack` Faithfulness Critic Gate, Synthetic KG Eval Gen)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / 100% Pass** |
+| **T32: `v0.9.0` `LEANN` + `MarkItDown` Frontier (`LEANN` CSR >90% Savings + `.leann`, Two-Level `AQ→EQ` Recompute, Composable `MetadataFilter` + Cache, `MerkleTree` Subtree Pruning, Pure-`std` RFC 1951 `DEFLATE`+Guards, 11-Format `MarkItDown` + Live Sync)** | — | — | — | — | — | — | — | — | — | **Exact (`90.6%` live) / Exact (`4.4%` recomp) / Exact / Exact / Exact / Exact** |
+
+## v22 → v23 (`v0.8.0` → `v0.9.0`): `LEANN` + `MarkItDown` Frontier (Track 32)
+
+Synthesized 6 zero-dependency, pure-`std` capabilities from `StarTrail-org/LEANN` (*UC Berkeley Sky Lab, arXiv:2506.08276*) and `microsoft/markitdown`, verified across **32/32 tracks** (`25K`-node search p50 **`1.14 ms`**, `99/99` unit & integration tests, 0 warnings) and live self-dogfooding on the full `agent_wiki_rs` repository:
+
+- **`LEANN` High-Degree Preserving CSR Pruning (`src/retrieval/leann.rs`):** Discards 100% of stored dense vectors and retains only a pruned CSR graph (`u32` offsets + `u32` neighbors) with farthest-point diverse high-degree hubs, inter-hub highways, $O(N)$ BFS connected-component island bridging, and 128-bit `WHT` sign sketches. On the live `1,452`-node repository, edges pruned from `34,848 → 11,546` (`117` hubs), shrinking `.leann` index size to **`87,088 B`** vs **`929,280 B`** FP32 HNSW (**`90.6%` storage reduction**).
+- **`LEANN` Two-Level `AQ → EQ` Batched On-the-Fly Recomputation (`src/retrieval/leann.rs`):** Converge-first approximate CSR navigation using zero-recompute 128-bit `WHT` `POPCNT` routing followed by exact-winner iterative CSR expansion batches — achieving exact Top-5 code hits on the live repo while recomputing just **`64 / 1,452` (`4.4%`)** of node vectors.
+- **Composable `MetadataFilter` Pre-Filtering (`src/retrieval/filter.rs`, `cognitive.rs`, `logic_form.rs`, `query_cache.rs`):** Parses CLI boolean expressions (`ext==rs AND path^=src/retrieval/`) and `LEANN`-style JSON filters (`{"ext": {"in": ["docx", "pdf"]}}`), pre-filters inside `RetrievalEngine`, `LeannCsrIndex`, and `ROGRAG` `LogicExpr::ByFilter`, and isolates cached results via deterministic filter fingerprints (`0.0%` cross-filter collision).
+- **Deterministic Bottom-Up `MerkleTree` (`src/ingest/merkle.rs`, `src/io/watch.rs`):** Provides $O(1)$ clean-root short-circuiting and directory subtree pruning across `merkle-diff` and `watch_once` (`17/17` unchanged dirs skipped cleanly on live repo).
+- **Pure-`std` RFC 1951 `DEFLATE`/`zlib` + Safe ZIP Reader (`src/ingest/deflate_zip.rs`):** Handles Stored (`BTYPE=0`), Fixed Huffman (`BTYPE=1`), and Dynamic Huffman (`BTYPE=2`) streams + Adler-32 checksum verification + strict `ZipSafetyLimits` blocking zip bombs and `../../etc/passwd` path traversal.
+- **`MarkItDown` 11-Format Priority Converter Pipeline (`src/ingest/markitdown.rs`, `src/ingest/sync.rs`):** Converts `.docx`, `.xlsx`, `.pptx`, `.epub`, `.odt`/`.ods`/`.odp`, `.pdf` (`/FlateDecode` + `BT..ET` + `ToUnicode` `CMap`), `.html`, `.csv`/`.tsv`, `.eml` (MIME/Base64/QP), `.xml`/`.rss`/`.atom`, and recursive `.zip` with custom priority overrides, wired into parallel `std::thread::scope` `sync_directory` and `agent-wiki convert --ingest`.
 
 ## v21 → v22 (`v0.7.0` → `v0.8.0`): `Ragas` + `graphrag-rs` Frontier (Track 31)
 

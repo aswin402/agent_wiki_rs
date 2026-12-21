@@ -572,6 +572,15 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert!(t31.ragas_metrics_exact_ok);
     assert!(t31.file_back_critic_gate_ok);
     assert!(t31.synthetic_testset_gen_and_eval_ok);
+
+    // Track 32: v0.9.0 LEANN + Microsoft MarkItDown Frontier.
+    let t32 = &summary.track32_v090_leann_markitdown;
+    assert!(t32.leann_csr_pruning_and_binary_ok);
+    assert!(t32.leann_two_level_recall_and_recompute_ok);
+    assert!(t32.metadata_filter_pre_filter_and_cache_ok);
+    assert!(t32.merkle_tree_clean_and_subtree_prune_ok);
+    assert!(t32.deflate_zip_rfc1951_and_guards_ok);
+    assert!(t32.markitdown_all_formats_and_sync_ok);
 }
 
 #[test]
@@ -2129,4 +2138,86 @@ fn v080_end_to_end_semantic_cache_rograg_critic_synthetic_eval_and_web_api() {
     let cases = parse_eval_suite_json(&testset.to_json_string(5)).expect("parse");
     let eval_rep = run_eval_suite(&mut wiki, &cases, Timestamp(3_010));
     assert_eq!(eval_rep.failed, 0, "{}", eval_rep.to_markdown());
+}
+
+#[test]
+fn v090_end_to_end_leann_metadata_filter_merkle_markitdown_sync_and_web_api() {
+    use agent_wiki_rs::ingest::build_stored_zip;
+    use agent_wiki_rs::io::handle_http_request;
+    use agent_wiki_rs::retrieval::{LeannConfig, LeannSearchConfig, MetadataFilter};
+
+    let dir = temp_dir("v090_e2e");
+    let now = Timestamp(4_000);
+
+    // Write real `.docx`, `.csv`, and `.rs` files into a workspace and sync them!
+    let docx = build_stored_zip(&[
+        (
+            "docProps/core.xml",
+            b"<cp:coreProperties><dc:title>Edge Index Spec</dc:title></cp:coreProperties>",
+        ),
+        (
+            "word/document.xml",
+            b"<w:document><w:body><w:p><w:r><w:t>LEANN CSR graph achieves 95 percent storage reduction.</w:t></w:r></w:p></w:body></w:document>",
+        ),
+    ]);
+    fs::write(dir.join("spec.docx"), &docx).expect("write docx");
+    fs::write(dir.join("bench.csv"), b"engine,recall\nleann,0.96\n").expect("write csv");
+    fs::write(
+        dir.join("router.rs"),
+        "pub fn route_csr_edges(n: usize) -> usize { n * 2 }\n",
+    )
+    .expect("write rs");
+
+    let mut wiki = AgentWiki::new();
+    let rep = wiki.sync_dir(&dir, now).expect("sync");
+    assert_eq!(rep.documents_converted, 2);
+
+    // Build + persist + reload `.leann` binary CSR index!
+    let lstats = wiki.build_leann_index(LeannConfig::default());
+    assert!(lstats.node_count >= 3);
+    let leann_path = dir.join("store.leann");
+    wiki.save_leann_index(&leann_path).expect("save leann");
+    assert!(wiki.load_leann_index(&leann_path).expect("load leann"));
+
+    // Query with composable MetadataFilter targeting ONLY `.docx` vs `.rs`!
+    let docx_flt = MetadataFilter::parse_expr("ext==docx").expect("docx flt");
+    let (hits_docx, _) = wiki.search_leann(
+        "LEANN CSR graph storage reduction",
+        5,
+        LeannSearchConfig::default(),
+        Some(&docx_flt),
+    );
+    assert_ne!(hits_docx.len(), 0);
+    assert!(
+        hits_docx.iter().all(
+            |(id, _)| wiki.store.node(*id).unwrap().source_loc.as_deref() == Some("spec.docx")
+        )
+    );
+
+    // Web HTTP `/api/leann` + filtered `/api/search?filter=ext==csv`!
+    let web_csv = handle_http_request(
+        &mut wiki,
+        "GET",
+        "/api/search?q=leann+0.96&filter=ext==csv",
+        now,
+    );
+    assert_eq!(web_csv.status, 200);
+    assert!(web_csv.body.contains("bench"));
+    assert!(!web_csv.body.contains("Edge Index Spec"));
+
+    let web_leann = handle_http_request(
+        &mut wiki,
+        "GET",
+        "/api/leann?q=storage+reduction&filter=ext==docx",
+        now,
+    );
+    assert_eq!(web_leann.status, 200);
+    assert!(web_leann.body.contains("Edge Index Spec"));
+
+    // Merkle snapshot verifies deterministic clean root!
+    let m1 = AgentWiki::merkle_snapshot(&dir, None).expect("m1");
+    let m2 = AgentWiki::merkle_snapshot(&dir, Some(&m1)).expect("m2");
+    assert!(m1.diff(&m2).root_unchanged);
+
+    let _ = fs::remove_dir_all(&dir);
 }

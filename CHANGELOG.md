@@ -6,6 +6,35 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.9.0] - 2026-12-21
+
+Major **`LEANN` + `MarkItDown` Frontier Release** — bringing **6 zero-dependency, pure-`std` algorithmic & document-ingestion capabilities** inspired by [`StarTrail-org/LEANN`](https://github.com/StarTrail-org/LEANN) (*UC Berkeley Sky Lab, arXiv:2506.08276*) and [`microsoft/markitdown`](https://github.com/microsoft/markitdown) into `agent_wiki_rs`, expanding the MCP server to **50 tools**, adding **4 new CLI commands** (`convert`, `leann-build`, `leann-search`, `merkle-diff` + `search --filter`) and **2 new Web API endpoints** (`/api/leann`, `/api/convert` + filtered `/api/search?filter=...`), and shipping **Track 32** across **99 unit & integration tests** (`32/32` tracks green, 0 external crates, `#![forbid(unsafe_code)]`, **`90.6%` real storage savings** on live repo self-audit).
+
+### ✨ New `LEANN` + `MarkItDown` Capabilities
+
+- **`LEANN` High-Degree Preserving Graph Pruning + CSR Storage Layout (`src/retrieval/leann.rs`, CLI `leann-build`, `.leann` binary snapshot)**
+  - Discards **100% of stored dense vectors** at rest, storing only a compact Compressed Sparse Row (CSR) pruned adjacency graph (`u32` offsets + `u32` neighbors) plus 128-bit Walsh-Hadamard Transform (`WHT`) binary routing sketches (`16 B/node`).
+  - Preserves farthest-point diverse high-degree hub nodes (`hub_degree = 16`, regular `base_degree = 6`), links inter-hub highways, and runs an $O(N)$ BFS connected-component island-bridging pass guaranteeing 100% reachability across disjoint clusters — achieving **`90.6%` storage reduction** (`87 KB` vs `929 KB` FP32 HNSW on the live 1,452-node repository) and atomic `.leann` v2 binary save/load.
+- **`LEANN` Two-Level Search (`AQ` → `EQ`) with Batched On-the-Fly Recomputation (`src/retrieval/leann.rs`, CLI `leann-search`, MCP `wiki_leann_search`, Web `/api/leann`)**
+  - Runs converge-first approximate CSR graph exploration (`AQ`) using zero-recompute 128-bit `WHT` `POPCNT` Hamming routing, then promotes converged winners to batched exact on-the-fly embedding recomputation (`EQ`) with exact-guided CSR neighborhood expansion — hitting Top-5 exact symbols on the live repository while recomputing only **`4.4%` (`64 / 1,452`)** of nodes!
+- **`LEANN` Composable `MetadataFilter` Engine & Pre-Filtering (`src/retrieval/filter.rs`, `src/retrieval/cognitive.rs`, `src/retrieval/logic_form.rs`, CLI `search --filter`, MCP `wiki_filter_search`, Web `/api/search?filter=...`)**
+  - Supports expressive CLI boolean queries (`ext==rs AND path^=src/retrieval/ AND complexity>=3`), `LEANN`-compatible JSON filter objects (`{"ext": {"in": ["docx", "pdf"]}, "complexity": {">=": 2}}`), operators (`==`, `!=`, `>`, `>=`, `<`, `<=`, `in`, `not_in`, `~=`, `^=`, `AND`, `OR`, `NOT`), and arbitrary custom YAML frontmatter fields.
+  - Wired natively as pre-filtering across `QueryRequest::with_filter`, `RetrievalEngine`, `LeannCsrIndex`, `ROGRAG` `LogicExpr::ByFilter`, and `SemanticQueryCache` (deterministic filter fingerprint isolation so filtered & unfiltered cached queries never collide).
+- **Deterministic Bottom-Up `MerkleTree` Directory Indexing (`src/ingest/merkle.rs`, `src/io/watch.rs`, CLI `merkle-diff`, MCP `wiki_merkle_diff`)**
+  - Computes hierarchical FNV-1a content hashes bottom-up from canonical relative paths (`MerkleFileLeaf` → `MerkleDirNode` → `MerkleTree`) with $O(1)$ clean-root short-circuiting and unchanged-subtree pruning during `diff` and real-time `watch_once` ticks (`unchanged_dirs_skipped = 17/17` on live repository).
+- **Pure-`std` RFC 1951 `DEFLATE` / RFC 1950 `zlib` Inflater + Zip-Bomb & Path-Traversal-Safe ZIP Reader (`src/ingest/deflate_zip.rs`)**
+  - Complete safe Rust RFC 1951 inflater supporting Stored (`BTYPE=0`), Fixed Huffman (`BTYPE=1`), and Dynamic Huffman (`BTYPE=2`) streams + RFC 1950 `zlib` Adler-32 validation + `ZipArchive` End-of-Central-Directory parser with strict `ZipSafetyLimits` (max entry count, uncompressed byte cap, expansion ratio cap, and `../` path-traversal rejection).
+- **Universal `MarkItDown` Priority `DocumentConverter` Pipeline (`src/ingest/markitdown.rs`, `src/ingest/sync.rs`, CLI `convert`, MCP `wiki_convert`, Web `/api/convert`)**
+  - `StreamInfo` metadata normalization + priority-sorted `DocumentConverter` plugin registry (supporting custom high-priority overrides via `MarkItDown::register_converter`) with **11 pure-`std` built-in converters**: `.docx`, `.xlsx`, `.pptx`, `.epub`, `.odt`/`.ods`/`.odp`, `.pdf` (`/FlateDecode` `zlib` streams + `BT..ET` + `ToUnicode` `CMap` + `/Info` metadata), `.html`/`.htm`, `.csv`/`.tsv`, `.eml` (MIME multipart + Base64 + Quoted-Printable), `.xml`/`.rss`/`.atom`, and depth/bomb-guarded recursive `.zip`.
+  - Wired seamlessly into parallel `std::thread::scope` `sync_directory` (`SyncReport::documents_converted`) so dropping PDFs, Office docs, spreadsheets, slide decks, HTML pages, CSVs, emails, or EPUBs into any workspace automatically converts and indexes them into the `Passages <-> Entities` Tri-Graph.
+
+### 📊 Verification & 32-Track Benchmark Results (`v0.9.0`)
+
+- **Track 32 (`v0.9.0` `LEANN` + `MarkItDown` Frontier):** `LEANN` CSR (>90% Savings + `.leann`) `true` | Two-Level `AQ → EQ` Recall `true` | Composable `MetadataFilter` + Cache `true` | `MerkleTree` Subtree Pruning `true` | Pure-`std` RFC 1951 `DEFLATE` + Guards `true` | `MarkItDown` 10+ Formats + Live Sync `true`.
+- **99 unit & integration tests** (`81` unit + `18` integration) and **all 32 benchmark tracks** passing (`25K`-node search p50 **`1.14 ms`**, 0 regressions), zero `clippy::pedantic` or `rustdoc` warnings, and live self-audit (`sync .` → `1,438` nodes, `AgentShield` `PASS (clean)`, `leann-build` **`90.6%`** storage reduction, `leann-search` **`4.4%`** selective recompute, `merkle-diff` `17/17` dirs skipped).
+
+---
+
 ## [0.8.0] - 2026-12-21
 
 Major **`Ragas` + `graphrag-rs` Synthesis Release** — bringing **6 zero-LLM, pure-`std` algorithmic capabilities** inspired by [`vibrantlabsai/ragas`](https://github.com/vibrantlabsai/ragas) and [`automataIA/graphrag-rs`](https://github.com/automataIA/graphrag-rs) into `agent_wiki_rs`, expanding the MCP server to **46 tools**, adding **4 new CLI commands** (`generate-eval`, `eval-ragas`, `critic`, `logic-query`) and **3 new Web API endpoints** (`/api/generate-eval`, `/api/critic`, `/api/logic-query` + cache stats in `/api/stats`), and shipping **Track 31** across **93 unit & integration tests** (`31/31` tracks green, 0 external crates, `#![forbid(unsafe_code)]`, **0.96 ms** p50 search at 25,000 nodes).

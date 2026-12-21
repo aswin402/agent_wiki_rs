@@ -58,9 +58,9 @@ use crate::graph::{
     resolve_duplicate_entities, retain_node,
 };
 use crate::ingest::{
-    ChunkIngestReport, ChunkerConfig, SyncManifest, SyncReport, TranscriptIngestReport,
-    TranscriptTurn, ingest_document_graph_rag, ingest_transcript_text, ingest_transcript_turns,
-    sync_directory,
+    ChunkIngestReport, ChunkerConfig, DocumentConverterResult, MarkItDown, MerkleTree, StreamInfo,
+    SyncManifest, SyncReport, TranscriptIngestReport, TranscriptTurn, ingest_document_graph_rag,
+    ingest_transcript_text, ingest_transcript_turns, sync_directory,
 };
 use crate::io::{
     AdoptReport, CompileWikiReport, DoxCompileReport, DoxComplianceReport, DoxResolution,
@@ -76,14 +76,15 @@ use crate::model::{
 };
 use crate::retrieval::{
     AutoAskReport, CcrCache, CompressConfig, CompressedOutput, ContextPacket, DeepResearchConfig,
-    DeepResearchDossier, Embedder, GraphRagConfig, GraphRagResult, LogicExpr, LogicFormResult,
-    MemR3Config, MemR3Result, PackerConfig, PageIndexTree, PlannedQueryResult, QueryRequest,
-    RetrievalEngine, RetrievalResult, RetrievalWeights, SemanticCacheStats, SessionContextWindow,
-    SessionHit, SessionSearchConfig, SubgraphConfig, SubgraphExtraction, VfsEntry, VfsGrepHit,
-    VfsSearchConfig, VfsSearchResult, auto_ask, execute_logic_form, extract_pcst_and_paths,
-    local_dense_embed, pack_context_dedup, run_deep_research, run_graph_rag, run_graph_rag_cached,
-    run_memr3, run_memr3_with_embedder, run_planned_ask, run_rograg, vfs_cat, vfs_grep, vfs_ls,
-    vfs_recursive_search, vfs_tree,
+    DeepResearchDossier, Embedder, GraphRagConfig, GraphRagResult, LeannConfig, LeannCsrIndex,
+    LeannSearchConfig, LeannSearchStats, LeannStorageStats, LogicExpr, LogicFormResult,
+    MemR3Config, MemR3Result, MetadataFilter, PackerConfig, PageIndexTree, PlannedQueryResult,
+    QueryRequest, RetrievalEngine, RetrievalResult, RetrievalWeights, SemanticCacheStats,
+    SessionContextWindow, SessionHit, SessionSearchConfig, SubgraphConfig, SubgraphExtraction,
+    VfsEntry, VfsGrepHit, VfsSearchConfig, VfsSearchResult, auto_ask, execute_logic_form,
+    extract_pcst_and_paths, local_dense_embed, pack_context_dedup, run_deep_research,
+    run_graph_rag, run_graph_rag_cached, run_memr3, run_memr3_with_embedder, run_planned_ask,
+    run_rograg, vfs_cat, vfs_grep, vfs_ls, vfs_recursive_search, vfs_tree,
 };
 
 /// High-level facade combining the bi-temporal hypergraph store, sync manifest, CCR cache, and cognitive engine.
@@ -1253,6 +1254,108 @@ impl AgentWiki {
     #[must_use]
     pub fn generate_eval_testset(&self, now: Timestamp, cfg: TestsetGenConfig) -> GeneratedTestset {
         generate_eval_testset(&self.store, now, cfg)
+    }
+
+    /// Builds a zero-vector `LEANN` High-Degree-Pruned CSR proximity index over all active nodes
+    /// (achieving >90% storage reduction vs FP32 HNSW) using the attached 4-bit `Model2Vec`
+    /// embedder if loaded or pure-`std` `local_dense_embed` otherwise.
+    pub fn build_leann_index(&mut self, cfg: LeannConfig) -> LeannStorageStats {
+        let emb = self
+            .engine
+            .local_embedder
+            .as_deref()
+            .map(|m| m as &dyn Embedder);
+        self.engine.leann_index = LeannCsrIndex::build_from_store(&self.store, emb, cfg);
+        self.engine.leann_index.storage_stats()
+    }
+
+    /// Executes `LEANN` Two-Level Search (`AQ` → `EQ`) with batched on-the-fly recomputation and
+    /// optional composable [`MetadataFilter`] pre-filtering.
+    pub fn search_leann(
+        &mut self,
+        query: &str,
+        top_k: usize,
+        cfg: LeannSearchConfig,
+        filter: Option<&MetadataFilter>,
+    ) -> (Vec<(NodeId, f64)>, LeannSearchStats) {
+        if self.engine.leann_index.is_empty() && self.store.node_count() > 0 {
+            let _ = self.build_leann_index(LeannConfig::default());
+        }
+        let emb = self.engine.local_embedder.clone();
+        let store = &self.store;
+        self.engine.leann_index.search_two_level(
+            query,
+            store,
+            emb.as_deref().map(|m| m as &dyn Embedder),
+            top_k,
+            cfg,
+            |nid| filter.is_none_or(|flt| store.node(nid).is_some_and(|n| flt.matches(n))),
+        )
+    }
+
+    /// Atomically persists the compact `.leann` zero-vector CSR index keyed on active content.
+    pub fn save_leann_index(&self, path: impl AsRef<Path>) -> Result<()> {
+        let fp = self.store.active_content_fingerprint();
+        self.engine.leann_index.save_leann(path.as_ref(), fp)
+    }
+
+    /// Loads a `.leann` binary CSR index when its content fingerprint matches `self.store`.
+    /// Returns `Ok(true)` on exact cache hit, `Ok(false)` if stale.
+    pub fn load_leann_index(&mut self, path: impl AsRef<Path>) -> Result<bool> {
+        let (idx, cached_fp) = LeannCsrIndex::load_leann(path.as_ref())?;
+        if cached_fp == self.store.active_content_fingerprint() {
+            self.engine.leann_index = idx;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// Converts any supported office/PDF/web/tabular/email/publishing/archive file into clean
+    /// LLM-ready Markdown via the pure-`std` `MarkItDown` priority converter pipeline.
+    pub fn convert_document(path: impl AsRef<Path>) -> Result<DocumentConverterResult> {
+        MarkItDown::new().convert_path(path.as_ref())
+    }
+
+    /// Converts raw document bytes + [`StreamInfo`] via `MarkItDown`.
+    pub fn convert_document_bytes(
+        bytes: &[u8],
+        info: &StreamInfo,
+    ) -> Result<DocumentConverterResult> {
+        MarkItDown::new().convert_bytes(bytes, info)
+    }
+
+    /// Converts a document file via `MarkItDown` and ingests its structured Markdown directly
+    /// into the `Passages <-> Entities` bipartite Tri-Graph!
+    pub fn ingest_converted_document(
+        &mut self,
+        path: impl AsRef<Path>,
+        tags: &[String],
+        now: Timestamp,
+    ) -> Result<(DocumentConverterResult, ChunkIngestReport)> {
+        let converted = MarkItDown::new().convert_path(path.as_ref())?;
+        let mut all_tags = tags.to_vec();
+        if !all_tags.iter().any(|t| t == &converted.format) {
+            all_tags.push(converted.format.clone());
+        }
+        let loc = path.as_ref().to_string_lossy().replace('\\', "/");
+        let rep = ingest_document_graph_rag(
+            &mut self.store,
+            &converted.title,
+            &converted.markdown,
+            Some(&loc),
+            &all_tags,
+            None,
+            SourceTrust::CuratedWiki,
+            now,
+            ChunkerConfig::default(),
+        )?;
+        Ok((converted, rep))
+    }
+
+    /// Computes a deterministic bottom-up [`MerkleTree`] directory hash snapshot for `dir`.
+    pub fn merkle_snapshot(dir: impl AsRef<Path>, prev: Option<&MerkleTree>) -> Result<MerkleTree> {
+        MerkleTree::build_from_dir(dir, prev)
     }
 
     /// Exports a Karpathy-style Markdown wiki + `SKILL.md` tree to `dir`.

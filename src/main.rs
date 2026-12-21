@@ -14,7 +14,7 @@ use agent_wiki_rs::evolve::{
     parse_live_ab_manifest_json, parse_paired_observations_json, parse_swebench_tasks_json,
 };
 use agent_wiki_rs::graph::{CommunityConfig, EntityResolutionConfig, git_changed_files};
-use agent_wiki_rs::ingest::ChunkerConfig;
+use agent_wiki_rs::ingest::{ChunkerConfig, MerkleFileLeaf, MerkleTree};
 use agent_wiki_rs::io::{
     HarnessTarget, MemCubeExportConfig, PreCompactRequest, SkillPackageConfig, SkillPackageTarget,
     StagedFile, ToolObservation, WalOp, WatchConfig, WatchState, WikiVerbosity,
@@ -27,9 +27,9 @@ use agent_wiki_rs::model::{
     NodeDraft, NodeId, NodeKind, OntologySchema, ResolutionTier, SourceTrust, Timestamp,
 };
 use agent_wiki_rs::retrieval::{
-    CompressConfig, DeepResearchConfig, GraphRagConfig, GraphRagMode, MemR3Config, Model2VecModel,
-    PageIndexTree, QueryRequest, SessionSearchConfig, VfsSearchConfig,
-    render_session_hits_markdown,
+    CompressConfig, DeepResearchConfig, GraphRagConfig, GraphRagMode, LeannConfig,
+    LeannSearchConfig, MemR3Config, MetadataFilter, Model2VecModel, PageIndexTree, QueryRequest,
+    SessionSearchConfig, VfsSearchConfig, render_session_hits_markdown,
 };
 
 fn main() {
@@ -406,7 +406,7 @@ fn run() -> agent_wiki_rs::error::Result<()> {
         }
         "search" => {
             if args.len() < 2 {
-                eprintln!("Usage: agent-wiki search <query> [top_k]");
+                eprintln!("Usage: agent-wiki search <query> [top_k] [--filter <expr>]");
                 process::exit(2);
             }
             let mut wiki = load_with_local_model(&db_path)?;
@@ -414,7 +414,10 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 .get(2)
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(6);
-            let req = QueryRequest::current(&args[1], now_ts()).with_top_k(top_k);
+            let mut req = QueryRequest::current(&args[1], now_ts()).with_top_k(top_k);
+            if let Some(raw_flt) = flag_value(&args[2..], "--filter") {
+                req = req.with_filter(MetadataFilter::parse_expr(raw_flt)?);
+            }
             let res = wiki.search(&req);
             println!(
                 "Search '{}' (confidence={:.2}, abstained={}):",
@@ -2361,6 +2364,149 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 cache_stats.hits, cache_stats.semantic_hits, cache_stats.misses
             );
         }
+        "convert" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki convert <file> [--out <out.md>] [--ingest] [--tags a,b]"
+                );
+                process::exit(2);
+            }
+            let file_path = PathBuf::from(&args[1]);
+            let out_path = flag_value(&args[2..], "--out");
+            let do_ingest = args.iter().any(|a| a == "--ingest");
+            let tags: Vec<String> = flag_value(&args[2..], "--tags").map_or_default(|s| {
+                s.split(',')
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .collect()
+            });
+            if do_ingest {
+                let mut wiki = load_or_new(&db_path)?;
+                let (doc, rep) = wiki.ingest_converted_document(&file_path, &tags, now_ts())?;
+                wiki.save(&db_path)?;
+                if let Some(op) = out_path {
+                    fs::write(op, &doc.markdown)?;
+                }
+                println!(
+                    "Converted `{}` (`{}`) -> ingested {} passages / {} entities into {}",
+                    doc.title,
+                    doc.format,
+                    rep.passage_ids.len(),
+                    rep.entity_ids.len(),
+                    db_path.display()
+                );
+            } else {
+                let doc = AgentWiki::convert_document(&file_path)?;
+                if let Some(op) = out_path {
+                    fs::write(op, &doc.markdown)?;
+                    println!(
+                        "Converted `{}` (`{}`) -> {} ({} bytes)",
+                        doc.title,
+                        doc.format,
+                        op,
+                        doc.markdown.len()
+                    );
+                } else {
+                    println!("{}", doc.markdown);
+                }
+            }
+        }
+        "leann-build" => {
+            let out_path = flag_value(&args[1..], "--out")
+                .map_or_else(|| db_path.with_extension("leann"), PathBuf::from);
+            let mut wiki = load_with_local_model(&db_path)?;
+            let st = wiki.build_leann_index(LeannConfig::default());
+            wiki.save_leann_index(&out_path)?;
+            println!(
+                "Built LEANN CSR index -> {} (nodes={}, dim={}, edges={}->{}, hubs={}, size={} B vs FP32 HNSW {} B, reduction={:.1}%)",
+                out_path.display(),
+                st.node_count,
+                st.dim,
+                st.edges_before_prune,
+                st.edges_after_prune,
+                st.hub_nodes_preserved,
+                st.leann_bytes,
+                st.fp32_hnsw_equivalent_bytes,
+                st.storage_reduction_ratio * 100.0
+            );
+        }
+        "leann-search" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki leann-search <query> [top_k] [--filter <expr>]");
+                process::exit(2);
+            }
+            let query = &args[1];
+            let top_k = args
+                .get(2)
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(8);
+            let filter = flag_value(&args[2..], "--filter")
+                .map(MetadataFilter::parse_expr)
+                .transpose()?;
+            let mut wiki = load_with_local_model(&db_path)?;
+            let leann_path = db_path.with_extension("leann");
+            if leann_path.exists() {
+                let _ = wiki.load_leann_index(&leann_path);
+            }
+            let (hits, sstats) =
+                wiki.search_leann(query, top_k, LeannSearchConfig::default(), filter.as_ref());
+            let st = wiki.engine.leann_index.storage_stats();
+            println!(
+                "LEANN Two-Level Search '{}' (storage_reduction={:.1}%, aq_visited={}, eq_recomputed={}/{} [{:.1}%]):",
+                query,
+                st.storage_reduction_ratio * 100.0,
+                sstats.aq_visited,
+                sstats.eq_recomputed,
+                sstats.total_nodes,
+                sstats.recompute_fraction * 100.0
+            );
+            for (nid, score) in hits {
+                if let Some(node) = wiki.store.node(nid) {
+                    println!(
+                        "  {} [{}] cos={:.3} — {}",
+                        nid,
+                        node.kind.as_str(),
+                        score,
+                        node.title
+                    );
+                }
+            }
+        }
+        "merkle-diff" => {
+            let dir = args.get(1).map_or(".", String::as_str);
+            let wiki = load_or_new(&db_path)?;
+            let prev_leaves: std::collections::BTreeMap<String, MerkleFileLeaf> = wiki
+                .sync_manifest
+                .entries
+                .iter()
+                .map(|(rel, &(hash, _))| {
+                    (
+                        rel.clone(),
+                        MerkleFileLeaf {
+                            rel_path: rel.clone(),
+                            len: 0,
+                            modified_secs: 0,
+                            modified_nanos: 0,
+                            content_hash: hash,
+                        },
+                    )
+                })
+                .collect();
+            let prev = MerkleTree::from_leaves(prev_leaves, 0);
+            let curr = AgentWiki::merkle_snapshot(dir, None)?;
+            let diff = prev.diff(&curr);
+            println!(
+                "Merkle Tree `{dir}`: root={:016x} files={} dirs={} | root_unchanged={} unchanged_dirs_skipped={} | +{} ~{} -{}",
+                curr.root_hash,
+                curr.files.len(),
+                curr.dirs.len(),
+                diff.root_unchanged,
+                diff.unchanged_dirs_skipped,
+                diff.added.len(),
+                diff.modified.len(),
+                diff.deleted.len()
+            );
+        }
         "mcp" => {
             let mut wiki = load_with_local_model(&db_path)?;
             run_mcp_stdio(
@@ -2443,7 +2589,11 @@ fn print_usage() {
            model2vec-quantize <hf_dir> <out.m2v4>                    Quantize HuggingFace Model2Vec .safetensors into compact 4-bit .m2v4 cache\n  \
            model2vec-pack <model|m2v4> <query> [budget]              Hybrid 4-bit Model2Vec + Extended RaBitQ-4bit HNSW + Hypergraph packing\n  \
            communities [--agent <id>] [--limit N]                    Inspect 2-level Attributed Community Hierarchy & zero-LLM extractive reports\n  \
-           search <query> [top_k]                                    Run 5-stage cognitive-spectral search with confidence\n  \
+           search <query> [top_k] [--filter <expr>]                  Run 5-stage cognitive-spectral search with optional MetadataFilter\n  \
+           convert <file> [--out <out.md>] [--ingest]                Convert .docx/.xlsx/.pptx/.pdf/.html/.csv/.eml/.epub/.zip via pure-std MarkItDown\n  \
+           leann-build [--out <path.leann>]                          Build zero-vector LEANN High-Degree-Pruned CSR index (>90% storage reduction)\n  \
+           leann-search <query> [top_k] [--filter <expr>]            Run LEANN Two-Level AQ->EQ search with batched on-the-fly recomputation\n  \
+           merkle-diff [dir]                                         Compute bottom-up Merkle directory hash tree and O(changed) subtree diff\n  \
            pack <query> [token_budget] [--cache-aligned]             Pack L0/L1/L2 context (optional Headroom KV-CacheAligner)\n  \
            compress <file> [--max-tokens N] [--query <focus>]        SmartCrusher JSON/log/code compressor + reversible CCR cache\n  \
            ccr-get <ccr_key> [--filter <text>]                       Reversibly recover original payload from CCR hash store\n  \
@@ -2476,7 +2626,7 @@ fn print_usage() {
            compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (drift, how-to guides, llms.txt, static HTML)\n  \
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (46 tools + SemanticCache + ROGRAG + Ragas + Critic + 4-bit auto-attach)\n\n\
-         Run `cargo run --release --bin agent-wiki-bench` for the 31-track benchmark suite."
+           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (50 tools + LEANN + MarkItDown + MetadataFilter + Merkle + Ragas + ROGRAG)\n\n\
+         Run `cargo run --release --bin agent-wiki-bench` for the 32-track benchmark suite."
     );
 }

@@ -25,7 +25,10 @@ use crate::graph::{
     DEFAULT_COMPLEXITY_THRESHOLD, EntityResolutionConfig, EpisodeOutcome, HypergraphStore,
     analyze_impact, analyze_topology, resolve_duplicate_entities, retain_node,
 };
-use crate::ingest::{SyncManifest, ingest_transcript_text, sync_directory};
+use crate::ingest::{
+    ChunkerConfig, MarkItDown, MerkleFileLeaf, MerkleTree, StreamInfo, SyncManifest,
+    ingest_document_graph_rag, ingest_transcript_text, sync_directory,
+};
 use crate::io::compile_wiki::{WikiVerbosity, compile_wiki_tree};
 use crate::io::dox::resolve_dox_chain;
 use crate::io::json::JsonValue;
@@ -39,14 +42,15 @@ use crate::io::watch::{WatchConfig, WatchState, watch_once};
 use crate::model::node::estimate_tokens;
 use crate::model::{
     AccessVisibility, BlockEditOp, BlockVisibility, ClaimKey, CoreMemoryBlock,
-    DEFAULT_BLOCK_CHAR_LIMIT, NodeDraft, ResolutionTier, Timestamp,
+    DEFAULT_BLOCK_CHAR_LIMIT, NodeDraft, ResolutionTier, SourceTrust, Timestamp,
 };
 use crate::retrieval::{
     CcrCache, CompressConfig, DeepResearchConfig, Embedder, GraphRagConfig, GraphRagMode,
-    MemR3Config, PackerConfig, PageIndexTree, QueryRequest, RetrievalEngine, SessionContextWindow,
-    SessionSearchConfig, VfsSearchConfig, auto_ask, pack_context_dedup,
-    render_session_hits_markdown, run_deep_research, run_graph_rag_cached, run_memr3,
-    run_planned_ask, run_rograg, vfs_cat, vfs_grep, vfs_ls, vfs_tree,
+    LeannConfig, LeannCsrIndex, LeannSearchConfig, MemR3Config, MetadataFilter, PackerConfig,
+    PageIndexTree, QueryRequest, RetrievalEngine, SessionContextWindow, SessionSearchConfig,
+    VfsSearchConfig, auto_ask, pack_context_dedup, render_session_hits_markdown, run_deep_research,
+    run_graph_rag_cached, run_memr3, run_planned_ask, run_rograg, vfs_cat, vfs_grep, vfs_ls,
+    vfs_tree,
 };
 
 /// `CodeWiki v2.0`-inspired MCP file side-channel spillover: if `content` exceeds `max_inline_tokens`,
@@ -182,7 +186,7 @@ pub fn run_mcp_stdio(
                         "serverInfo",
                         JsonValue::object(vec![
                             ("name", JsonValue::String("agent-wiki-rs".to_string())),
-                            ("version", JsonValue::String("0.8.0".to_string())),
+                            ("version", JsonValue::String("0.9.0".to_string())),
                         ]),
                     ),
                 ]),
@@ -288,9 +292,18 @@ fn handle_tool_call(
                 .and_then(JsonValue::as_u64)
                 .unwrap_or(8) as usize;
             let tags = str_list(args.and_then(|a| a.field("tags")));
-            let req = QueryRequest::current(query, now)
+            let mut req = QueryRequest::current(query, now)
                 .with_tags(tags)
                 .with_top_k(top_k);
+            if let Some(flt_val) = args.and_then(|a| a.field("filter")) {
+                let parsed_flt = flt_val.as_str().map_or_else(
+                    || MetadataFilter::from_json(flt_val),
+                    MetadataFilter::parse_expr,
+                );
+                if let Ok(flt) = parsed_flt {
+                    req = req.with_filter(flt);
+                }
+            }
             let res = engine.search_cached(store, &req);
             let rows: Vec<JsonValue> = res
                 .ranked
@@ -2291,6 +2304,268 @@ fn handle_tool_call(
             );
             rep.to_markdown()
         }
+        "wiki_convert" => {
+            let path_opt = args
+                .and_then(|a| a.field("path"))
+                .and_then(JsonValue::as_str);
+            let ingest = args
+                .and_then(|a| a.field("ingest"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let tags = str_list(args.and_then(|a| a.field("tags")));
+            let md_engine = MarkItDown::new();
+            let conv_res = if let Some(p) = path_opt {
+                md_engine.convert_path(Path::new(p))
+            } else {
+                let ext = args
+                    .and_then(|a| a.field("extension"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("html");
+                let raw_text = args
+                    .and_then(|a| a.field("content"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("");
+                md_engine.convert_bytes(raw_text.as_bytes(), &StreamInfo::from_extension(ext))
+            };
+            match conv_res {
+                Ok(doc) => {
+                    if ingest {
+                        let mut all_tags = tags;
+                        all_tags.push(doc.format.clone());
+                        match ingest_document_graph_rag(
+                            store,
+                            &doc.title,
+                            &doc.markdown,
+                            path_opt,
+                            &all_tags,
+                            None,
+                            SourceTrust::CuratedWiki,
+                            now,
+                            ChunkerConfig::default(),
+                        ) {
+                            Ok(rep) => {
+                                if let Some(p) = snapshot_path {
+                                    let _ = compact_wal_to_snapshot(store, manifest, p);
+                                }
+                                format!(
+                                    "Converted `{}` (`{}`) and ingested {} passages / {} entities:\n\n{}",
+                                    doc.title,
+                                    doc.format,
+                                    rep.passage_ids.len(),
+                                    rep.entity_ids.len(),
+                                    doc.markdown
+                                )
+                            }
+                            Err(err) => format!("wiki_convert ingest error: {err}"),
+                        }
+                    } else {
+                        doc.markdown
+                    }
+                }
+                Err(err) => format!("wiki_convert error: {err}"),
+            }
+        }
+        "wiki_leann_search" => {
+            let query = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let top_k = args
+                .and_then(|a| a.field("top_k"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(8) as usize;
+            let rebuild = args
+                .and_then(|a| a.field("rebuild"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            if rebuild || engine.leann_index.is_empty() {
+                engine.leann_index = LeannCsrIndex::build_from_store(
+                    store,
+                    engine.local_embedder.as_deref().map(|m| m as &dyn Embedder),
+                    LeannConfig::default(),
+                );
+            }
+            let filter = args.and_then(|a| a.field("filter")).and_then(|fv| {
+                fv.as_str()
+                    .map_or_else(|| MetadataFilter::from_json(fv), MetadataFilter::parse_expr)
+                    .ok()
+            });
+            let emb = engine.local_embedder.clone();
+            let (hits, sstats) = engine.leann_index.search_two_level(
+                query,
+                store,
+                emb.as_deref().map(|m| m as &dyn Embedder),
+                top_k.max(1),
+                LeannSearchConfig::default(),
+                |nid| {
+                    filter
+                        .as_ref()
+                        .is_none_or(|f| store.node(nid).is_some_and(|n| f.matches(n)))
+                },
+            );
+            let st = engine.leann_index.storage_stats();
+            let rows: Vec<JsonValue> = hits
+                .into_iter()
+                .filter_map(|(nid, score)| {
+                    let node = store.node(nid)?;
+                    Some(JsonValue::object(vec![
+                        ("id", JsonValue::String(nid.to_string())),
+                        ("title", JsonValue::String(node.title.clone())),
+                        ("kind", JsonValue::String(node.kind.as_str().to_string())),
+                        ("score", JsonValue::Number(score)),
+                    ]))
+                })
+                .collect();
+            JsonValue::object(vec![
+                (
+                    "storage_reduction_ratio",
+                    JsonValue::Number(st.storage_reduction_ratio),
+                ),
+                ("leann_bytes", JsonValue::Number(st.leann_bytes as f64)),
+                ("aq_visited", JsonValue::Number(sstats.aq_visited as f64)),
+                (
+                    "eq_recomputed",
+                    JsonValue::Number(sstats.eq_recomputed as f64),
+                ),
+                (
+                    "recompute_fraction",
+                    JsonValue::Number(sstats.recompute_fraction),
+                ),
+                ("results", JsonValue::Array(rows)),
+            ])
+            .to_json_string()
+        }
+        "wiki_filter_search" => {
+            let query = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let top_k = args
+                .and_then(|a| a.field("top_k"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(8) as usize;
+            let agent = args
+                .and_then(|a| a.field("agent_id"))
+                .and_then(JsonValue::as_str);
+            let project = args
+                .and_then(|a| a.field("project_scope"))
+                .and_then(JsonValue::as_str);
+            let mut req = QueryRequest::current(query, now).with_top_k(top_k.max(1));
+            if let Some(a) = agent {
+                req = req.with_agent_id(a);
+            }
+            if let Some(p) = project {
+                req = req.with_project_scope(p);
+            }
+            if let Some(flt_val) = args.and_then(|a| a.field("filter")) {
+                let parsed = flt_val.as_str().map_or_else(
+                    || MetadataFilter::from_json(flt_val),
+                    MetadataFilter::parse_expr,
+                );
+                match parsed {
+                    Ok(flt) => req = req.with_filter(flt),
+                    Err(err) => {
+                        return JsonValue::object(vec![(
+                            "content",
+                            JsonValue::Array(vec![JsonValue::object(vec![
+                                ("type", JsonValue::String("text".to_string())),
+                                (
+                                    "text",
+                                    JsonValue::String(format!("filter parse error: {err}")),
+                                ),
+                            ])]),
+                        )]);
+                    }
+                }
+            }
+            let res = engine.search_cached(store, &req);
+            let rows: Vec<JsonValue> = res
+                .ranked
+                .iter()
+                .filter_map(|s| {
+                    let n = store.node(s.node_id)?;
+                    Some(JsonValue::object(vec![
+                        ("id", JsonValue::String(s.node_id.to_string())),
+                        ("title", JsonValue::String(n.title.clone())),
+                        ("kind", JsonValue::String(n.kind.as_str().to_string())),
+                        (
+                            "source_loc",
+                            n.source_loc
+                                .as_ref()
+                                .map_or(JsonValue::Null, |l| JsonValue::String(l.clone())),
+                        ),
+                        ("score", JsonValue::Number(s.score)),
+                    ]))
+                })
+                .collect();
+            JsonValue::object(vec![
+                ("confidence", JsonValue::Number(res.confidence)),
+                ("abstained", JsonValue::Bool(res.abstained)),
+                ("results", JsonValue::Array(rows)),
+            ])
+            .to_json_string()
+        }
+        "wiki_merkle_diff" => {
+            let dir = args
+                .and_then(|a| a.field("dir"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or(".");
+            let prev_leaves: BTreeMap<String, MerkleFileLeaf> = manifest
+                .entries
+                .iter()
+                .map(|(rel, &(hash, _))| {
+                    (
+                        rel.clone(),
+                        MerkleFileLeaf {
+                            rel_path: rel.clone(),
+                            len: 0,
+                            modified_secs: 0,
+                            modified_nanos: 0,
+                            content_hash: hash,
+                        },
+                    )
+                })
+                .collect();
+            let prev_tree = MerkleTree::from_leaves(prev_leaves, 0);
+            match MerkleTree::build_from_dir(dir, None) {
+                Ok(curr) => {
+                    let diff = prev_tree.diff(&curr);
+                    JsonValue::object(vec![
+                        (
+                            "root_hash",
+                            JsonValue::String(format!("{:016x}", curr.root_hash)),
+                        ),
+                        ("total_files", JsonValue::Number(curr.files.len() as f64)),
+                        ("total_dirs", JsonValue::Number(curr.dirs.len() as f64)),
+                        ("root_unchanged", JsonValue::Bool(diff.root_unchanged)),
+                        (
+                            "unchanged_dirs_skipped",
+                            JsonValue::Number(diff.unchanged_dirs_skipped as f64),
+                        ),
+                        (
+                            "added",
+                            JsonValue::Array(
+                                diff.added.into_iter().map(JsonValue::String).collect(),
+                            ),
+                        ),
+                        (
+                            "modified",
+                            JsonValue::Array(
+                                diff.modified.into_iter().map(JsonValue::String).collect(),
+                            ),
+                        ),
+                        (
+                            "deleted",
+                            JsonValue::Array(
+                                diff.deleted.into_iter().map(JsonValue::String).collect(),
+                            ),
+                        ),
+                    ])
+                    .to_json_string()
+                }
+                Err(err) => format!("wiki_merkle_diff error: {err}"),
+            }
+        }
         _ => format!("unknown tool: {tool}"),
     };
 
@@ -2488,6 +2763,22 @@ fn tool_manifest(store: &HypergraphStore) -> JsonValue {
         (
             "wiki_eval_ragas",
             "Run the pure-std deterministic Ragas evaluation scorecard (Faithfulness, ContextPrecision AP@K, ContextRecall, NoiseSensitivity, FactualCorrectness F1, ToolCallAccuracy/F1, and ontology-aware TopicAdherence).",
+        ),
+        (
+            "wiki_convert",
+            "Convert office documents (.docx, .xlsx, .pptx, .odt), PDFs (/FlateDecode + ToUnicode), HTML, CSV/TSV, EML, RSS/XML, EPUB, or ZIP archives to clean LLM-ready Markdown via pure-std MarkItDown (optional Tri-Graph ingestion).",
+        ),
+        (
+            "wiki_leann_search",
+            "Run LEANN zero-vector CSR proximity search with High-Degree Preserving Pruning (>90% storage reduction vs FP32 HNSW) and Two-Level batched on-the-fly recomputation with optional MetadataFilter.",
+        ),
+        (
+            "wiki_filter_search",
+            "Run pre-filtered cognitive-spectral search using composable LEANN-style MetadataFilter expressions (CLI syntax or structured JSON over ext, path, kind, complexity, tags, belief, frontmatter).",
+        ),
+        (
+            "wiki_merkle_diff",
+            "Compute deterministic bottom-up Merkle directory hash tree and O(changed) subtree-pruned file diff for a workspace directory against the synced manifest.",
         ),
     ];
     let tools: Vec<JsonValue> = base_tools

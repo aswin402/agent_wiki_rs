@@ -10,9 +10,11 @@ use std::sync::Arc;
 
 use crate::graph::{CommunityHierarchy, ConflictAlert, HypergraphStore};
 use crate::model::{NodeId, NodeKind, NodeStatus, RoutingMode, TemporalQuery, Timestamp};
+use crate::retrieval::filter::MetadataFilter;
 use crate::retrieval::hypergraph_ppr::{
     HypergraphCache, HypergraphPprConfig, run_hypergraph_diffusion_cached,
 };
+use crate::retrieval::leann::LeannCsrIndex;
 use crate::retrieval::lexical::{Embedder, LexicalIndex, NoopEmbedder};
 use crate::retrieval::model2vec::Model2VecModel;
 use crate::retrieval::packer::{ContextPacket, PackerConfig, pack_context_for_agent};
@@ -74,6 +76,8 @@ pub struct QueryRequest {
     pub project_scope: Option<String>,
     /// Optional requesting agent ID for `MemCube` RBAC visibility (`Private`/`Shared` ACL gating).
     pub agent_id: Option<String>,
+    /// Optional composable `LEANN`-style structured [`MetadataFilter`] predicate.
+    pub metadata_filter: Option<MetadataFilter>,
     /// Maximum ranked results returned by `search`.
     pub top_k: usize,
 }
@@ -91,6 +95,7 @@ impl QueryRequest {
             include_candidates: false,
             project_scope: None,
             agent_id: None,
+            metadata_filter: None,
             top_k: 12,
         }
     }
@@ -151,6 +156,13 @@ impl QueryRequest {
     pub fn with_agent_id(mut self, agent_id: impl Into<String>) -> Self {
         let a = agent_id.into().trim().to_ascii_lowercase();
         self.agent_id = if a.is_empty() { None } else { Some(a) };
+        self
+    }
+
+    /// Attaches a composable `LEANN`-style [`MetadataFilter`] pre-filter predicate.
+    #[must_use]
+    pub fn with_filter(mut self, filter: MetadataFilter) -> Self {
+        self.metadata_filter = Some(filter);
         self
     }
 
@@ -230,6 +242,9 @@ pub struct RetrievalEngine {
     pub vector_index: HnswIndex,
     /// Pure-`std` Extended `RaBitQ-4bit` (`WHT` + 1-bit POPCNT + 4-bit codes) HNSW ANN index.
     pub rabitq_index: Rabitq4BitHnswIndex,
+    /// Pure-`std` `LEANN` zero-vector CSR proximity index (High-Degree Preserving Pruning +
+    /// Two-Level batched on-the-fly recomputation, >90% storage reduction vs FP32 HNSW).
+    pub leann_index: LeannCsrIndex,
     /// Optional attached 4-bit `Model2Vec` static neural embedder shared across CLI/MCP/Web/GraphRAG.
     pub local_embedder: Option<Arc<Model2VecModel>>,
     /// Revision-, ACL-, and TTL-synced Attributed Community Hierarchy cache for Global/DRIFT `GraphRAG`.
@@ -259,6 +274,7 @@ impl RetrievalEngine {
             session_cache: SessionIndex::new(),
             vector_index: HnswIndex::default(),
             rabitq_index: Rabitq4BitHnswIndex::default(),
+            leann_index: LeannCsrIndex::default(),
             local_embedder: None,
             community_cache: None,
             search_cache: SemanticQueryCache::default(),
@@ -285,6 +301,10 @@ impl RetrievalEngine {
         kinds.sort_unstable();
         let mut tags = req.context_tags.clone();
         tags.sort();
+        let flt_fp = req
+            .metadata_filter
+            .as_ref()
+            .map_or(0_u64, MetadataFilter::fingerprint);
         let scope = QueryCacheScope {
             store_revision: store.revision(),
             agent_id: req.agent_id.clone(),
@@ -293,7 +313,7 @@ impl RetrievalEngine {
             kind_tag: kinds.join(","),
             tags_key: tags.join(","),
             budget_or_top_k: req.top_k,
-            mode_tag: format!("search:cand={}", req.include_candidates),
+            mode_tag: format!("search:cand={}:flt={flt_fp:016x}", req.include_candidates),
         };
         let q_emb = self
             .local_embedder
@@ -567,6 +587,11 @@ impl RetrievalEngine {
                 continue;
             }
             if node.kind == NodeKind::Episode && req.kind_filter.is_empty() {
+                continue;
+            }
+            if let Some(ref flt) = req.metadata_filter
+                && !flt.matches(node)
+            {
                 continue;
             }
 

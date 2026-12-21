@@ -20,6 +20,9 @@ use crate::ingest::examples::{
     parse_llms_txt, parse_openapi_spec,
 };
 use crate::ingest::markdown_parser::parse_markdown_doc;
+use crate::ingest::markitdown::{
+    DocumentConverterResult, MarkItDown, StreamInfo, is_markitdown_file,
+};
 use crate::model::{
     BiTemporal, EdgeKind, NodeDraft, NodeId, NodeKind, NodeStatus, Opinion, Participant,
     ParticipantRole, SourceTrust, Timestamp,
@@ -38,8 +41,10 @@ const IGNORED_DIRS: &[&str] = &[
     "wiki_export",
 ];
 
-/// Skip oversized generated/minified files (> 256 KB).
+/// Skip oversized generated/minified code/text files (> 256 KB).
 const MAX_INDEXABLE_BYTES: u64 = 256 * 1024;
+/// Allow larger binary/office/PDF documents (up to 8 MiB) via `MarkItDown`.
+const MAX_MARKITDOWN_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Persistent manifest mapping relative file paths to `(content_hash, NodeId)` for incremental sync.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -75,6 +80,8 @@ pub struct SyncReport {
     pub notebooks_extracted: usize,
     /// Structured links ingested from `llms.txt` manifests.
     pub llms_txt_links_extracted: usize,
+    /// Office, PDF, HTML, CSV, EML, EPUB, and XML documents converted via `MarkItDown`.
+    pub documents_converted: usize,
     /// Unchanged files skipped via content hash.
     pub files_skipped: usize,
     /// Inline structured claims extracted and retained via AGM.
@@ -229,6 +236,13 @@ pub fn sync_directory(
                 sync_code_file_preparsed(
                     &mut state, &rel_path, &raw, &parsed, boundaries, examples, hash,
                 );
+            }
+            PreparedFileWork::ConvertedDoc {
+                rel_path,
+                converted,
+                hash,
+            } => {
+                sync_converted_doc_file(&mut state, &rel_path, &converted, hash);
             }
         }
     }
@@ -1317,14 +1331,21 @@ pub(crate) fn collect_repo_files(
             let is_md = path
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
+            let is_mkd = is_markitdown_file(&path);
+            let max_bytes = if is_mkd {
+                MAX_MARKITDOWN_BYTES
+            } else {
+                MAX_INDEXABLE_BYTES
+            };
             if (is_md
+                || is_mkd
                 || is_llms_txt_file(&path)
                 || is_openapi_file(&path)
                 || is_ipynb_file(&path)
                 || is_supported_code_file(&path)
                 || is_sql_file(&path)
                 || is_artifact_file(&path))
-                && fs::metadata(&path).is_ok_and(|m| m.len() <= MAX_INDEXABLE_BYTES)
+                && fs::metadata(&path).is_ok_and(|m| m.len() <= max_bytes)
             {
                 let rel = path
                     .strip_prefix(root)
@@ -1390,6 +1411,11 @@ enum PreparedFileWork {
         examples: Vec<crate::ingest::examples::TestExample>,
         hash: u64,
     },
+    ConvertedDoc {
+        rel_path: String,
+        converted: DocumentConverterResult,
+        hash: u64,
+    },
 }
 
 fn parse_one_file(
@@ -1397,6 +1423,28 @@ fn parse_one_file(
     abs_path: &Path,
     existing_hashes: &BTreeMap<String, u64>,
 ) -> PreparedFileWork {
+    let path_ref = Path::new(rel_path);
+    if is_markitdown_file(path_ref) {
+        let Ok(bytes) = fs::read(abs_path) else {
+            return PreparedFileWork::Unreadable;
+        };
+        let hash = fnv1a_64(&bytes);
+        if existing_hashes.get(rel_path).copied() == Some(hash) {
+            return PreparedFileWork::Skipped;
+        }
+        let converter = MarkItDown::new();
+        let mut info = StreamInfo::from_path(path_ref);
+        info.local_path = Some(rel_path.to_string());
+        return match converter.convert_bytes(&bytes, &info) {
+            Ok(converted) => PreparedFileWork::ConvertedDoc {
+                rel_path: rel_path.to_string(),
+                converted,
+                hash,
+            },
+            Err(_) => PreparedFileWork::Unreadable,
+        };
+    }
+
     let Ok(raw) = fs::read_to_string(abs_path) else {
         return PreparedFileWork::Unreadable;
     };
@@ -1405,7 +1453,6 @@ fn parse_one_file(
         return PreparedFileWork::Skipped;
     }
 
-    let path_ref = Path::new(rel_path);
     let is_markdown = path_ref
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
@@ -1536,6 +1583,75 @@ fn compact_symbol_summary(
         out.push(ch);
     }
     out
+}
+
+fn sync_converted_doc_file(
+    state: &mut SyncState<'_>,
+    rel_path: &str,
+    converted: &DocumentConverterResult,
+    hash: u64,
+) {
+    let mut tags = vec!["converted-doc".to_string(), converted.format.clone()];
+    tags.sort();
+    tags.dedup();
+
+    let mut extra = converted.metadata.clone();
+    extra.insert("format".to_string(), converted.format.clone());
+
+    let digest: String = converted
+        .markdown
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.trim().starts_with('#'))
+        .take(3)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let digest_preview: String = digest.chars().take(240).collect();
+
+    if let Some(&(_, existing_id)) = state.manifest.entries.get(rel_path)
+        && let Some(node) = state.store.node_mut(existing_id)
+    {
+        node.title.clone_from(&converted.title);
+        node.tags = tags;
+        node.source_loc = Some(rel_path.to_string());
+        node.extra_frontmatter = extra;
+        node.content = crate::model::TierContent::new(
+            NodeKind::WikiPage,
+            &converted.title,
+            &node.tags,
+            digest_preview,
+            converted.markdown.clone(),
+        );
+        node.status = NodeStatus::Active;
+        state
+            .manifest
+            .entries
+            .insert(rel_path.to_string(), (hash, existing_id));
+        state.report.files_synced += 1;
+        state.report.documents_converted += 1;
+        register_path_keys(&mut state.title_or_path_index, rel_path, existing_id);
+        return;
+    }
+
+    let draft = NodeDraft::new(
+        NodeKind::WikiPage,
+        converted.title.clone(),
+        converted.markdown.clone(),
+        state.now,
+    )
+    .with_digest(digest_preview)
+    .with_tags(tags)
+    .with_source_loc(rel_path)
+    .with_extra_frontmatter(extra)
+    .with_trust(SourceTrust::CuratedWiki, 0.90);
+
+    let nid = state.store.insert_raw_node(draft);
+    state
+        .manifest
+        .entries
+        .insert(rel_path.to_string(), (hash, nid));
+    state.report.files_synced += 1;
+    state.report.documents_converted += 1;
+    register_path_keys(&mut state.title_or_path_index, rel_path, nid);
 }
 
 pub(crate) fn fnv1a_64(bytes: &[u8]) -> u64 {

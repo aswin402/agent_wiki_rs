@@ -1,4 +1,4 @@
-//! CLI runner for the 31-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 32-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v0.8.0 (Ragas + graphrag-rs)",
+        "AgentWiki v0.9.0 (LEANN + MarkItDown)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 31-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 32-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -626,5 +626,23 @@ fn main() {
         t31.ragas_metrics_exact_ok,
         t31.file_back_critic_gate_ok,
         t31.synthetic_testset_gen_and_eval_ok
+    );
+
+    let t32 = &summary.track32_v090_leann_markitdown;
+    println!(
+        "\nTRACK 32: v0.9.0 LEANN + MarkItDown Frontier (CSR Pruning, Two-Level Recompute, Filter, Merkle, DEFLATE/ZIP, Office/PDF Sync)"
+    );
+    println!("{}", "-".repeat(84));
+    println!(
+        "  LEANN CSR (>90% Savings + .leann): {} | Two-Level AQ->EQ Recall: {} | Composable MetadataFilter + Cache: {}",
+        t32.leann_csr_pruning_and_binary_ok,
+        t32.leann_two_level_recall_and_recompute_ok,
+        t32.metadata_filter_pre_filter_and_cache_ok
+    );
+    println!(
+        "  Merkle Subtree Pruning: {} | Pure-Std RFC1951 DEFLATE+Guards: {} | MarkItDown 10+ Formats + Live Sync: {}",
+        t32.merkle_tree_clean_and_subtree_prune_ok,
+        t32.deflate_zip_rfc1951_and_guards_ok,
+        t32.markitdown_all_formats_and_sync_ok
     );
 }

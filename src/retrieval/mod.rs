@@ -5,8 +5,10 @@ pub mod auto_router;
 pub mod cognitive;
 pub mod compressor;
 pub mod deep_research;
+pub mod filter;
 pub mod graph_rag;
 pub mod hypergraph_ppr;
+pub mod leann;
 pub mod lexical;
 pub mod logic_form;
 pub mod memr3;
@@ -31,9 +33,13 @@ pub use compressor::{
     CcrCache, CompressConfig, CompressedOutput, CompressionStats, ContentType, detect_content_type,
 };
 pub use deep_research::{DeepResearchConfig, DeepResearchDossier, run_deep_research};
+pub use filter::{FilterValue, MetadataFilter};
 pub use graph_rag::{
     CovariateClaim, GraphRagConfig, GraphRagMode, GraphRagResult, decompose_compound_query,
     run_graph_rag, run_graph_rag_cached, select_graph_rag_mode,
+};
+pub use leann::{
+    LeannConfig, LeannCsrIndex, LeannSearchConfig, LeannSearchStats, LeannStorageStats,
 };
 pub use lexical::{Embedder, LexicalIndex, NoopEmbedder};
 pub use logic_form::{

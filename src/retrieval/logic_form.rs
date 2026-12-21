@@ -15,6 +15,7 @@ use crate::graph::{HypergraphStore, jaro_winkler};
 use crate::model::{
     EdgeId, EdgeKind, NodeId, NodeKind, NodeStatus, ParticipantRole, TemporalQuery, Timestamp,
 };
+use crate::retrieval::filter::MetadataFilter;
 use crate::retrieval::{GraphRagConfig, GraphRagMode, run_graph_rag_cached};
 
 /// Traversal direction over directed/n-ary hyperedge participant roles.
@@ -43,6 +44,8 @@ pub enum LogicExpr {
     ByKind(NodeKind),
     /// Selects all visible active nodes carrying `tag` (case-insensitive).
     ByTag(String),
+    /// Selects all visible active nodes matching a structured [`MetadataFilter`] predicate.
+    ByFilter(MetadataFilter),
     /// Selects all visible nodes with a specific lifecycle [`NodeStatus`].
     FilterStatus(NodeStatus),
     /// Traverses `1..=max_hops` over hyperedges matching `edge_kinds` (empty = any active edge).
@@ -440,6 +443,20 @@ fn eval_expr(
                 .map(|n| n.id)
                 .collect();
             trace.push(format!("ByTag('{tag}') -> {} nodes", out.len()));
+            out
+        }
+        LogicExpr::ByFilter(flt) => {
+            let out: BTreeSet<NodeId> = ctx
+                .store
+                .nodes()
+                .filter(|n| ctx.is_visible(n.id, false) && flt.matches(n))
+                .map(|n| n.id)
+                .collect();
+            trace.push(format!(
+                "ByFilter({:016x}) -> {} nodes",
+                flt.fingerprint(),
+                out.len()
+            ));
             out
         }
         LogicExpr::FilterStatus(status) => {

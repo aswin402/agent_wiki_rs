@@ -23,6 +23,7 @@ use crate::AgentWiki;
 use crate::error::Result;
 use crate::evolve::{DriftConfig, SecurityFinding, scan_text_security};
 use crate::ingest::SyncManifest;
+use crate::ingest::merkle::{MerkleFileLeaf, MerkleTree};
 use crate::ingest::sync::{collect_repo_files, fnv1a_64};
 use crate::io::dox::verify_dox_compliance;
 use crate::io::wal::compact_wal_to_snapshot;
@@ -46,6 +47,8 @@ pub struct FileFingerprint {
 pub struct WatchState {
     /// Last known fingerprint map (`relative_path -> FileFingerprint`).
     pub fingerprints: BTreeMap<String, FileFingerprint>,
+    /// Bottom-up Merkle directory hash tree for $O(1)$ clean root short-circuiting & subtree pruning.
+    pub merkle_tree: MerkleTree,
     /// Number of polling ticks completed so far.
     pub ticks_completed: u64,
 }
@@ -54,8 +57,10 @@ impl WatchState {
     /// Captures the current on-disk fingerprint baseline of `root`.
     pub fn capture(root: impl AsRef<Path>) -> Result<Self> {
         let fingerprints = scan_directory_fingerprints(root, None)?;
+        let merkle_tree = merkle_from_fingerprints(&fingerprints);
         Ok(Self {
             fingerprints,
+            merkle_tree,
             ticks_completed: 0,
         })
     }
@@ -76,8 +81,10 @@ impl WatchState {
                 },
             );
         }
+        let merkle_tree = merkle_from_fingerprints(&fingerprints);
         Self {
             fingerprints,
+            merkle_tree,
             ticks_completed: 0,
         }
     }
@@ -173,6 +180,10 @@ pub struct WatchTickReport {
     pub dox_violations_count: usize,
     /// Whether the snapshot was persisted to disk on this tick.
     pub snapshot_saved: bool,
+    /// Deterministic bottom-up Merkle root hash of the workspace after this tick.
+    pub merkle_root_hash: u64,
+    /// Number of unchanged directory subtrees skipped via Merkle pruning on this tick.
+    pub unchanged_dirs_skipped: usize,
     /// Wall-clock duration of this tick in milliseconds.
     pub elapsed_ms: f64,
 }
@@ -313,8 +324,22 @@ pub fn watch_once(
     let t0 = Instant::now();
     let root = root.as_ref();
     let curr = scan_directory_fingerprints(root, Some(&state.fingerprints))?;
-    let delta = diff_fingerprints(&state.fingerprints, &curr);
+    let next_merkle = merkle_from_fingerprints(&curr);
+    let prev_merkle = if state.merkle_tree.files.is_empty() && !state.fingerprints.is_empty() {
+        merkle_from_fingerprints(&state.fingerprints)
+    } else {
+        state.merkle_tree.clone()
+    };
+    let mdiff = prev_merkle.diff(&next_merkle);
+    let delta = WatchDelta {
+        added: mdiff.added,
+        modified: mdiff.modified,
+        removed: mdiff.deleted,
+    };
+    let merkle_root_hash = next_merkle.root_hash;
+    let unchanged_dirs_skipped = mdiff.unchanged_dirs_skipped;
     state.fingerprints = curr;
+    state.merkle_tree = next_merkle;
     state.ticks_completed = state.ticks_completed.saturating_add(1);
 
     if delta.is_empty() {
@@ -329,6 +354,8 @@ pub fn watch_once(
             drift_findings_count: 0,
             dox_violations_count: 0,
             snapshot_saved: false,
+            merkle_root_hash,
+            unchanged_dirs_skipped,
             elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
         });
     }
@@ -404,8 +431,29 @@ pub fn watch_once(
         drift_findings_count,
         dox_violations_count,
         snapshot_saved,
+        merkle_root_hash,
+        unchanged_dirs_skipped,
         elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
     })
+}
+
+fn merkle_from_fingerprints(fps: &BTreeMap<String, FileFingerprint>) -> MerkleTree {
+    let leaves: BTreeMap<String, MerkleFileLeaf> = fps
+        .iter()
+        .map(|(rel, fp)| {
+            (
+                rel.clone(),
+                MerkleFileLeaf {
+                    rel_path: rel.clone(),
+                    len: fp.len,
+                    modified_secs: fp.modified_secs,
+                    modified_nanos: fp.modified_nanos,
+                    content_hash: fp.content_hash,
+                },
+            )
+        })
+        .collect();
+    MerkleTree::from_leaves(leaves, 0)
 }
 
 /// Runs a polling watch loop for `cfg.max_ticks` iterations (or indefinitely when `None`),

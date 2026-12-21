@@ -24,8 +24,8 @@ use crate::io::mermaid::{
 use crate::io::wal::inspect_wal;
 use crate::model::{NodeId, NodeKind, NodeStatus, ResolutionTier, Timestamp};
 use crate::retrieval::{
-    DeepResearchConfig, GraphRagConfig, GraphRagMode, MemR3Config, PageIndexTree, QueryRequest,
-    SessionSearchConfig, vfs_ls,
+    DeepResearchConfig, GraphRagConfig, GraphRagMode, LeannSearchConfig, MemR3Config,
+    MetadataFilter, PageIndexTree, QueryRequest, SessionSearchConfig, vfs_ls,
 };
 
 /// Pure HTTP response produced by [`handle_http_request`], enabling deterministic testing without sockets.
@@ -156,7 +156,9 @@ pub fn handle_http_request(
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(8)
                 .clamp(1, 32);
-            HttpResponse::json(&api_search_json(wiki, &q, k, now))
+            let flt = query_param(query_str, "filter")
+                .and_then(|raw| MetadataFilter::parse_expr(&raw).ok());
+            HttpResponse::json(&api_search_json(wiki, &q, k, flt, now))
         }
         "/api/pack" => {
             let q = query_param(query_str, "q").unwrap_or_default();
@@ -548,6 +550,70 @@ pub fn handle_http_request(
                 ("paths", JsonValue::Array(paths_json)),
                 ("rendered", JsonValue::String(res.rendered)),
             ]))
+        }
+        "/api/leann" => {
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let k = query_param(query_str, "k")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(8)
+                .clamp(1, 32);
+            let flt = query_param(query_str, "filter")
+                .and_then(|raw| MetadataFilter::parse_expr(&raw).ok());
+            let (hits, sstats) =
+                wiki.search_leann(&q, k, LeannSearchConfig::default(), flt.as_ref());
+            let st = wiki.engine.leann_index.storage_stats();
+            let rows: Vec<JsonValue> = hits
+                .into_iter()
+                .filter_map(|(nid, score)| {
+                    let n = wiki.store.node(nid)?;
+                    Some(JsonValue::object(vec![
+                        ("id", JsonValue::String(nid.to_string())),
+                        ("title", JsonValue::String(n.title.clone())),
+                        ("kind", JsonValue::String(n.kind.as_str().to_string())),
+                        ("score", JsonValue::Number(score)),
+                    ]))
+                })
+                .collect();
+            HttpResponse::json(&JsonValue::object(vec![
+                ("query", JsonValue::String(q)),
+                (
+                    "storage_reduction_ratio",
+                    JsonValue::Number(st.storage_reduction_ratio),
+                ),
+                ("leann_bytes", JsonValue::Number(st.leann_bytes as f64)),
+                ("aq_visited", JsonValue::Number(sstats.aq_visited as f64)),
+                (
+                    "eq_recomputed",
+                    JsonValue::Number(sstats.eq_recomputed as f64),
+                ),
+                (
+                    "recompute_fraction",
+                    JsonValue::Number(sstats.recompute_fraction),
+                ),
+                ("results", JsonValue::Array(rows)),
+            ]))
+        }
+        "/api/convert" => {
+            let raw_path = query_param(query_str, "path").unwrap_or_default();
+            if raw_path.is_empty() || raw_path.contains("..") || raw_path.starts_with('/') {
+                return HttpResponse::json(&JsonValue::object(vec![(
+                    "error",
+                    JsonValue::String(
+                        "provide a safe relative `path` within the workspace".to_string(),
+                    ),
+                )]));
+            }
+            match AgentWiki::convert_document(&raw_path) {
+                Ok(doc) => HttpResponse::json(&JsonValue::object(vec![
+                    ("title", JsonValue::String(doc.title)),
+                    ("format", JsonValue::String(doc.format)),
+                    ("markdown", JsonValue::String(doc.markdown)),
+                ])),
+                Err(err) => HttpResponse::json(&JsonValue::object(vec![(
+                    "error",
+                    JsonValue::String(err.to_string()),
+                )])),
+            }
         }
         "/api/auto-tune" => {
             let apply = query_param(query_str, "apply").is_some_and(|v| v == "1" || v == "true");
@@ -947,8 +1013,17 @@ fn api_stats_json(wiki: &AgentWiki, now: Timestamp) -> JsonValue {
     ])
 }
 
-fn api_search_json(wiki: &mut AgentWiki, query: &str, top_k: usize, now: Timestamp) -> JsonValue {
-    let req = QueryRequest::current(query, now).with_top_k(top_k);
+fn api_search_json(
+    wiki: &mut AgentWiki,
+    query: &str,
+    top_k: usize,
+    filter: Option<MetadataFilter>,
+    now: Timestamp,
+) -> JsonValue {
+    let mut req = QueryRequest::current(query, now).with_top_k(top_k);
+    if let Some(flt) = filter {
+        req = req.with_filter(flt);
+    }
     let res = wiki.search_cached(&req);
     let rows: Vec<JsonValue> = res
         .ranked
@@ -1502,5 +1577,15 @@ mod tests {
         let logic = handle_http_request(&mut wiki, "GET", "/api/logic-query?q=submodular", now);
         assert_eq!(logic.status, 200);
         assert!(logic.body.contains("matched_nodes"));
+
+        let leann = handle_http_request(
+            &mut wiki,
+            "GET",
+            "/api/leann?q=submodular&filter=ext==rs",
+            now,
+        );
+        assert_eq!(leann.status, 200);
+        assert!(leann.body.contains("storage_reduction_ratio"));
+        assert!(leann.body.contains("Submodular Packing"));
     }
 }
