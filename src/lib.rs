@@ -30,18 +30,19 @@ use std::path::Path;
 use crate::error::Result;
 use crate::evolve::{
     AbEvalConfig, AbEvalReport, AutoTuneConfig, AutoTuneReport, CrossPageCompileReport,
-    CurationReport, DialecticSyncReport, DreamConfig, DreamReport, DriftConfig, DriftReport,
-    EdgeFeedbackReport, EnvelopeVerificationReport, EpisodeFeedback, EvalCase, EvalSuiteReport,
-    EvolutionEvalCase, EvolutionTarget, ExecutionReceipt, ExternalDatasetReport, ExternalQaCase,
-    ExternalQaEvalReport, FaithfulnessReport, FeedbackSummary, FileBackOutcome, FileBackRequest,
-    ForgedReasoningVerdict, FrozenSessionSnapshot, GateDecision, GeneratedTestset, GepaConfig,
-    GepaEvolutionReport, GovernanceRegistry, GraphShapePolicy, InstinctConfig, InstinctDecayReport,
+    CurationReport, DecisionCausalTrace, DecisionDraft, DecisionOutcome, DecisionRecord,
+    DialecticSyncReport, DreamConfig, DreamReport, DriftConfig, DriftReport, EdgeFeedbackReport,
+    EnvelopeVerificationReport, EpisodeFeedback, EvalCase, EvalSuiteReport, EvolutionEvalCase,
+    EvolutionTarget, ExecutionReceipt, ExternalDatasetReport, ExternalQaCase, ExternalQaEvalReport,
+    FaithfulnessReport, FeedbackSummary, FileBackOutcome, FileBackRequest, ForgedReasoningVerdict,
+    FrozenSessionSnapshot, GateDecision, GeneratedTestset, GepaConfig, GepaEvolutionReport,
+    GovernanceRegistry, GraphShapePolicy, InstinctConfig, InstinctDecayReport,
     InstinctEvolveReport, InstinctObservationOutcome, JitRetrieveConfig, JitRetrieveResult,
     LedgerActionOutcome, LifecycleConfig, LifecycleReport, LintConfig, LintReport, LiveAbConfig,
     LiveAbReport, LiveAbTask, MemSkillEvalCase, MemSkillEvolutionReport, MemTaskScheduler,
     MetaTuneReport, MindConfig, MindScreenReport, NudgeConfig, PairedObservation, PlaybookDelta,
-    PreferenceOutcome, PrefetchPlan, PrivacyConfig, ProspectiveIndexReport, RagasEvalInput,
-    RagasEvalReport, ReplayCase, SanitizedText, ScheduledTaskKind, SchedulerConfig,
+    PrecedentHit, PreferenceOutcome, PrefetchPlan, PrivacyConfig, ProspectiveIndexReport,
+    RagasEvalInput, RagasEvalReport, ReplayCase, SanitizedText, ScheduledTaskKind, SchedulerConfig,
     ShapeValidationReport, ShieldReport, SkillEvalCase, SkillFactoryConfig, SkillFactoryReport,
     SkillLifecycleReport, SkillOptConfig, SkillOptReport, SkillPatch, SkillPublicationEnvelope,
     SleepCycleConfig, SleepCycleReport, StatePropagationReport, TaskDispatchReport, TaskPriority,
@@ -65,17 +66,18 @@ use crate::graph::{
     ArchitectureTopology, BranchDiffReport, BranchInfo, BranchMergeReport, ChartAskResult,
     CherryPickReport, CoAccessConfig, CoAccessPromoteReport, CommunityConfig, CommunityHierarchy,
     CondensationReport, ConsolidationDrainReport, DEFAULT_COMPLEXITY_THRESHOLD, DataPointDraft,
-    DominatorTree, EntityResolutionConfig, EntityResolutionReport, EpisodeOutcome, HypergraphStore,
-    ImpactReport, MemAction, MemUpsertOutcome, MemifyConfig, MemifyReport, MemoryHistoryReport,
-    MergeStrategy, MotifPattern, MotifSearchReport, NavChart, NodeSetSummary, PathExplanation,
-    RetainOutcome, SpofReport, StackGraphIndex, add_to_node_sets, analyze_impact, analyze_topology,
-    build_attributed_community_hierarchy, chart_codebase_discovery, checkout_branch,
-    cherry_pick_nodes, compute_dominators, condensation_and_cycle_breakers, delete_branch,
-    diff_branches, drain_consolidation_queue, enqueue_consolidation_candidates, find_motif_matches,
-    find_spof, fork_branch, git_changed_files, list_branches, list_node_sets, mem_upsert,
-    memory_history, merge_branch, nodes_in_set, promote_co_accessed_edges,
-    resolve_duplicate_entities, restore_expired_node, retain_data_point, retain_node,
-    run_memify_enrichment, set_node_immutable, why_connected,
+    DatalogEvalReport, DatalogFact, DominatorTree, EntityResolutionConfig, EntityResolutionReport,
+    EpisodeOutcome, HypergraphStore, ImpactReport, MemAction, MemUpsertOutcome, MemifyConfig,
+    MemifyReport, MemoryHistoryReport, MergeStrategy, MotifPattern, MotifSearchReport, NavChart,
+    NodeSetSummary, PathExplanation, RetainOutcome, SpofReport, StackGraphIndex, add_to_node_sets,
+    analyze_impact, analyze_topology, build_attributed_community_hierarchy,
+    chart_codebase_discovery, checkout_branch, cherry_pick_nodes, compute_dominators,
+    condensation_and_cycle_breakers, delete_branch, diff_branches, drain_consolidation_queue,
+    enqueue_consolidation_candidates, evaluate_datalog, find_motif_matches, find_spof, fork_branch,
+    git_changed_files, list_branches, list_node_sets, mem_upsert, memory_history, merge_branch,
+    nodes_in_set, parse_datalog_rules, promote_co_accessed_edges, resolve_duplicate_entities,
+    restore_expired_node, retain_data_point, retain_node, run_memify_enrichment,
+    set_node_immutable, why_connected,
 };
 use crate::ingest::{
     AstMatch, ChunkIngestReport, ChunkerConfig, CstKind, DocumentConverterResult, GraphStanza,
@@ -102,25 +104,29 @@ use crate::io::{
     render_memfs_system_prompt, save_binary_snapshot, squash_node_graph, write_agent_file,
 };
 use crate::model::{
-    BiTemporal, BlockEditOp, BlockEditOutcome, CoreMemoryBlock, EdgeId, EdgeKind, NodeDraft,
-    NodeId, OntologySchema, Opinion, Participant, ResolutionTier, SourceTrust, Timestamp,
+    AllenRelation, BiTemporal, BlockEditOp, BlockEditOutcome, CoreMemoryBlock, EdgeId, EdgeKind,
+    NodeDraft, NodeId, OntologySchema, Opinion, Participant, ResolutionTier, SourceTrust,
+    Timestamp,
 };
 use crate::retrieval::{
-    AlignContextConfig, AlignedRequestReport, AutoAskReport, BatchHydrationReport, CanvasDrillDown,
-    CanvasNodeKind, CanvasStatus, CcrCache, CompressConfig, CompressedOutput, ContextPacket,
-    DeepResearchConfig, DeepResearchDossier, Embedder, ForestSearchResult, GraphRagConfig,
-    GraphRagResult, LeannConfig, LeannCsrIndex, LeannSearchConfig, LeannSearchStats,
-    LeannStorageStats, LogicExpr, LogicFormResult, MemR3Config, MemR3Result, MetadataFilter,
-    PackerConfig, PageIndexForest, PageIndexTree, PlannedQueryResult, PyramidDrillDown,
-    QueryRequest, RetrievalEngine, RetrievalResult, RetrievalWeights, SemanticCacheStats,
-    SessionContextWindow, SessionHit, SessionSearchConfig, StructuredExportSchema, SubgraphConfig,
-    SubgraphExtraction, TimelineWindow, TurboQuantConfig, TurboQuantIndex, TurboQuantStats,
-    TurboSyncReport, VfsEntry, VfsGrepHit, VfsSearchConfig, VfsSearchResult, WorkingCanvas,
-    align_and_compress_llm_request, auto_ask, build_timeline, can_agent_read_node_rbac,
-    drill_down_pyramid, equipped_nodes_for_agent, execute_logic_form, export_structured_json,
-    extract_pcst_and_paths, hydrate_nodes, local_dense_embed, pack_context_dedup,
-    run_deep_research, run_graph_rag, run_graph_rag_cached, run_memr3, run_memr3_with_embedder,
-    run_planned_ask, run_rograg, vfs_cat, vfs_grep, vfs_ls, vfs_recursive_search, vfs_tree,
+    AlignContextConfig, AlignedRequestReport, AutoAskReport, AutoMergeReport, BatchHydrationReport,
+    CanvasDrillDown, CanvasNodeKind, CanvasStatus, CcrCache, CompressConfig, CompressedOutput,
+    ContextPacket, DeepResearchConfig, DeepResearchDossier, Embedder, ExactDistanceMetric,
+    ExactVerifyReport, ExpandedSentenceWindow, FacetField, FacetReport, ForestSearchResult,
+    GraphRagConfig, GraphRagResult, GroupBucket, LeannConfig, LeannCsrIndex, LeannSearchConfig,
+    LeannSearchStats, LeannStorageStats, LogicExpr, LogicFormResult, MemR3Config, MemR3Result,
+    MetadataFilter, PackerConfig, PageIndexForest, PageIndexTree, PlannedQueryResult,
+    PyramidDrillDown, QueryRequest, RetrievalEngine, RetrievalResult, RetrievalWeights,
+    ScrollCursor, ScrollPage, SemanticCacheStats, SessionContextWindow, SessionHit,
+    SessionSearchConfig, StructuredExportSchema, SubgraphConfig, SubgraphExtraction,
+    TimelineWindow, TurboQuantConfig, TurboQuantIndex, TurboQuantStats, TurboSyncReport, VfsEntry,
+    VfsGrepHit, VfsSearchConfig, VfsSearchResult, WorkingCanvas, align_and_compress_llm_request,
+    auto_ask, auto_merge_parent_sections, build_timeline, can_agent_read_node_rbac, compute_facets,
+    drill_down_pyramid, equipped_nodes_for_agent, execute_logic_form, expand_sentence_windows,
+    export_structured_json, extract_pcst_and_paths, group_hits_by, hydrate_nodes,
+    local_dense_embed, pack_context_dedup, run_deep_research, run_graph_rag, run_graph_rag_cached,
+    run_memr3, run_memr3_with_embedder, run_planned_ask, run_rograg, scroll_search_page, vfs_cat,
+    vfs_grep, vfs_ls, vfs_recursive_search, vfs_tree,
 };
 
 /// High-level facade combining the bi-temporal hypergraph store, sync manifest, CCR cache,
@@ -250,6 +256,11 @@ impl AgentWiki {
             req,
             PackerConfig::with_budget_cache_aligned(token_budget),
         )
+    }
+
+    /// Retrieves and packs context using a custom [`PackerConfig`] (e.g. `LongContextReorder`).
+    pub fn pack_with_config(&mut self, req: &QueryRequest, cfg: PackerConfig) -> ContextPacket {
+        self.engine.pack(&self.store, req, cfg)
     }
 
     /// Retrieves and packs context with cross-turn deduplication (`OpenViking` `dedup_turns`),
@@ -2532,6 +2543,195 @@ impl AgentWiki {
         now: Timestamp,
     ) -> Result<MemSkillEvolutionReport> {
         evolve_memory_policy(self, domain, eval_cases, now)
+    }
+
+    /// Records a first-class auditable agent decision (`Semantica`-inspired) with W3C `PROV-O` SHA-256 digest.
+    pub fn record_decision(&mut self, draft: DecisionDraft, now: Timestamp) -> DecisionRecord {
+        self.store.decisions_mut().record_decision(draft, now)
+    }
+
+    /// Updates the observed outcome of a recorded decision (`Pending`/`Succeeded`/`Failed`/`Reversed`).
+    pub fn update_decision_outcome(&mut self, decision_id: &str, outcome: DecisionOutcome) -> bool {
+        self.store
+            .decisions_mut()
+            .update_outcome(decision_id, outcome)
+    }
+
+    /// Links `cause_id -> effect_id` explicitly in the persisted decision causal graph.
+    pub fn add_decision_causal_link(&mut self, cause_id: &str, effect_id: &str) -> bool {
+        self.store
+            .decisions_mut()
+            .add_causal_link(cause_id, effect_id)
+    }
+
+    /// Retrieves similar past decision precedents (surfacing cautionary failed decisions alongside successes).
+    #[must_use]
+    pub fn find_similar_decisions(
+        &self,
+        query: &str,
+        category: Option<&str>,
+        project_scope: Option<&str>,
+        top_k: usize,
+    ) -> Vec<PrecedentHit> {
+        self.store
+            .decisions()
+            .find_similar_decisions(query, category, project_scope, top_k)
+    }
+
+    /// Traces upstream causes and downstream effects of `decision_id` annotated with Allen Interval relations.
+    #[must_use]
+    pub fn trace_decision_causality(
+        &self,
+        decision_id: &str,
+        max_depth: usize,
+    ) -> Option<DecisionCausalTrace> {
+        self.store
+            .decisions()
+            .trace_decision_causality(decision_id, max_depth)
+    }
+
+    /// Queries recorded decisions satisfying any of `allowed` Allen Interval Algebra relations vs `anchor_id`.
+    #[must_use]
+    pub fn query_decisions_by_allen(
+        &self,
+        anchor_id: &str,
+        allowed: &[AllenRelation],
+    ) -> Vec<(&DecisionRecord, AllenRelation)> {
+        self.store.decisions().query_by_allen(anchor_id, allowed)
+    }
+
+    /// Parses and evaluates a stratified recursive `Datalog` rule program over active hypergraph facts,
+    /// returning all derived facts and verifiable derivation proof trees.
+    pub fn evaluate_datalog_program(
+        &self,
+        program: &str,
+        extra_facts: &[DatalogFact],
+        now: Timestamp,
+        max_derived: usize,
+    ) -> Result<DatalogEvalReport> {
+        let rules = parse_datalog_rules(program)?;
+        evaluate_datalog(&self.store, &rules, extra_facts, now, max_derived)
+    }
+
+    /// Asserts an exclusive directed hyperedge `(subject, kind, label) -> object` starting at
+    /// `valid_from`, automatically closing `valid_to` (`invalid_at`) on conflicting older edges (`Graphiti`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn assert_exclusive_hyperedge(
+        &mut self,
+        kind: EdgeKind,
+        label: impl Into<String>,
+        subject: NodeId,
+        object: NodeId,
+        weight: f64,
+        opinion: Opinion,
+        valid_from: Timestamp,
+        tx_time: Timestamp,
+    ) -> Result<(EdgeId, Vec<EdgeId>)> {
+        self.store.assert_exclusive_hyperedge(
+            kind, label, subject, object, weight, opinion, valid_from, tx_time,
+        )
+    }
+
+    /// Runs `search` followed by `LlamaIndex`-style `SentenceWindow` read-time `±radius` neighbor expansion.
+    pub fn search_sentence_windows(
+        &mut self,
+        req: &QueryRequest,
+        window_radius: usize,
+    ) -> Vec<ExpandedSentenceWindow> {
+        let res = self.search(req);
+        expand_sentence_windows(
+            &self.store,
+            &res.ranked,
+            window_radius,
+            req.agent_id.as_deref(),
+            req.temporal.reference_time(),
+        )
+    }
+
+    /// Runs `search` followed by `LlamaIndex`-style hierarchical `AutoMerging` leaf→parent consolidation.
+    pub fn search_auto_merged(
+        &mut self,
+        req: &QueryRequest,
+        merge_ratio: f64,
+        min_children: usize,
+    ) -> AutoMergeReport {
+        let res = self.search(req);
+        auto_merge_parent_sections(
+            &self.store,
+            &res.ranked,
+            merge_ratio,
+            min_children,
+            req.agent_id.as_deref(),
+            req.temporal.reference_time(),
+        )
+    }
+
+    /// Runs `search` and computes `pgContext`-style faceted counts across `fields`.
+    pub fn search_facets(&mut self, req: &QueryRequest, fields: &[FacetField]) -> FacetReport {
+        let res = self.search(req);
+        compute_facets(&self.store, &res.ranked, fields)
+    }
+
+    /// Runs `search` and groups top hits by `field` with at most `max_per_group` per bucket.
+    pub fn search_grouped(
+        &mut self,
+        req: &QueryRequest,
+        field: &FacetField,
+        max_per_group: usize,
+    ) -> Vec<GroupBucket> {
+        let res = self.search(req);
+        group_hits_by(&self.store, &res.ranked, field, max_per_group)
+    }
+
+    /// Runs deterministic keyset-cursor paginated search (`pgContext` `scroll` API).
+    pub fn scroll_search(
+        &mut self,
+        req: &QueryRequest,
+        cursor: Option<ScrollCursor>,
+        page_size: usize,
+    ) -> ScrollPage {
+        let mut wide = req.clone();
+        wide.top_k = self.store.node_count().max(req.top_k);
+        let res = self.search(&wide);
+        scroll_search_page(&res.ranked, cursor, page_size)
+    }
+
+    /// Two-phase `pgContext`-style ANN search: fetches approximate `Int8` HNSW candidates,
+    /// then re-verifies live ACL/TTL/revocation/filter state and re-scores exact FP32 vectors!
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_vector_exact_verified(
+        &mut self,
+        query: &str,
+        metric: ExactDistanceMetric,
+        top_k: usize,
+        oversample: usize,
+        agent_id: Option<&str>,
+        filter: Option<&MetadataFilter>,
+        now: Timestamp,
+    ) -> ExactVerifyReport {
+        const DIM: usize = 64;
+        if self.engine.vector_index.is_empty() && self.store.node_count() > 0 {
+            for node in self.store.nodes() {
+                if node.status == crate::model::NodeStatus::Active {
+                    let v = node.embedding.clone().unwrap_or_else(|| {
+                        local_dense_embed(&format!("{} {}", node.title, node.content.full), DIM)
+                    });
+                    self.engine.vector_index.upsert(node.id, &v);
+                }
+            }
+        }
+        let qv = local_dense_embed(query, DIM);
+        self.engine.vector_index.search_exact_verified(
+            &self.store,
+            &qv,
+            metric,
+            top_k,
+            oversample,
+            agent_id,
+            filter,
+            now,
+            |n| local_dense_embed(&format!("{} {}", n.title, n.content.full), DIM),
+        )
     }
 }
 

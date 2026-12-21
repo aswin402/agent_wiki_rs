@@ -1740,6 +1740,202 @@ impl MuveraEncoder {
     }
 }
 
+// =============================================================================
+// 5. `pgContext` Two-Phase Exact-Score Re-Checking + Live MVCC/ACL Verification
+// =============================================================================
+
+/// Exact FP32 similarity/distance metric used during `pgContext`-style Phase-2 verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExactDistanceMetric {
+    /// Cosine similarity (`[-1, 1]`, higher = closer).
+    #[default]
+    Cosine,
+    /// Raw dot-product inner product (higher = closer).
+    InnerProduct,
+    /// Negated Euclidean distance (`-L2`, higher = closer).
+    L2,
+    /// Negated Manhattan distance (`-L1`, higher = closer).
+    L1,
+}
+
+impl ExactDistanceMetric {
+    /// Parses a metric name (`cosine`, `ip`/`dot`, `l2`/`euclidean`, `l1`/`manhattan`).
+    #[must_use]
+    pub fn parse_str(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "ip" | "dot" | "inner_product" => Self::InnerProduct,
+            "l2" | "euclidean" => Self::L2,
+            "l1" | "manhattan" => Self::L1,
+            _ => Self::Cosine,
+        }
+    }
+}
+
+/// Computes exact higher-is-better FP32 score between `q` and `v` under `metric`.
+#[must_use]
+pub fn exact_distance_score(q: &[f32], v: &[f32], metric: ExactDistanceMetric) -> f32 {
+    if q.len() != v.len() || q.is_empty() {
+        return f32::NEG_INFINITY;
+    }
+    match metric {
+        ExactDistanceMetric::Cosine => {
+            let mut dot = 0.0_f32;
+            let mut qn = 0.0_f32;
+            let mut vn = 0.0_f32;
+            for (&a, &b) in q.iter().zip(v.iter()) {
+                dot += a * b;
+                qn += a * a;
+                vn += b * b;
+            }
+            let denom = (qn * vn).sqrt();
+            if denom > 1e-12 { dot / denom } else { 0.0 }
+        }
+        ExactDistanceMetric::InnerProduct => q.iter().zip(v.iter()).map(|(&a, &b)| a * b).sum(),
+        ExactDistanceMetric::L2 => {
+            let sum_sq: f32 = q
+                .iter()
+                .zip(v.iter())
+                .map(|(&a, &b)| {
+                    let d = a - b;
+                    d * d
+                })
+                .sum();
+            -sum_sq.sqrt()
+        }
+        ExactDistanceMetric::L1 => {
+            let sum_abs: f32 = q.iter().zip(v.iter()).map(|(&a, &b)| (a - b).abs()).sum();
+            -sum_abs
+        }
+    }
+}
+
+/// Verified hit emitted by Phase-2 exact re-scoring (`pgContext` pattern).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExactVerifiedHit {
+    /// Verified live node ID.
+    pub node_id: NodeId,
+    /// Exact FP32 score under the selected [`ExactDistanceMetric`].
+    pub exact_score: f32,
+    /// Original Phase-1 approximate quantized ANN score.
+    pub approx_score: f32,
+}
+
+/// Summary report returned by [`exact_verify_ann_candidates`] / [`HnswIndex::search_exact_verified`].
+#[derive(Debug, Clone)]
+pub struct ExactVerifyReport {
+    /// Total approximate ANN candidates inspected in Phase 2.
+    pub candidates_fetched: usize,
+    /// Number of stale, revoked, expired, ACL-denied, or filter-rejected candidates removed in Phase 2.
+    pub live_filtered_out: usize,
+    /// Top-`k` exact-verified, live-ACL-safe hits ordered descending by `exact_score`.
+    pub hits: Vec<ExactVerifiedHit>,
+}
+
+/// Phase-2 exact re-scorer & live MVCC/ACL/TTL/Signet verifier (`evokoa/pgcontext` pattern).
+///
+/// Takes fast approximate ANN candidates `(NodeId, approx_score)` from `HnswIndex`, `RaBitQ-4bit`,
+/// or `TurboQuant`, re-verifies every candidate against live [`crate::graph::HypergraphStore`]
+/// visibility (`Active`, valid time, TTL, `Signet` revocation, `AccessPolicy` + `TeamRegistry` RBAC,
+/// and optional `MetadataFilter`), and re-scores exact FP32 vectors under `metric`.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn exact_verify_ann_candidates<F>(
+    store: &crate::graph::HypergraphStore,
+    query_vec: &[f32],
+    approx_candidates: &[(NodeId, f32)],
+    metric: ExactDistanceMetric,
+    top_k: usize,
+    agent_id: Option<&str>,
+    filter: Option<&crate::retrieval::MetadataFilter>,
+    now: crate::model::Timestamp,
+    mut resolve_live_vec: F,
+) -> ExactVerifyReport
+where
+    F: FnMut(&crate::model::Node) -> Vec<f32>,
+{
+    let mut live_filtered_out = 0_usize;
+    let mut verified = Vec::with_capacity(approx_candidates.len());
+
+    for &(nid, approx_score) in approx_candidates {
+        let Some(node) = store.node(nid) else {
+            live_filtered_out += 1;
+            continue;
+        };
+        if node.status != crate::model::NodeStatus::Active
+            || !node.temporal.is_valid_at(now)
+            || node.is_expired_at(now)
+            || store.governance().is_node_revoked(nid)
+            || !crate::retrieval::can_agent_read_node_rbac(store, store.teams(), agent_id, node)
+            || filter.is_some_and(|flt| !flt.matches(node))
+        {
+            live_filtered_out += 1;
+            continue;
+        }
+        let live_vec = node
+            .embedding
+            .clone()
+            .unwrap_or_else(|| resolve_live_vec(node));
+        let exact_score = exact_distance_score(query_vec, &live_vec, metric);
+        if exact_score.is_finite() {
+            verified.push(ExactVerifiedHit {
+                node_id: nid,
+                exact_score,
+                approx_score,
+            });
+        }
+    }
+
+    verified.sort_by(|a, b| {
+        b.exact_score
+            .total_cmp(&a.exact_score)
+            .then_with(|| a.node_id.cmp(&b.node_id))
+    });
+    verified.truncate(top_k);
+
+    ExactVerifyReport {
+        candidates_fetched: approx_candidates.len(),
+        live_filtered_out,
+        hits: verified,
+    }
+}
+
+impl HnswIndex {
+    /// Two-phase `pgContext`-style search: fetches `oversample * top_k` approximate Int8 HNSW
+    /// candidates, then re-verifies live ACL/TTL/revocation/filter state and re-scores exact FP32!
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_exact_verified<F>(
+        &mut self,
+        store: &crate::graph::HypergraphStore,
+        query_vec: &[f32],
+        metric: ExactDistanceMetric,
+        top_k: usize,
+        oversample: usize,
+        agent_id: Option<&str>,
+        filter: Option<&crate::retrieval::MetadataFilter>,
+        now: crate::model::Timestamp,
+        resolve_live_vec: F,
+    ) -> ExactVerifyReport
+    where
+        F: FnMut(&crate::model::Node) -> Vec<f32>,
+    {
+        let fetch_k = top_k
+            .saturating_mul(oversample.max(2))
+            .max(top_k.saturating_add(12));
+        let approx = self.search(query_vec, fetch_k, Some(fetch_k.max(32)));
+        exact_verify_ann_candidates(
+            store,
+            query_vec,
+            &approx,
+            metric,
+            top_k,
+            agent_id,
+            filter,
+            now,
+            resolve_live_vec,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -16,6 +16,7 @@ pub mod memr3;
 pub mod model2vec;
 pub mod packer;
 pub mod pageindex;
+pub mod postprocess;
 pub mod query_cache;
 pub mod semantic;
 pub mod session_search;
@@ -32,7 +33,9 @@ pub use auto_router::{
     SearchIntent, TypedQuery, auto_ask, classify_query_intent, plan_typed_queries,
     plan_typed_queries_for_wiki, run_planned_ask,
 };
-pub use cognitive::{QueryRequest, RetrievalEngine, RetrievalResult, RetrievalWeights, ScoredNode};
+pub use cognitive::{
+    QueryRequest, RetrievalEngine, RetrievalResult, RetrievalWeights, ScoredNode, SearchRecipe,
+};
 pub use compressor::{
     AlignContextConfig, AlignedRequestReport, CcrCache, CompressConfig, CompressedOutput,
     CompressionStats, ContentType, align_and_compress_llm_request, detect_content_type,
@@ -61,12 +64,17 @@ pub use memr3::{
 };
 pub use model2vec::{Model2VecModel, Q4_GROUP_SIZE};
 pub use packer::{
-    ContextPacket, PackedEntry, PackerConfig, SessionContextWindow, pack_context,
-    pack_context_dedup, pack_context_for_agent,
+    ContextPacket, PackedEntry, PackerConfig, SessionContextWindow, apply_long_context_reorder,
+    pack_context, pack_context_dedup, pack_context_for_agent,
 };
 pub use pageindex::{
     ForestDocumentEntry, ForestHit, ForestSearchResult, PageIndexForest, PageIndexHit,
     PageIndexSearchResult, PageIndexTree, PageSectionNode,
+};
+pub use postprocess::{
+    AutoMergeReport, ExpandedSentenceWindow, FacetField, FacetReport, GroupBucket, ScrollCursor,
+    ScrollPage, auto_merge_parent_sections, compute_facets, expand_sentence_windows, group_hits_by,
+    scroll_search_page,
 };
 pub use query_cache::{QueryCacheScope, SemanticCacheStats, SemanticQueryCache};
 pub use semantic::{LocalSemanticIndex, SEMANTIC_DIM};
@@ -84,8 +92,9 @@ pub use turboquant::{
     TurboBitWidth, TurboQuantConfig, TurboQuantIndex, TurboQuantStats, TurboSyncReport,
 };
 pub use vector_index::{
-    HnswConfig, HnswIndex, MuveraConfig, MuveraEncoder, Quantized4BitVec, QuantizedVec,
-    Rabitq4BitHnswIndex, Rabitq4BitQuery, local_dense_embed, wht_orthogonal_rotate,
+    ExactDistanceMetric, ExactVerifiedHit, ExactVerifyReport, HnswConfig, HnswIndex, MuveraConfig,
+    MuveraEncoder, Quantized4BitVec, QuantizedVec, Rabitq4BitHnswIndex, Rabitq4BitQuery,
+    exact_distance_score, exact_verify_ann_candidates, local_dense_embed, wht_orthogonal_rotate,
 };
 pub use vfs::{
     RetrievalTrajectory, TrajectoryStep, VfsEntry, VfsEntryKind, VfsGrepHit, VfsIndex,

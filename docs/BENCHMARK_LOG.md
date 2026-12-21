@@ -1,6 +1,6 @@
-# Iterative Benchmark Log (`v1` → `v31`)
+# Iterative Benchmark Log (`v1` → `v32`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 40-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 41-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
@@ -39,6 +39,20 @@ Every architectural decision in `agent_wiki_rs` was verified through a repeatabl
 | **T38: `v0.15.0` `CocoIndex` + `Cognee` + `Letta` Frontier (Lineage+Memo+Delete, `SplitRecursively` CST, Edge `feedback_weight`+`memify`, `NodeSet`s+`DataPoint` `index_fields`, Git `MemFS`, Portable `.af`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
 | **T39: `v0.16.0` `iwe` + `TencentDB-Agent-Memory` + `OpenKB` Frontier (Pure-`std` Wiki LSP 3.17, Squash/Refactor/DOT, Mermaid Canvas+CCR Drill, Team RBAC+Bindings+4-Layer Pyramid+v12, Multi-Doc `PageIndexForest`, Cross-Page Synthesis+Skill Factory)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
 | **T40: `v0.17.0` Hardening, Interned Incremental IR, `.awbin` & 2026 Anti-Poisoning / Cognitive Frontier (LSP/CSRF/SSRF/MCP Sandbox, Interned Incr Lex `15µs`, `.awbin` `0.52×`+SHA-256, Taint+`PoEM`+`MIND`, `StateMem`+`Kumiho`, `JAM`+`MemSkill`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact (`15µs`, 25K `1.03ms`) / Exact (`0.52×`) / Exact / Exact / Exact** |
+| **T41: `v0.18.0` `Semantica` + `LlamaIndex` + `pgContext` + `Graphiti` Frontier (Allen-13+Decisions+v14, Semi-Naive `Datalog`+Proofs, Focal+EdgeInval+Recipes, `SentenceWindow`+`AutoMerge`+`LongContextReorder`, Exact FP32 ANN+Live ACL, `Facets`+`Group-By`+Keyset `Scroll`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
+
+## v31 → v32 (`v0.17.0` → `v0.18.0`): `Semantica` Decision Precedents / Allen-13 / Semi-Naive `Datalog`, `Graphiti` Focal Reranker & Edge `invalid_at`, `LlamaIndex` `AutoMerging` / `SentenceWindow` / `LongContextReorder`, and `pgContext` Exact ANN / `Facets` / `Scroll` (Track 41)
+
+Synthesized 6 zero-dependency, pure-`std` symbolic-reasoning, temporal-graph, post-retrieval, and analytical-search capabilities from `semantica-agi/semantica`, `run-llama/llama_index`, `evokoa/pgcontext`, and `getzep/graphiti`, verified across **41/41 tracks** (`5K`-node p50 **`983 µs`**, `10K`-node p50 **`1.27 ms`**, `25K`-node p50 **`1.12 ms`**, Track 4 `88.3% / 85.0% / 5.62 / 0.7ep` exact zero-regression, `154/154` unit & integration tests, 0 warnings) and live repo CLI + **108-tool MCP** self-audit (`151` files / `2,208` nodes, `AgentShield PASS (clean, 0 findings)`):
+
+- **Diagnosed & Fixed During Track 41 Benchmark Loop:**
+  1. Initial `FocalProximity` reranking applied `1 / (1 + d)` uniformly to `d = 0`, allowing a pure structural focal anchor node (`WalModule`, `lexical_score == 0`) that received PPR bleed to outrank its own 1-hop query-matching facts; switching to `1 / d` for `d >= 1` and gating `d = 0` on `lexical_score >= 0.05` ensured direct 1-hop facts always lead cleanly.
+  2. Initial `EpisodeCorroborated` reranking credited `EdgeKind::EpisodeTrace` weights to the raw `NodeKind::Episode` log node itself, letting raw episode records beat the corroborated facts; filtering `EpisodeTrace` credits to non-`Episode` knowledge nodes and attenuating raw `Episode` logs (`0.60×`) made corroborated facts rank #1 cleanly.
+- **Verified Track 41 Results:**
+  - **`Semantica` Allen-13 + Decision Intelligence + Semi-Naive `Datalog` (`src/model/temporal.rs`, `src/evolve/decisions.rs`, `src/graph/datalog.rs`):** All 13 canonical Allen relations + inverse symmetry exact; SHA-256 provenance Decisions & precedents persist in Schema `v14`; recursive stratified Datalog terminates on cyclic graphs (`26,492` EDB facts projected live on this repo) with verifiable derivation proof trees.
+  - **`Graphiti` Edge `invalid_at` + Focal Distance + Search Recipes (`src/graph/store.rs`, `src/retrieval/cognitive.rs`):** Exclusive edge assertion closes `valid_to` on conflicting older edges while keeping entity nodes intact; `FocalProximity`, `EpisodeCorroborated`, and `MmrDiverse` recipes succeed with full `SemanticQueryCache` key isolation.
+  - **`LlamaIndex` Post-Processing (`src/retrieval/postprocess.rs`, `src/retrieval/packer.rs`):** ACL-safe `SentenceWindow` `±k` expansion, `>= 50%` leaf→parent `AutoMerging`, and outer-edge `LongContextReorder` (`[10, 30, 50, 60, 40, 20]`).
+  - **`pgContext` Exact-Verified ANN + `Facets` / `Group-By` / Keyset `Scroll` (`src/retrieval/vector_index.rs`, `src/retrieval/postprocess.rs`):** Phase-2 live ACL/TTL/revocation verification filters unauthorized/expired ANN candidates (`live_filtered_out >= 2`) and ranks exact FP32 Cosine/L2/IP/L1 cleanly (`PageIndexForest` ranked #1 live); single-pass facets, `group_hits_by` (`56` source groups live), and zero-drift `ScrollCursor` pagination exact.
 
 ## v30 → v31 (`v0.16.0` → `v0.17.0`): Protocol Hardening, Incremental Interned IR, `.awbin` Binary Store & 2026 Anti-Poisoning / Cognitive Frontier (Track 40)
 

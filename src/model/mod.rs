@@ -22,4 +22,4 @@ pub use node::{
 };
 pub use ontology::{AllowedRelation, OntologySchema, OntologyType, OntologyViolation};
 pub use teams::{FixedAssetBinding, TeamRecord, TeamRegistry, TeamRole};
-pub use temporal::{BiTemporal, TemporalQuery};
+pub use temporal::{AllenRelation, BiTemporal, TemporalQuery, allen_relation_endpoints};

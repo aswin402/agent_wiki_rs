@@ -652,6 +652,15 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert!(t40.anti_poisoning_taint_poem_and_mind_ok);
     assert!(t40.statemem_live_propagation_and_kumiho_prospective_ok);
     assert!(t40.jam_jit_fallback_and_memskill_pareto_evolution_ok);
+
+    // Track 41: v0.18.0 Semantica + LlamaIndex + pgContext + Graphiti Frontier.
+    let t41 = &summary.track41_v0180_semantica_llama_pg_graphiti;
+    assert!(t41.semantica_allen_13_and_decisions_v14_ok);
+    assert!(t41.semantica_semi_naive_datalog_recursion_negation_proof_ok);
+    assert!(t41.graphiti_focal_distance_edge_invalidation_and_recipes_ok);
+    assert!(t41.llamaindex_sentence_window_auto_merge_and_long_context_ok);
+    assert!(t41.pgcontext_two_phase_exact_verify_acl_and_metrics_ok);
+    assert!(t41.pgcontext_facets_group_by_and_keyset_scroll_ok);
 }
 
 #[test]
@@ -3283,6 +3292,146 @@ fn v0170_end_to_end_security_incremental_awbin_poem_mind_statemem_kumiho_jam_mem
         now,
     );
     assert!(jit_direct.used_jit_fallback);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v0180_end_to_end_decisions_datalog_graphiti_llamaindex_pgcontext_and_web_api() {
+    use agent_wiki_rs::evolve::{DecisionDraft, DecisionOutcome};
+    use agent_wiki_rs::io::handle_http_request;
+    use agent_wiki_rs::model::{AccessPolicy, Opinion};
+    use agent_wiki_rs::retrieval::{ExactDistanceMetric, FacetField, SearchRecipe};
+
+    let dir = temp_dir("v0180_e2e");
+    let snap = dir.join("store_v14.json");
+    let now = Timestamp(1_880_000_500);
+
+    let mut wiki = AgentWiki::new();
+    let api = wiki
+        .retain(
+            NodeDraft::new(NodeKind::Entity, "OrderApi", "Public order service", now)
+                .with_project_scope("commerce"),
+        )
+        .expect("api")
+        .node_id;
+    let mut sink_d = NodeDraft::new(NodeKind::Entity, "RawQuerySink", "Direct SQL runner", now)
+        .with_project_scope("commerce");
+    sink_d.tags.push("sensitive".to_string());
+    let sink = wiki.retain(sink_d).expect("sink").node_id;
+    let (_, inv) = wiki
+        .assert_exclusive_hyperedge(
+            EdgeKind::CodeCalls,
+            "calls_sink",
+            api,
+            sink,
+            1.0,
+            Opinion::default(),
+            now,
+            now,
+        )
+        .expect("edge");
+    assert_eq!(inv.len(), 0);
+
+    let mut priv_note = NodeDraft::new(
+        NodeKind::Fact,
+        "Secret Order Note",
+        "Public order service secret key rotation",
+        now,
+    );
+    priv_note.access = AccessPolicy::private("alice");
+    let priv_id = wiki.retain(priv_note).expect("priv").node_id;
+
+    let dec = wiki.record_decision(
+        DecisionDraft::new(
+            "security",
+            "Enforce Parameterized SQL",
+            "Prevent SQL injection on OrderApi RawQuerySink",
+            "Require prepared statements",
+            "Eliminates raw string interpolation risk",
+        )
+        .with_evidence(vec![api, sink])
+        .with_outcome(DecisionOutcome::Succeeded),
+        now,
+    );
+    assert!(dec.verify_provenance());
+
+    // Save & reload Schema v14!
+    wiki.save(&snap).expect("save v14");
+    let mut reloaded = AgentWiki::load(&snap).expect("load v14");
+    assert_eq!(reloaded.store.decisions().len(), 1);
+
+    // Direct API checks: Datalog, Exact-Verified ANN, Facets, Focal search!
+    let dl = reloaded
+        .evaluate_datalog_program(
+            r#"reaches(X, Y) :- code_calls(X, Y). alert(X) :- reaches(X, Y), has_tag(Y, "sensitive")."#,
+            &[],
+            now,
+            500,
+        )
+        .expect("dl");
+    assert!(
+        dl.query_predicate("alert")
+            .iter()
+            .any(|f| f.args == vec![api.to_string()])
+    );
+
+    let ex = reloaded.search_vector_exact_verified(
+        "Public order service",
+        ExactDistanceMetric::Cosine,
+        5,
+        4,
+        Some("bob"),
+        None,
+        now,
+    );
+    assert!(!ex.hits.iter().any(|h| h.node_id == priv_id));
+
+    let f_rep = reloaded.search_facets(
+        &QueryRequest::current("order service", now)
+            .with_focus_node(api)
+            .with_recipe(SearchRecipe::FocalProximity),
+        &[FacetField::Kind, FacetField::ProjectScope],
+    );
+    assert!(f_rep.total_hits >= 1);
+
+    // Web API checks for all 4 new v0.18.0 endpoints!
+    let dec_resp = handle_http_request(
+        &mut reloaded,
+        "GET",
+        "/api/decisions?q=parameterized+SQL+OrderApi",
+        now,
+    );
+    assert_eq!(dec_resp.status, 200);
+    assert!(dec_resp.body.contains("Enforce Parameterized SQL"));
+
+    let dl_resp = handle_http_request(
+        &mut reloaded,
+        "GET",
+        "/api/datalog?program=reaches(X%2CY)+:-+code_calls(X%2CY).&pred=reaches",
+        now,
+    );
+    assert_eq!(dl_resp.status, 200);
+    assert!(dl_resp.body.contains("reaches("));
+
+    let fac_resp = handle_http_request(
+        &mut reloaded,
+        "GET",
+        "/api/facets?q=order+service&fields=kind,project&page_size=2",
+        now,
+    );
+    assert_eq!(fac_resp.status, 200);
+    assert!(fac_resp.body.contains("\"facets\""));
+
+    let ex_resp = handle_http_request(
+        &mut reloaded,
+        "GET",
+        "/api/exact-search?q=Public+order+service&metric=cosine&agent=bob",
+        now,
+    );
+    assert_eq!(ex_resp.status, 200);
+    assert!(ex_resp.body.contains("\"candidates_fetched\""));
+    assert!(!ex_resp.body.contains(&format!("\"{priv_id}\"")));
 
     let _ = fs::remove_dir_all(&dir);
 }

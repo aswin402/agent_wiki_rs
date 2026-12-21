@@ -1,4 +1,4 @@
-//! CLI runner for the 40-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 41-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v0.17.0 (Hardened+Speed+2026Frontier)",
+        "AgentWiki v0.18.0 (Semantica+LlamaIndex+pgContext+Graphiti)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 40-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 41-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -789,5 +789,23 @@ fn main() {
         t40.anti_poisoning_taint_poem_and_mind_ok,
         t40.statemem_live_propagation_and_kumiho_prospective_ok,
         t40.jam_jit_fallback_and_memskill_pareto_evolution_ok
+    );
+
+    let t41 = &summary.track41_v0180_semantica_llama_pg_graphiti;
+    println!(
+        "\nTRACK 41: v0.18.0 Semantica + LlamaIndex + pgContext + Graphiti Frontier (Decisions/Allen, Datalog, Focal/EdgeInval, AutoMerge/Window/LCR, ExactANN, Facets/Scroll)"
+    );
+    println!("{}", "-".repeat(84));
+    println!(
+        "  Allen-13+Decisions+v14:     {} | Semi-Naive Datalog+Proofs:   {} | Graphiti Focal+EdgeInval:   {}",
+        t41.semantica_allen_13_and_decisions_v14_ok,
+        t41.semantica_semi_naive_datalog_recursion_negation_proof_ok,
+        t41.graphiti_focal_distance_edge_invalidation_and_recipes_ok
+    );
+    println!(
+        "  Window+AutoMerge+LongCtx:   {} | pgContext ExactANN+LiveACL:  {} | Facets+GroupBy+KeyScroll:   {}",
+        t41.llamaindex_sentence_window_auto_merge_and_long_context_ok,
+        t41.pgcontext_two_phase_exact_verify_acl_and_metrics_ok,
+        t41.pgcontext_facets_group_by_and_keyset_scroll_ok
     );
 }

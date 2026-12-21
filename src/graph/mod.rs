@@ -6,6 +6,7 @@ pub mod branch;
 pub mod charts;
 pub mod co_access;
 pub mod communities;
+pub mod datalog;
 pub mod entity_resolution;
 pub mod motif;
 pub mod nodeset;
@@ -41,6 +42,10 @@ pub use co_access::{
 pub use communities::{
     CommunityConfig, CommunityDeltaReport, CommunityHierarchy, CommunityReport,
     DynamicCommunitySelection, build_attributed_community_hierarchy,
+};
+pub use datalog::{
+    DatalogAtom, DatalogEvalReport, DatalogFact, DatalogLiteral, DatalogRule, DatalogTerm,
+    DerivationStep, evaluate_datalog, parse_datalog_rules, project_store_to_edb,
 };
 pub use entity_resolution::{
     EntityMergeRecord, EntityResolutionConfig, EntityResolutionReport, jaro_winkler,

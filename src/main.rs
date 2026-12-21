@@ -8,12 +8,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use agent_wiki_rs::AgentWiki;
 use agent_wiki_rs::evolve::{
-    AbEvalConfig, AutoTuneConfig, CheckKind, DistillConfig, DreamConfig, DriftConfig,
-    FileBackRequest, GraphShapePolicy, InstinctConfig, JitRetrieveConfig, LifecycleConfig,
-    LintConfig, LiveAbConfig, MemSkillEvalCase, MindConfig, PrivacyConfig, RagasEvalInput,
-    ReferenceSession, SchedulerConfig, SkillEvalCase, SkillFactoryConfig, SkillOptConfig,
-    SleepCycleConfig, SubprocessDistillConfig, TestsetGenConfig, TraceStep, VerificationCheck,
-    accept_distilled_skill, active_instincts_for_project, check_answer_leakage,
+    AbEvalConfig, AutoTuneConfig, CheckKind, DecisionDraft, DecisionOutcome, DistillConfig,
+    DreamConfig, DriftConfig, FileBackRequest, GraphShapePolicy, InstinctConfig, JitRetrieveConfig,
+    LifecycleConfig, LintConfig, LiveAbConfig, MemSkillEvalCase, MindConfig, PrivacyConfig,
+    RagasEvalInput, ReferenceSession, SchedulerConfig, SkillEvalCase, SkillFactoryConfig,
+    SkillOptConfig, SleepCycleConfig, SubprocessDistillConfig, TestsetGenConfig, TraceStep,
+    VerificationCheck, accept_distilled_skill, active_instincts_for_project, check_answer_leakage,
     draft_skill_from_reference, extract_reference_from_episode, extract_reference_from_jsonl,
     filter_self_validating_checks, parse_eval_suite_json, parse_live_ab_manifest_json,
     parse_paired_observations_json, parse_swebench_tasks_json, run_subprocess_distillation_loop,
@@ -38,16 +38,16 @@ use agent_wiki_rs::io::{
     serve_context_proxy, serve_web_ui, wal_path_for, watch_loop,
 };
 use agent_wiki_rs::model::{
-    AccessVisibility, BlockEditOp, BlockVisibility, ClaimKey, CoreMemoryBlock,
-    DEFAULT_BLOCK_CHAR_LIMIT, EpisodeId, MemoryTier, NodeDraft, NodeId, NodeKind, OntologySchema,
-    ResolutionTier, SourceTrust, TeamRole, Timestamp,
+    AccessVisibility, AllenRelation, BlockEditOp, BlockVisibility, ClaimKey, CoreMemoryBlock,
+    DEFAULT_BLOCK_CHAR_LIMIT, EdgeKind, EpisodeId, MemoryTier, NodeDraft, NodeId, NodeKind,
+    OntologySchema, Opinion, ResolutionTier, SourceTrust, TeamRole, Timestamp,
 };
 use agent_wiki_rs::retrieval::{
     AlignContextConfig, CanvasNodeKind, CanvasStatus, CompressConfig, DeepResearchConfig,
-    GraphRagConfig, GraphRagMode, LeannConfig, LeannSearchConfig, MemR3Config, MetadataFilter,
-    Model2VecModel, PageIndexTree, QueryRequest, RetrievalCriteria, SessionSearchConfig,
-    StructuredExportSchema, TurboBitWidth, TurboQuantConfig, VfsSearchConfig,
-    render_session_hits_markdown,
+    ExactDistanceMetric, FacetField, GraphRagConfig, GraphRagMode, LeannConfig, LeannSearchConfig,
+    MemR3Config, MetadataFilter, Model2VecModel, PageIndexTree, QueryRequest, RetrievalCriteria,
+    ScrollCursor, SearchRecipe, SessionSearchConfig, StructuredExportSchema, TurboBitWidth,
+    TurboQuantConfig, VfsSearchConfig, render_session_hits_markdown,
 };
 
 fn main() {
@@ -4529,6 +4529,307 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 rep.best_params
             );
         }
+        "decision" => {
+            let sub = args.get(1).map_or("list", String::as_str);
+            let mut wiki = load_or_new(&db_path)?;
+            match sub {
+                "record" => {
+                    let cat = flag_value(&args[2..], "--category").unwrap_or("architecture");
+                    let title = flag_value(&args[2..], "--title").unwrap_or("Untitled Decision");
+                    let ctx = flag_value(&args[2..], "--context").unwrap_or("");
+                    let action = flag_value(&args[2..], "--action").unwrap_or("");
+                    let rationale = flag_value(&args[2..], "--rationale").unwrap_or("");
+                    let outcome = DecisionOutcome::parse_str(
+                        flag_value(&args[2..], "--outcome").unwrap_or("pending"),
+                    );
+                    let mut draft = DecisionDraft::new(cat, title, ctx, action, rationale)
+                        .with_outcome(outcome);
+                    if let Some(rej) = flag_value(&args[2..], "--rejected") {
+                        draft = draft
+                            .with_rejected(rej.split(',').map(str::trim).filter(|s| !s.is_empty()));
+                    }
+                    if let Some(rules) = flag_value(&args[2..], "--rules") {
+                        draft = draft
+                            .with_rules(rules.split(',').map(str::trim).filter(|s| !s.is_empty()));
+                    }
+                    let rec = wiki.record_decision(draft, now_ts());
+                    wiki.save(&db_path)?;
+                    println!(
+                        "Recorded Decision `{}` (`{}` | outcome={} | prov_sha256={}...)",
+                        rec.decision_id,
+                        rec.title,
+                        rec.outcome.as_str(),
+                        &rec.prov_digest_sha256[..16]
+                    );
+                }
+                "link" => {
+                    if args.len() < 4 {
+                        eprintln!("Usage: agent-wiki decision link <cause_id> <effect_id>");
+                        process::exit(2);
+                    }
+                    let ok = wiki.add_decision_causal_link(&args[2], &args[3]);
+                    if ok {
+                        wiki.save(&db_path)?;
+                    }
+                    println!("Causal link {} -> {}: ok={ok}", args[2], args[3]);
+                }
+                "precedents" => {
+                    let q = args.get(2).map_or("", String::as_str);
+                    let cat = flag_value(&args[2..], "--category");
+                    let k = flag_value(&args[2..], "--top-k")
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(5);
+                    let hits = wiki.find_similar_decisions(q, cat, None, k);
+                    println!("Decision Precedents ({} found):", hits.len());
+                    for h in hits {
+                        println!(
+                            "  - {} (sim={:.2}, caution={}): {}",
+                            h.decision_id, h.similarity, h.is_cautionary_warning, h.guidance
+                        );
+                    }
+                }
+                "trace" => {
+                    let Some(did) = args.get(2) else {
+                        eprintln!("Usage: agent-wiki decision trace <decision_id> [--depth N]");
+                        process::exit(2);
+                    };
+                    let depth = flag_value(&args[3..], "--depth")
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(3);
+                    match wiki.trace_decision_causality(did, depth) {
+                        Some(tr) => println!("{}", tr.rendered),
+                        None => eprintln!("Decision `{did}` not found"),
+                    }
+                }
+                "allen" => {
+                    let Some(did) = args.get(2) else {
+                        eprintln!(
+                            "Usage: agent-wiki decision allen <anchor_id> --rel <before,meets,during,...>"
+                        );
+                        process::exit(2);
+                    };
+                    let rels: Vec<AllenRelation> = flag_value(&args[3..], "--rel")
+                        .unwrap_or("before,meets,overlaps,during")
+                        .split(',')
+                        .filter_map(AllenRelation::parse_str)
+                        .collect();
+                    let hits = wiki.query_decisions_by_allen(did, &rels);
+                    println!("Allen Interval Matches ({}):", hits.len());
+                    for (rec, rel) in hits {
+                        println!("  - [{}] {} | {}", rel.as_str(), rec.decision_id, rec.title);
+                    }
+                }
+                _ => {
+                    println!("Recorded Decisions ({}):", wiki.store.decisions().len());
+                    for rec in wiki.store.decisions().decisions.values() {
+                        println!(
+                            "  - {} [{} | {}] {} -> {}",
+                            rec.decision_id,
+                            rec.category,
+                            rec.outcome.as_str(),
+                            rec.title,
+                            rec.chosen_action
+                        );
+                    }
+                }
+            }
+        }
+        "datalog" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki datalog <rules_or_file> [--query <pred>] [--max-derived N]"
+                );
+                process::exit(2);
+            }
+            let program = if std::path::Path::new(&args[1]).is_file() {
+                fs::read_to_string(&args[1])?
+            } else {
+                args[1].clone()
+            };
+            let query_pred = flag_value(&args[2..], "--query");
+            let max_derived = flag_value(&args[2..], "--max-derived")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(5_000);
+            let wiki = load_or_new(&db_path)?;
+            let rep = wiki.evaluate_datalog_program(&program, &[], now_ts(), max_derived)?;
+            println!(
+                "Datalog Eval: edb={}, derived={}, iterations={}, truncated={}",
+                rep.edb_fact_count,
+                rep.derived_facts.len(),
+                rep.iterations,
+                rep.truncated
+            );
+            let shown = if let Some(pred) = query_pred {
+                rep.query_predicate(pred)
+            } else {
+                rep.derived_facts.clone()
+            };
+            for fact in shown.iter().take(25) {
+                println!("  {}", fact.display());
+            }
+            if let Some(first) = shown.first() {
+                println!(
+                    "\nProof tree for {}:\n{}",
+                    first.display(),
+                    rep.explain_fact(first, 5)
+                );
+            }
+        }
+        "edge-assert" => {
+            if args.len() < 4 {
+                eprintln!(
+                    "Usage: agent-wiki edge-assert <subject_id> <label> <object_id> [--kind fact_relation]"
+                );
+                process::exit(2);
+            }
+            let parse_id = |s: &str| {
+                NodeId(
+                    s.strip_prefix('n')
+                        .or_else(|| s.strip_prefix('N'))
+                        .unwrap_or(s)
+                        .parse::<u64>()
+                        .unwrap_or(0),
+                )
+            };
+            let subj = parse_id(&args[1]);
+            let label = &args[2];
+            let obj = parse_id(&args[3]);
+            let kind = match flag_value(&args[4..], "--kind").unwrap_or("fact_relation") {
+                "supports" => EdgeKind::Supports,
+                "wiki_link" => EdgeKind::WikiLink,
+                "code_calls" => EdgeKind::CodeCalls,
+                "code_imports" => EdgeKind::CodeImports,
+                _ => EdgeKind::FactRelation,
+            };
+            let mut wiki = load_or_new(&db_path)?;
+            let now = now_ts();
+            let (eid, invalidated) = wiki.assert_exclusive_hyperedge(
+                kind,
+                label,
+                subj,
+                obj,
+                1.0,
+                Opinion::default(),
+                now,
+                now,
+            )?;
+            wiki.save(&db_path)?;
+            println!(
+                "Asserted exclusive edge {eid} ({subj} --{label}--> {obj}), invalidated {} older edge(s): {:?}",
+                invalidated.len(),
+                invalidated
+            );
+        }
+        "facets" => {
+            let q = args.get(1).map_or("", String::as_str);
+            let fields: Vec<FacetField> = flag_value(&args[1..], "--fields")
+                .unwrap_or("kind,project,tier")
+                .split(',')
+                .map(FacetField::parse_str)
+                .collect();
+            let group_field = flag_value(&args[1..], "--group-by").map(FacetField::parse_str);
+            let mut wiki = load_or_new(&db_path)?;
+            let mut req = QueryRequest::current(q, now_ts()).with_top_k(100);
+            if let Some(rec) = flag_value(&args[1..], "--recipe") {
+                req = req.with_recipe(SearchRecipe::parse_str(rec));
+            }
+            if let Some(fraw) = flag_value(&args[1..], "--focus")
+                && let Ok(num) = fraw
+                    .strip_prefix('n')
+                    .or_else(|| fraw.strip_prefix('N'))
+                    .unwrap_or(fraw)
+                    .parse::<u64>()
+            {
+                req = req.with_focus_node(NodeId(num));
+            }
+            let rep = wiki.search_facets(&req, &fields);
+            println!("Facets over {} hit(s):", rep.total_hits);
+            for (field, counts) in &rep.buckets {
+                println!("  [{field}] {counts:?}");
+            }
+            if let Some(gf) = group_field {
+                let groups = wiki.search_grouped(&req, &gf, 1);
+                println!("Grouped by `{}` ({} group(s)):", gf.label(), groups.len());
+                for g in groups.iter().take(12) {
+                    println!(
+                        "  - {} (total={}, top_score={:.3})",
+                        g.group_key, g.total_in_group, g.top_score
+                    );
+                }
+            }
+        }
+        "scroll" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki scroll <query> [--cursor <tok>] [--page-size N] [--focus <id>] [--recipe <r>]"
+                );
+                process::exit(2);
+            }
+            let q = &args[1];
+            let cursor = flag_value(&args[2..], "--cursor").and_then(ScrollCursor::decode);
+            let page_size = flag_value(&args[2..], "--page-size")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(10);
+            let mut req = QueryRequest::current(q, now_ts());
+            if let Some(rec) = flag_value(&args[2..], "--recipe") {
+                req = req.with_recipe(SearchRecipe::parse_str(rec));
+            }
+            if let Some(fraw) = flag_value(&args[2..], "--focus")
+                && let Ok(num) = fraw
+                    .strip_prefix('n')
+                    .or_else(|| fraw.strip_prefix('N'))
+                    .unwrap_or(fraw)
+                    .parse::<u64>()
+            {
+                req = req.with_focus_node(NodeId(num));
+            }
+            let mut wiki = load_or_new(&db_path)?;
+            let page = wiki.scroll_search(&req, cursor, page_size);
+            println!(
+                "Scroll Page ({} item(s), remaining={}, next_cursor={:?}):",
+                page.items.len(),
+                page.total_remaining,
+                page.next_cursor.map(ScrollCursor::encode)
+            );
+            for hit in &page.items {
+                let title = wiki
+                    .store
+                    .node(hit.node_id)
+                    .map_or("", |n| n.title.as_str());
+                println!("  - {} [{:.3}] {title}", hit.node_id, hit.score);
+            }
+        }
+        "exact-search" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki exact-search <query> [--metric cosine|l2|ip|l1] [--top-k N] [--agent <a>]"
+                );
+                process::exit(2);
+            }
+            let q = &args[1];
+            let metric = ExactDistanceMetric::parse_str(
+                flag_value(&args[2..], "--metric").unwrap_or("cosine"),
+            );
+            let top_k = flag_value(&args[2..], "--top-k")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(8);
+            let agent = flag_value(&args[2..], "--agent");
+            let mut wiki = load_or_new(&db_path)?;
+            let rep = wiki.search_vector_exact_verified(q, metric, top_k, 4, agent, None, now_ts());
+            println!(
+                "pgContext Two-Phase Exact Search (candidates={}, live_filtered_out={}, returned={}):",
+                rep.candidates_fetched,
+                rep.live_filtered_out,
+                rep.hits.len()
+            );
+            for h in &rep.hits {
+                let title = wiki.store.node(h.node_id).map_or("", |n| n.title.as_str());
+                println!(
+                    "  - {} [exact={:.4}, approx={:.4}] {title}",
+                    h.node_id, h.exact_score, h.approx_score
+                );
+            }
+        }
         "mcp" => {
             let mut wiki = load_with_local_model(&db_path)?;
             run_mcp_stdio(
@@ -4676,6 +4977,12 @@ fn print_usage() {
            prospective [node_id] [--max-triggers N]                  Kumiho prospective indexing synthesizing future-scenario trigger cues\n  \
            jit-ask <query> [--budget N] [--threshold F]              JAM hybrid AOT + Just-In-Time PageIndexForest + CCR retrieval fallback\n  \
            memskill [--domain <d>] [--query <q>] [--expect <id>]     MemSkill Pareto-gated evolution of domain memory-management policies\n  \
+           decision <list|record|link|precedents|trace|allen> [...]  Semantica Decision Intelligence, causal traces & 13-relation Allen algebra\n  \
+           datalog <rules_or_file> [--query <pred>]                  Semantica pure-std semi-naive recursive Datalog engine + proof trees\n  \
+           edge-assert <subj> <label> <obj> [--kind <k>]             Graphiti exclusive edge assertion with automatic temporal invalid_at\n  \
+           facets <query> [--fields kind,project] [--group-by <f>]   pgContext single-pass faceted aggregations, Group-By & focal/recipe search\n  \
+           scroll <query> [--cursor <tok>] [--page-size N]           pgContext deterministic keyset-cursor pagination with focal/recipe reranking\n  \
+           exact-search <query> [--metric cosine|l2|ip|l1]           pgContext two-phase exact FP32 + live ACL/TTL/Signet verification over HNSW\n  \
            okf-validate <bundle_dir>                                 Validate OKF v0.3 conformance (type, index.md, links, URIs)\n  \
            okf-import <bundle_dir>                                   Import OKF v0.3 bundle preserving resources & custom keys\n  \
            research <query> [--file-back] [budget]                   Run 3-pass DeepResearch with file:line citations & Mermaid\n  \
@@ -4703,7 +5010,7 @@ fn print_usage() {
            compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (drift, how-to guides, llms.txt, static HTML)\n  \
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (102 tools + PoEM/MIND/Kumiho/JAM/MemSkill/.awbin)\n\n\
-         Run `forge run --release --bin agent-wiki-bench` for the 40-track benchmark suite."
+           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (108 tools + Datalog/Decisions/Graphiti/LlamaIndex/pgContext)\n\n\
+         Run `forge run --release --bin agent-wiki-bench` for the 41-track benchmark suite."
     );
 }

@@ -31,9 +31,10 @@ use crate::io::wal::inspect_wal;
 use crate::io::{AgentFileConfig, SquashConfig};
 use crate::model::{NodeId, NodeKind, NodeStatus, ResolutionTier, Timestamp};
 use crate::retrieval::{
-    DeepResearchConfig, GraphRagConfig, GraphRagMode, LeannSearchConfig, MemR3Config,
-    MetadataFilter, PageIndexTree, QueryRequest, SessionSearchConfig, StructuredExportField,
-    StructuredExportSchema, TurboBitWidth, TurboQuantConfig, vfs_ls,
+    DeepResearchConfig, ExactDistanceMetric, FacetField, GraphRagConfig, GraphRagMode,
+    LeannSearchConfig, MemR3Config, MetadataFilter, PageIndexTree, QueryRequest, ScrollCursor,
+    SearchRecipe, SessionSearchConfig, StructuredExportField, StructuredExportSchema,
+    TurboBitWidth, TurboQuantConfig, vfs_ls,
 };
 
 /// Pure HTTP response produced by [`handle_http_request`], enabling deterministic testing without sockets.
@@ -2229,6 +2230,161 @@ fn handle_http_request_inner(wiki: &mut AgentWiki, raw_path: &str, now: Timestam
                     JsonValue::String("store is empty".to_string()),
                 )]))
             }
+        }
+        "/api/decisions" => {
+            let q = query_param(query_str, "q");
+            let cat = query_param(query_str, "category");
+            if let Some(query) = q {
+                let precs = wiki.find_similar_decisions(&query, cat.as_deref(), None, 8);
+                let arr: Vec<JsonValue> = precs
+                    .into_iter()
+                    .map(|p| {
+                        JsonValue::object(vec![
+                            ("decision_id", JsonValue::String(p.decision_id)),
+                            ("title", JsonValue::String(p.title)),
+                            ("outcome", JsonValue::String(p.outcome.as_str().to_string())),
+                            ("similarity", JsonValue::Number(p.similarity)),
+                            (
+                                "is_cautionary_warning",
+                                JsonValue::Bool(p.is_cautionary_warning),
+                            ),
+                            ("guidance", JsonValue::String(p.guidance)),
+                        ])
+                    })
+                    .collect();
+                HttpResponse::json(&JsonValue::object(vec![(
+                    "precedents",
+                    JsonValue::Array(arr),
+                )]))
+            } else {
+                HttpResponse::json(&wiki.store.decisions().to_json())
+            }
+        }
+        "/api/datalog" => {
+            let program = query_param(query_str, "program").unwrap_or_default();
+            let pred = query_param(query_str, "pred");
+            match wiki.evaluate_datalog_program(&program, &[], now, 4_000) {
+                Ok(rep) => {
+                    let facts = pred
+                        .as_deref()
+                        .map_or_else(|| rep.derived_facts.clone(), |p| rep.query_predicate(p));
+                    let proof = facts.first().map_or_default(|f| rep.explain_fact(f, 5));
+                    let arr: Vec<JsonValue> = facts
+                        .into_iter()
+                        .take(80)
+                        .map(|f| JsonValue::String(f.display()))
+                        .collect();
+                    HttpResponse::json(&JsonValue::object(vec![
+                        ("edb_facts", JsonValue::Number(rep.edb_fact_count as f64)),
+                        (
+                            "derived_count",
+                            JsonValue::Number(rep.derived_facts.len() as f64),
+                        ),
+                        ("iterations", JsonValue::Number(rep.iterations as f64)),
+                        ("facts", JsonValue::Array(arr)),
+                        ("sample_proof", JsonValue::String(proof)),
+                    ]))
+                }
+                Err(e) => HttpResponse::json(&JsonValue::object(vec![(
+                    "error",
+                    JsonValue::String(e.to_string()),
+                )])),
+            }
+        }
+        "/api/facets" => {
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let fields_raw =
+                query_param(query_str, "fields").unwrap_or_else(|| "kind,project,tier".to_string());
+            let fields: Vec<FacetField> =
+                fields_raw.split(',').map(FacetField::parse_str).collect();
+            let cursor = query_param(query_str, "cursor")
+                .as_deref()
+                .and_then(ScrollCursor::decode);
+            let page_size = query_param(query_str, "page_size")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(10)
+                .clamp(1, 100);
+            let mut req =
+                QueryRequest::current(&q, now).with_top_k(wiki.store.node_count().max(64));
+            if let Some(rec) = query_param(query_str, "recipe") {
+                req = req.with_recipe(SearchRecipe::parse_str(&rec));
+            }
+            let facet_rep = wiki.search_facets(&req, &fields);
+            let page = wiki.scroll_search(&req, cursor, page_size);
+            let facets_obj = JsonValue::Object(
+                facet_rep
+                    .buckets
+                    .into_iter()
+                    .map(|(k, map)| {
+                        (
+                            k,
+                            JsonValue::Object(
+                                map.into_iter()
+                                    .map(|(bk, cnt)| (bk, JsonValue::Number(cnt as f64)))
+                                    .collect(),
+                            ),
+                        )
+                    })
+                    .collect(),
+            );
+            HttpResponse::json(&JsonValue::object(vec![
+                ("total_hits", JsonValue::Number(facet_rep.total_hits as f64)),
+                ("facets", facets_obj),
+                (
+                    "next_cursor",
+                    page.next_cursor
+                        .map_or(JsonValue::Null, |c| JsonValue::String(c.encode())),
+                ),
+                (
+                    "total_remaining",
+                    JsonValue::Number(page.total_remaining as f64),
+                ),
+            ]))
+        }
+        "/api/exact-search" => {
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let metric = ExactDistanceMetric::parse_str(
+                &query_param(query_str, "metric").unwrap_or_else(|| "cosine".to_string()),
+            );
+            let top_k = query_param(query_str, "top_k")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(8)
+                .clamp(1, 50);
+            let agent = query_param(query_str, "agent");
+            let rep = wiki.search_vector_exact_verified(
+                &q,
+                metric,
+                top_k,
+                4,
+                agent.as_deref(),
+                None,
+                now,
+            );
+            HttpResponse::json(&JsonValue::object(vec![
+                (
+                    "candidates_fetched",
+                    JsonValue::Number(rep.candidates_fetched as f64),
+                ),
+                (
+                    "live_filtered_out",
+                    JsonValue::Number(rep.live_filtered_out as f64),
+                ),
+                (
+                    "hits",
+                    JsonValue::Array(
+                        rep.hits
+                            .into_iter()
+                            .map(|h| {
+                                JsonValue::object(vec![
+                                    ("node_id", JsonValue::String(h.node_id.to_string())),
+                                    ("exact_score", JsonValue::Number(f64::from(h.exact_score))),
+                                    ("approx_score", JsonValue::Number(f64::from(h.approx_score))),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+            ]))
         }
         "/api/graph" => {
             let mermaid = render_architecture_mermaid(&wiki.store, 32);

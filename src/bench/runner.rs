@@ -875,7 +875,30 @@ pub struct SecuritySpeedFrontierV0170Summary {
     pub incremental_lexical_sync_us: u128,
 }
 
-/// Complete 40-track benchmark summary.
+/// Track 41 (`v0.18.0`) `Semantica` + `LlamaIndex` + `pgContext` + `Graphiti` Frontier:
+/// 13-relation Allen Interval Algebra & First-Class Decision Intelligence with SHA-256 provenance
+/// (Schema `v14`), pure-`std` Semi-Naive Stratified Recursive `Datalog` engine with derivation proof
+/// trees, `Graphiti` Focal Center-Node Hop-Distance Reranker + Edge-Level `invalid_at` Invalidation +
+/// Episode Corroboration & MMR `SearchRecipe`s, `LlamaIndex` `SentenceWindow` Expansion +
+/// Hierarchical `AutoMerging` + `LongContextReorder`, and `pgContext` Two-Phase Exact FP32 +
+/// Live ACL/TTL/Revocation Verification over ANN + `Facets` / `Group-By` / Keyset `Scroll`.
+#[derive(Debug, Clone)]
+pub struct SemanticaLlamaPgGraphitiV0180Summary {
+    /// All 13 Allen Interval relations + inverse symmetry, Decision precedents (caution + success), causal trace & Schema `v14` round-trip.
+    pub semantica_allen_13_and_decisions_v14_ok: bool,
+    /// Semi-naive recursive Datalog terminates on cycles, enforces stratified negation `!pred(...)`, and emits verifiable derivation proof trees.
+    pub semantica_semi_naive_datalog_recursion_negation_proof_ok: bool,
+    /// `Graphiti` exclusive edge assertion stamps `valid_to` (`invalid_at`) on stale edge, focal distance reranker lifts local hits #1, and `EpisodeCorroborated`/`MmrDiverse` recipes succeed.
+    pub graphiti_focal_distance_edge_invalidation_and_recipes_ok: bool,
+    /// `LlamaIndex` `SentenceWindow` expands ±1 `NextPassage` (blocking `Private` neighbors), `AutoMerging` coalesces >=50% sibling leaves to parent, and `LongContextReorder` places #1/#2 at outer edges.
+    pub llamaindex_sentence_window_auto_merge_and_long_context_ok: bool,
+    /// `pgContext` two-phase exact-score verification filters unauthorized/expired/revoked ANN candidates live and matches exact FP32 Cosine/L2/IP/L1 top-1.
+    pub pgcontext_two_phase_exact_verify_acl_and_metrics_ok: bool,
+    /// `pgContext` single-pass `Facets`, generalized `Group-By`, and zero-drift keyset `ScrollCursor` pagination exactness.
+    pub pgcontext_facets_group_by_and_keyset_scroll_ok: bool,
+}
+
+/// Complete 41-track benchmark summary.
 #[derive(Debug, Clone)]
 pub struct BenchmarkSummary {
     /// Track 1 rows.
@@ -961,9 +984,11 @@ pub struct BenchmarkSummary {
     pub track39_v0160_iwe_tencent_openkb: IweTencentOpenKbV0160Summary,
     /// Track 40 `v0.17.0` Security Hardening, Incremental Interned IR, `.awbin`, Anti-FARMA `PoEM`/`MIND`, `StateMem`/`Kumiho`/`JAM`/`MemSkill`.
     pub track40_v0170_security_speed_frontier: SecuritySpeedFrontierV0170Summary,
+    /// Track 41 `v0.18.0` `Semantica` + `LlamaIndex` + `pgContext` + `Graphiti` Frontier.
+    pub track41_v0180_semantica_llama_pg_graphiti: SemanticaLlamaPgGraphitiV0180Summary,
 }
 
-/// Runs the entire 40-track benchmark suite comparing baselines against `AgentWiki`.
+/// Runs the entire 41-track benchmark suite comparing baselines against `AgentWiki`.
 #[must_use]
 pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSummary {
     let track1_multihop = run_track1_multihop(weights, label);
@@ -1010,6 +1035,8 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
     let track38_v0150_coco_cognee_letta = run_track38_v0150_coco_cognee_letta(weights);
     let track39_v0160_iwe_tencent_openkb = run_track39_v0160_iwe_tencent_openkb(weights);
     let track40_v0170_security_speed_frontier = run_track40_v0170_security_speed_frontier(weights);
+    let track41_v0180_semantica_llama_pg_graphiti =
+        run_track41_v0180_semantica_llama_pg_graphiti(weights);
 
     BenchmarkSummary {
         track1_multihop,
@@ -1053,6 +1080,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         track38_v0150_coco_cognee_letta,
         track39_v0160_iwe_tencent_openkb,
         track40_v0170_security_speed_frontier,
+        track41_v0180_semantica_llama_pg_graphiti,
     }
 }
 
@@ -12919,5 +12947,556 @@ fn run_track40_v0170_security_speed_frontier(
         jam_jit_fallback_and_memskill_pareto_evolution_ok,
         awbin_vs_json_size_ratio,
         incremental_lexical_sync_us,
+    }
+}
+
+fn run_track41_v0180_semantica_llama_pg_graphiti(
+    weights: RetrievalWeights,
+) -> SemanticaLlamaPgGraphitiV0180Summary {
+    use std::fs;
+
+    use crate::AgentWiki;
+    use crate::evolve::{DecisionDraft, DecisionOutcome, EpisodeFeedback};
+    use crate::graph::{DatalogFact, EpisodeOutcome};
+    use crate::model::{
+        AccessPolicy, AllenRelation, BiTemporal, EdgeKind, NodeDraft, NodeKind, Opinion,
+        Participant, ParticipantRole, SourceTrust,
+    };
+    use crate::retrieval::{
+        ExactDistanceMetric, FacetField, PackerConfig, QueryRequest, ScrollCursor, SearchRecipe,
+        apply_long_context_reorder, exact_distance_score, local_dense_embed,
+    };
+
+    let tmp = std::env::temp_dir().join(format!("agent_wiki_rs_t41_v0180_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let _ = fs::create_dir_all(&tmp);
+    let now = Timestamp(1_880_000_000);
+
+    // 1. Semantica 13-Relation Allen Interval Algebra + Decision Intelligence + Schema v14 Persistence!
+    let allen_cases: [(u64, u64, u64, u64, AllenRelation); 13] = [
+        (10, 20, 30, 40, AllenRelation::Before),
+        (30, 40, 10, 20, AllenRelation::After),
+        (10, 20, 20, 40, AllenRelation::Meets),
+        (20, 40, 10, 20, AllenRelation::MetBy),
+        (10, 30, 20, 40, AllenRelation::Overlaps),
+        (20, 40, 10, 30, AllenRelation::OverlappedBy),
+        (10, 20, 10, 40, AllenRelation::Starts),
+        (10, 40, 10, 20, AllenRelation::StartedBy),
+        (20, 30, 10, 40, AllenRelation::During),
+        (10, 40, 20, 30, AllenRelation::Contains),
+        (20, 40, 10, 40, AllenRelation::Finishes),
+        (10, 40, 20, 40, AllenRelation::FinishedBy),
+        (10, 40, 10, 40, AllenRelation::Equals),
+    ];
+    let allen_13_ok = allen_cases.iter().all(|&(a_s, a_e, b_s, b_e, exp)| {
+        let mut a = BiTemporal::at(Timestamp(a_s));
+        a.close_valid(Timestamp(a_e));
+        let mut b = BiTemporal::at(Timestamp(b_s));
+        b.close_valid(Timestamp(b_e));
+        a.allen_relation(&b) == exp && b.allen_relation(&a) == exp.inverse()
+    });
+
+    let mut dwiki = AgentWiki::with_weights(weights);
+    let ev_node = dwiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Migration SLA",
+                "Production migrations require zero downtime.",
+                now,
+            )
+            .with_trust(SourceTrust::HumanSpec, 0.96),
+        )
+        .expect("ev")
+        .node_id;
+    let d1 = dwiki.record_decision(
+        DecisionDraft::new(
+            "migration",
+            "Direct Column Drop",
+            "Dropping legacy token column directly on prod table",
+            "ALTER TABLE DROP COLUMN directly",
+            "Attempted single-step migration",
+        )
+        .with_evidence(vec![ev_node])
+        .with_outcome(DecisionOutcome::Failed)
+        .with_valid_to(Timestamp(now.raw() + 60)),
+        now,
+    );
+    let d2 = dwiki.record_decision(
+        DecisionDraft::new(
+            "migration",
+            "Expand-Contract Migration",
+            "Zero-downtime removal of legacy token column during rolling deploy",
+            "Dual-write expand-contract migration",
+            "Prevents breaking in-flight rolling pods",
+        )
+        .with_rejected(["ALTER TABLE DROP COLUMN directly"])
+        .with_evidence(vec![ev_node])
+        .with_outcome(DecisionOutcome::Succeeded)
+        .with_valid_to(Timestamp(now.raw() + 180)),
+        Timestamp(now.raw() + 60),
+    );
+    let linked = dwiki.add_decision_causal_link(&d1.decision_id, &d2.decision_id);
+    let precs =
+        dwiki.find_similar_decisions("dropping legacy token column migration", None, None, 4);
+    let trace = dwiki.trace_decision_causality(&d2.decision_id, 3);
+    let v14_snap = tmp.join("store_v14.json");
+    dwiki.save(&v14_snap).expect("save v14");
+    let reloaded_v14 = AgentWiki::load(&v14_snap).expect("load v14");
+    let semantica_allen_13_and_decisions_v14_ok = allen_13_ok
+        && linked
+        && d1.verify_provenance()
+        && d2.verify_provenance()
+        && precs
+            .iter()
+            .any(|p| p.decision_id == d1.decision_id && p.is_cautionary_warning)
+        && precs
+            .iter()
+            .any(|p| p.decision_id == d2.decision_id && !p.is_cautionary_warning)
+        && trace.as_ref().is_some_and(|t| {
+            t.upstream_causes
+                .first()
+                .is_some_and(|h| h.allen_to_anchor == AllenRelation::Meets)
+        })
+        && reloaded_v14.store.decisions().len() == 2
+        && reloaded_v14
+            .store
+            .decisions()
+            .get(&d2.decision_id)
+            .is_some_and(|r| r.verify_provenance() && r.evidence_nodes == vec![ev_node]);
+
+    // 2. Semantica Pure-`std` Semi-Naive Recursive `Datalog` Engine + Negation + Proof Tree!
+    let mut dl_wiki = AgentWiki::with_weights(weights);
+    let n_api = dl_wiki
+        .retain(NodeDraft::new(
+            NodeKind::Entity,
+            "ingress_api",
+            "public gateway",
+            now,
+        ))
+        .expect("api")
+        .node_id;
+    let n_srv = dl_wiki
+        .retain(NodeDraft::new(
+            NodeKind::Entity,
+            "payment_worker",
+            "worker",
+            now,
+        ))
+        .expect("srv")
+        .node_id;
+    let mut sql_d = NodeDraft::new(NodeKind::Entity, "legacy_sql_exec", "raw sql", now);
+    sql_d.tags.push("unsafe_sink".to_string());
+    let n_sql = dl_wiki.retain(sql_d).expect("sql").node_id;
+    let mut aud_d = NodeDraft::new(NodeKind::Entity, "audited_gateway", "audited", now);
+    aud_d.tags.push("audited".to_string());
+    let n_aud = dl_wiki.retain(aud_d).expect("aud").node_id;
+    for (u, v) in [
+        (n_api, n_srv),
+        (n_srv, n_sql),
+        (n_sql, n_api),
+        (n_aud, n_sql),
+    ] {
+        let _ = dl_wiki.link(
+            EdgeKind::CodeCalls,
+            "calls",
+            vec![
+                Participant::new(u, ParticipantRole::Subject),
+                Participant::new(v, ParticipantRole::Object),
+            ],
+            1.0,
+            now,
+        );
+    }
+    let dl_prog = r#"
+        reaches(X, Y) :- code_calls(X, Y).
+        reaches(X, Z) :- reaches(X, Y), code_calls(Y, Z).
+        exposed(X) :- reaches(X, Y), has_tag(Y, "unsafe_sink"), !has_tag(X, "audited").
+    "#;
+    let dl_rep = dl_wiki
+        .evaluate_datalog_program(dl_prog, &[], now, 2_000)
+        .expect("datalog");
+    let exposed = dl_rep.query_predicate("exposed");
+    let proof_txt = dl_rep.explain_fact(&DatalogFact::new("exposed", vec![n_api.to_string()]), 6);
+    let semantica_semi_naive_datalog_recursion_negation_proof_ok = !dl_rep.truncated
+        && exposed.iter().any(|f| f.args == vec![n_api.to_string()])
+        && !exposed.iter().any(|f| f.args == vec![n_aud.to_string()])
+        && proof_txt.contains("rule_3")
+        && proof_txt.contains("EDB base fact");
+
+    // 3. Graphiti Edge-Level Temporal Invalidation + Focal Center-Node Distance Reranker + Recipes!
+    let mut g_wiki = AgentWiki::with_weights(weights);
+    let svc = g_wiki
+        .retain(NodeDraft::new(
+            NodeKind::Entity,
+            "BillingService",
+            "core billing service",
+            now,
+        ))
+        .expect("svc")
+        .node_id;
+    let db_old = g_wiki
+        .retain(NodeDraft::new(
+            NodeKind::Entity,
+            "MySQL8",
+            "legacy database",
+            now,
+        ))
+        .expect("old")
+        .node_id;
+    let db_new = g_wiki
+        .retain(NodeDraft::new(
+            NodeKind::Entity,
+            "Postgres16",
+            "current database",
+            now,
+        ))
+        .expect("new")
+        .node_id;
+    let (e1, inv1) = g_wiki
+        .assert_exclusive_hyperedge(
+            EdgeKind::FactRelation,
+            "uses_db",
+            svc,
+            db_old,
+            1.0,
+            Opinion::default(),
+            Timestamp(1_000),
+            Timestamp(1_000),
+        )
+        .expect("e1");
+    let (e2, inv2) = g_wiki
+        .assert_exclusive_hyperedge(
+            EdgeKind::FactRelation,
+            "uses_db",
+            svc,
+            db_new,
+            1.0,
+            Opinion::default(),
+            Timestamp(2_000),
+            Timestamp(2_000),
+        )
+        .expect("e2");
+    let edge_inval_ok = inv1.is_empty()
+        && inv2 == vec![e1]
+        && g_wiki.store.edge(e1).is_some_and(|e| {
+            e.temporal.valid_to == Some(Timestamp(2_000))
+                && e.temporal.is_valid_at(Timestamp(1_500))
+                && !e.temporal.is_valid_at(Timestamp(2_500))
+        })
+        && g_wiki.store.edge(e2).is_some_and(|e| {
+            e.temporal.valid_to.is_none() && e.temporal.is_valid_at(Timestamp(2_500))
+        });
+
+    // Focal distance reranker: two identical-text checksum facts in different neighborhoods!
+    let mod_wal = g_wiki
+        .retain(NodeDraft::new(
+            NodeKind::Entity,
+            "WalModule",
+            "src/io/wal.rs",
+            now,
+        ))
+        .expect("wal")
+        .node_id;
+    let mod_net = g_wiki
+        .retain(NodeDraft::new(
+            NodeKind::Entity,
+            "NetModule",
+            "src/io/proxy.rs",
+            now,
+        ))
+        .expect("net")
+        .node_id;
+    let wal_chk = g_wiki
+        .retain(NodeDraft::new(
+            NodeKind::Fact,
+            "Checksum Guard Alpha",
+            "Always verify frame checksum before committing record.",
+            now,
+        ))
+        .expect("wc")
+        .node_id;
+    let net_chk = g_wiki
+        .retain(NodeDraft::new(
+            NodeKind::Fact,
+            "Checksum Guard Beta",
+            "Always verify frame checksum before committing record.",
+            now,
+        ))
+        .expect("nc")
+        .node_id;
+    let _ = g_wiki.link(
+        EdgeKind::Supports,
+        "belongs_wal",
+        vec![
+            Participant::new(mod_wal, ParticipantRole::Subject),
+            Participant::new(wal_chk, ParticipantRole::Object),
+        ],
+        1.0,
+        now,
+    );
+    let _ = g_wiki.link(
+        EdgeKind::Supports,
+        "belongs_net",
+        vec![
+            Participant::new(mod_net, ParticipantRole::Subject),
+            Participant::new(net_chk, ParticipantRole::Object),
+        ],
+        1.0,
+        now,
+    );
+    let focal_wal = g_wiki.search(
+        &QueryRequest::current("verify frame checksum committing", now)
+            .with_focus_node(mod_wal)
+            .with_recipe(SearchRecipe::FocalProximity)
+            .with_top_k(2),
+    );
+    let focal_net = g_wiki.search(
+        &QueryRequest::current("verify frame checksum committing", now)
+            .with_focus_node(mod_net)
+            .with_recipe(SearchRecipe::FocalProximity)
+            .with_top_k(2),
+    );
+
+    // EpisodeCorroborated recipe: boost `net_chk` via 3 verified episodes!
+    for step in 0..3_u64 {
+        let _ = g_wiki.feedback(EpisodeFeedback {
+            query: "verify frame checksum".to_string(),
+            context_tags: vec!["net".to_string()],
+            retrieved_nodes: vec![wal_chk, net_chk],
+            useful_nodes: vec![net_chk],
+            invoked_procedures: Vec::new(),
+            action_sequence: vec!["check".to_string()],
+            outcome: EpisodeOutcome::Success,
+            efficiency: 0.95,
+            error_note: None,
+            failure_context_nodes: Vec::new(),
+            timestamp: Timestamp(now.raw() + step + 1),
+        });
+    }
+    let ep_res = g_wiki.search(
+        &QueryRequest::current(
+            "verify frame checksum committing",
+            Timestamp(now.raw() + 10),
+        )
+        .with_recipe(SearchRecipe::EpisodeCorroborated)
+        .with_top_k(2),
+    );
+    let mmr_res = g_wiki.search(
+        &QueryRequest::current(
+            "verify frame checksum committing",
+            Timestamp(now.raw() + 10),
+        )
+        .with_recipe(SearchRecipe::MmrDiverse)
+        .with_top_k(4),
+    );
+    let graphiti_focal_distance_edge_invalidation_and_recipes_ok = edge_inval_ok
+        && focal_wal.ranked.first().map(|h| h.node_id) == Some(wal_chk)
+        && focal_net.ranked.first().map(|h| h.node_id) == Some(net_chk)
+        && ep_res.ranked.first().map(|h| h.node_id) == Some(net_chk)
+        && mmr_res.ranked.len() >= 2;
+
+    // 4. LlamaIndex `SentenceWindow` Expansion + Hierarchical `AutoMerging` + `LongContextReorder`!
+    let mut l_wiki = AgentWiki::with_weights(weights);
+    let parent_doc = l_wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::WikiPage,
+                "Quorum Recovery Playbook",
+                "# Quorum Recovery Playbook\nComplete coherent guide covering leader stepdown, log repair, and snapshot sync.",
+                now,
+            )
+            .with_trust(SourceTrust::HumanSpec, 0.95),
+        )
+        .expect("parent")
+        .node_id;
+    let mut c_ids = Vec::new();
+    for (i, body) in [
+        "Step 1: verify cluster quorum heartbeat timeout before draining.",
+        "Step 2: execute quorum repair snapshot verification on lagging replicas.",
+        "Step 3: resume client traffic after quorum recovery checksum passes.",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let cid = l_wiki
+            .retain(
+                NodeDraft::new(
+                    NodeKind::RawSource,
+                    format!("Quorum Step {}", i + 1),
+                    *body,
+                    now,
+                )
+                .with_source_loc(format!("docs/quorum.md:{}", i * 12 + 1)),
+            )
+            .expect("c")
+            .node_id;
+        let _ = l_wiki.link(
+            EdgeKind::ContainsPassage,
+            "contains",
+            vec![
+                Participant::new(parent_doc, ParticipantRole::Subject),
+                Participant::new(cid, ParticipantRole::Object),
+            ],
+            1.0,
+            now,
+        );
+        c_ids.push(cid);
+    }
+    for pair in c_ids.windows(2) {
+        let _ = l_wiki.link(
+            EdgeKind::NextPassage,
+            "next",
+            vec![
+                Participant::new(pair[0], ParticipantRole::Subject),
+                Participant::new(pair[1], ParticipantRole::Object),
+            ],
+            1.0,
+            now,
+        );
+    }
+    let req_win =
+        QueryRequest::current("quorum repair snapshot verification lagging replicas", now)
+            .with_kinds(vec![NodeKind::RawSource])
+            .with_top_k(3);
+    let wins = l_wiki.search_sentence_windows(&req_win, 1);
+    let merged = l_wiki.search_auto_merged(&req_win, 0.50, 2);
+
+    let mut order_probe = vec![10_usize, 20, 30, 40, 50, 60];
+    apply_long_context_reorder(&mut order_probe);
+    let packed_lc = l_wiki.pack_with_config(
+        &QueryRequest::current("quorum recovery", now).with_top_k(6),
+        PackerConfig::with_budget_long_context(600),
+    );
+    let llamaindex_sentence_window_auto_merge_and_long_context_ok = wins.iter().any(|w| {
+        w.core_node_id == c_ids[1]
+            && w.before_ids == vec![c_ids[0]]
+            && w.after_ids == vec![c_ids[2]]
+    }) && merged.parents_merged
+        == 1
+        && merged.hits.first().map(|h| h.node_id) == Some(parent_doc)
+        && order_probe == vec![10, 30, 50, 60, 40, 20]
+        && !packed_lc.entries.is_empty();
+
+    // 5. pgContext Two-Phase Exact-Score Verification + Live ACL/TTL/Revocation Enforcement!
+    let mut p_wiki = AgentWiki::with_weights(weights);
+    let pub_ok = p_wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Public TLS Spec",
+                "Mutual TLS certificate rotation schedule for edge gateways.",
+                now,
+            )
+            .with_project_scope("edge")
+            .with_source_loc("docs/tls.md:1"),
+        )
+        .expect("pub")
+        .node_id;
+    let mut priv_d = NodeDraft::new(
+        NodeKind::Fact,
+        "Private TLS Secret",
+        "Mutual TLS certificate rotation private root key schedule for edge gateways.",
+        now,
+    )
+    .with_project_scope("edge")
+    .with_source_loc("docs/secret.md:1");
+    priv_d.access = AccessPolicy::private("alice");
+    let priv_id = p_wiki.retain(priv_d).expect("priv").node_id;
+    let mut exp_d = NodeDraft::new(
+        NodeKind::Fact,
+        "Expired TLS Memo",
+        "Mutual TLS certificate rotation expired temporary schedule for edge gateways.",
+        now,
+    )
+    .with_project_scope("edge");
+    exp_d.expires_at = Some(Timestamp(now.raw().saturating_sub(10)));
+    let exp_id = p_wiki.retain(exp_d).expect("exp").node_id;
+
+    // Pre-populate HNSW with all 3 (simulating stale ANN index containing private + expired nodes!).
+    for nid in [pub_ok, priv_id, exp_id] {
+        let n = p_wiki.store.node(nid).expect("n");
+        let v = local_dense_embed(&format!("{} {}", n.title, n.content.full), 64);
+        p_wiki.engine.vector_index.upsert(nid, &v);
+    }
+    let exact_rep = p_wiki.search_vector_exact_verified(
+        "Mutual TLS certificate rotation schedule edge gateways",
+        ExactDistanceMetric::Cosine,
+        5,
+        4,
+        Some("bob"),
+        None,
+        now,
+    );
+    let exact_l2 = exact_distance_score(&[1.0, 0.0], &[1.0, 0.0], ExactDistanceMetric::L2);
+    let exact_l1 = exact_distance_score(&[1.0, 0.0], &[0.0, 1.0], ExactDistanceMetric::L1);
+    let exact_ip =
+        exact_distance_score(&[2.0, 3.0], &[4.0, 5.0], ExactDistanceMetric::InnerProduct);
+    let pgcontext_two_phase_exact_verify_acl_and_metrics_ok = exact_rep.live_filtered_out >= 2
+        && exact_rep.hits.iter().any(|h| h.node_id == pub_ok)
+        && !exact_rep
+            .hits
+            .iter()
+            .any(|h| h.node_id == priv_id || h.node_id == exp_id)
+        && (exact_l2 - 0.0).abs() < 1e-6
+        && (exact_l1 - (-2.0)).abs() < 1e-6
+        && (exact_ip - 23.0).abs() < 1e-6;
+
+    // 6. pgContext Facets, Generalized Group-By & Deterministic Keyset Scroll Cursor Pagination!
+    for i in 0..5_usize {
+        let _ = p_wiki.retain(
+            NodeDraft::new(
+                if i % 2 == 0 {
+                    NodeKind::WikiPage
+                } else {
+                    NodeKind::Fact
+                },
+                format!("Gateway Note {i}"),
+                format!("Edge gateway TLS rotation guidance note {i}."),
+                now,
+            )
+            .with_project_scope(if i < 3 { "edge" } else { "core" })
+            .with_source_loc(format!("docs/gw_{}.md:1", i % 2)),
+        );
+    }
+    let f_req = QueryRequest::current("edge gateway TLS rotation", now).with_top_k(20);
+    let f_rep = p_wiki.search_facets(&f_req, &[FacetField::Kind, FacetField::ProjectScope]);
+    let g_rep = p_wiki.search_grouped(&f_req, &FacetField::SourceFile, 1);
+
+    let mut scrolled_ids = Vec::new();
+    let mut cur: Option<ScrollCursor> = None;
+    let mut pages = 0_usize;
+    loop {
+        let pg = p_wiki.scroll_search(&f_req, cur, 2);
+        pages += 1;
+        for item in &pg.items {
+            scrolled_ids.push(item.node_id);
+        }
+        cur = pg
+            .next_cursor
+            .and_then(|c| ScrollCursor::decode(&c.encode()));
+        if cur.is_none() || pages > 20 {
+            break;
+        }
+    }
+    let unique_scrolled: std::collections::BTreeSet<NodeId> =
+        scrolled_ids.iter().copied().collect();
+    let pgcontext_facets_group_by_and_keyset_scroll_ok = f_rep.total_hits >= 5
+        && f_rep.buckets.contains_key("kind")
+        && f_rep.buckets.contains_key("project_scope")
+        && g_rep.iter().all(|g| g.hits.len() == 1)
+        && pages >= 3
+        && scrolled_ids.len() == unique_scrolled.len()
+        && scrolled_ids.len() == f_rep.total_hits;
+
+    let _ = fs::remove_dir_all(&tmp);
+
+    SemanticaLlamaPgGraphitiV0180Summary {
+        semantica_allen_13_and_decisions_v14_ok,
+        semantica_semi_naive_datalog_recursion_negation_proof_ok,
+        graphiti_focal_distance_edge_invalidation_and_recipes_ok,
+        llamaindex_sentence_window_auto_merge_and_long_context_ok,
+        pgcontext_two_phase_exact_verify_acl_and_metrics_ok,
+        pgcontext_facets_group_by_and_keyset_scroll_ok,
     }
 }

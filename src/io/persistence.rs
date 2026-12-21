@@ -7,8 +7,8 @@ use std::path::Path;
 
 use crate::error::{Result, WikiError};
 use crate::evolve::{
-    ApprovalStatus, ExecutionReceipt, GovernanceRegistry, Instinct, InstinctScope, MutationRecord,
-    MutationTarget, PreferenceEntry, RejectedEdit,
+    ApprovalStatus, DecisionRegistry, ExecutionReceipt, GovernanceRegistry, Instinct,
+    InstinctScope, MutationRecord, MutationTarget, PreferenceEntry, RejectedEdit,
 };
 use crate::graph::{
     BranchSnapshot, ChartRegistry, CoAccessTracker, CorpusProfile, EpisodeOutcome, EpisodeRecord,
@@ -535,7 +535,7 @@ pub fn encode_full_snapshot_json(store: &HypergraphStore, manifest: &SyncManifes
     );
 
     let mut root_fields = vec![
-        ("schema_version", JsonValue::Number(13.0)),
+        ("schema_version", JsonValue::Number(14.0)),
         ("nodes", JsonValue::Array(nodes)),
         ("edges", JsonValue::Array(edges)),
         ("episodes", JsonValue::Array(episodes)),
@@ -610,6 +610,9 @@ pub fn encode_full_snapshot_json(store: &HypergraphStore, manifest: &SyncManifes
             .map(ExecutionReceipt::to_json)
             .collect();
         root_fields.push(("execution_receipts", JsonValue::Array(receipts_arr)));
+    }
+    if !store.decisions().is_empty() {
+        root_fields.push(("decisions", store.decisions().to_json()));
     }
     JsonValue::object(root_fields)
 }
@@ -1435,6 +1438,20 @@ pub fn decode_full_snapshot_json(root: &JsonValue) -> Result<(HypergraphStore, S
             if let Some(rec) = ExecutionReceipt::from_json(item) {
                 store.record_execution_receipt(rec);
             }
+        }
+    }
+
+    if let Some(dec_val) = root.field("decisions") {
+        let mut reg = DecisionRegistry::from_json(dec_val);
+        for rec in reg.decisions.values_mut() {
+            rec.evidence_nodes = rec
+                .evidence_nodes
+                .iter()
+                .filter_map(|old| id_map.get(&old.raw()).copied())
+                .collect();
+        }
+        if !reg.is_empty() {
+            store.set_decisions(reg);
         }
     }
 

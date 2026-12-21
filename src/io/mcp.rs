@@ -10,17 +10,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::{Result, WikiError};
 use crate::evolve::{
-    AutoTuneConfig, CheckKind, DreamConfig, DriftConfig, EpisodeFeedback, EvolutionEvalCase,
-    EvolutionTarget, FileBackRequest, GepaConfig, GraphShapePolicy, InstinctConfig,
-    JitRetrieveConfig, LifecycleConfig, LintConfig, MemSkillEvalCase, MemTaskScheduler, MindConfig,
-    NudgeConfig, PlaybookDelta, PrivacyConfig, RagasEvalInput, ReferenceSession, ScheduledTaskKind,
-    SchedulerConfig, SkillEvalCase, SkillFactoryConfig, SkillOptConfig, SleepCycleConfig,
-    StudentTrialTrace, TaskPriority, TestsetGenConfig, ToolCallSpec, ToolCallTrace, TraceStep,
-    TurnObservation, VerificationCheck, active_instincts_for_project, apply_pitfall_patch,
-    apply_prospective_indexing, approve_pending_mutation, attach_drift_edges,
-    attach_receipt_to_node, audit_forged_reasoning, auto_tune_corpus, check_answer_leakage,
-    compile_source_into_wiki, curate_node_playbook, detect_doc_code_drift,
-    draft_skill_from_reference, enforce_shield_quarantine, evaluate_ragas,
+    AutoTuneConfig, CheckKind, DecisionDraft, DecisionOutcome, DreamConfig, DriftConfig,
+    EpisodeFeedback, EvolutionEvalCase, EvolutionTarget, FileBackRequest, GepaConfig,
+    GraphShapePolicy, InstinctConfig, JitRetrieveConfig, LifecycleConfig, LintConfig,
+    MemSkillEvalCase, MemTaskScheduler, MindConfig, NudgeConfig, PlaybookDelta, PrivacyConfig,
+    RagasEvalInput, ReferenceSession, ScheduledTaskKind, SchedulerConfig, SkillEvalCase,
+    SkillFactoryConfig, SkillOptConfig, SleepCycleConfig, StudentTrialTrace, TaskPriority,
+    TestsetGenConfig, ToolCallSpec, ToolCallTrace, TraceStep, TurnObservation, VerificationCheck,
+    active_instincts_for_project, apply_pitfall_patch, apply_prospective_indexing,
+    approve_pending_mutation, attach_drift_edges, attach_receipt_to_node, audit_forged_reasoning,
+    auto_tune_corpus, check_answer_leakage, compile_source_into_wiki, curate_node_playbook,
+    detect_doc_code_drift, draft_skill_from_reference, enforce_shield_quarantine, evaluate_ragas,
     evolve_instincts_to_skills, evolve_memory_policy, evolve_target_gepa,
     extract_reference_from_episode, extract_reference_from_jsonl, faithfulness_critic,
     file_back_synthesis, filter_self_validating_checks, find_first_divergence,
@@ -37,10 +37,10 @@ use crate::graph::{
     StackGraphIndex, add_to_node_sets, analyze_impact, analyze_topology, chart_codebase_discovery,
     checkout_branch, cherry_pick_nodes, compute_dominators, condensation_and_cycle_breakers,
     delete_branch, diff_branches, drain_consolidation_queue, enqueue_consolidation_candidates,
-    find_motif_matches, find_spof, fork_branch, list_branches, list_node_sets, mem_upsert,
-    memory_history, merge_branch, nodes_in_set, promote_co_accessed_edges,
-    resolve_duplicate_entities, retain_data_point, retain_node, run_memify_enrichment,
-    why_connected,
+    evaluate_datalog, find_motif_matches, find_spof, fork_branch, list_branches, list_node_sets,
+    mem_upsert, memory_history, merge_branch, nodes_in_set, parse_datalog_rules,
+    promote_co_accessed_edges, resolve_duplicate_entities, retain_data_point, retain_node,
+    run_memify_enrichment, why_connected,
 };
 use crate::ingest::{
     ChunkerConfig, CstKind, MarkItDown, MemReadConfig, MerkleFileLeaf, MerkleTree,
@@ -76,20 +76,22 @@ use crate::io::wal::{WalOp, append_wal_op, compact_wal_to_snapshot, inspect_wal}
 use crate::io::watch::{WatchConfig, WatchState, watch_once};
 use crate::model::node::estimate_tokens;
 use crate::model::{
-    AccessVisibility, BlockEditOp, BlockVisibility, ClaimKey, CoreMemoryBlock,
-    DEFAULT_BLOCK_CHAR_LIMIT, EpisodeId, NodeDraft, ResolutionTier, SourceTrust, TeamRole,
-    Timestamp,
+    AccessVisibility, AllenRelation, BlockEditOp, BlockVisibility, ClaimKey, CoreMemoryBlock,
+    DEFAULT_BLOCK_CHAR_LIMIT, EdgeKind, EpisodeId, NodeDraft, Opinion, ResolutionTier, SourceTrust,
+    TeamRole, Timestamp,
 };
 use crate::retrieval::{
     AlignContextConfig, CanvasNodeKind, CanvasStatus, CcrCache, CompressConfig, DeepResearchConfig,
-    Embedder, GraphRagConfig, GraphRagMode, LeannConfig, LeannCsrIndex, LeannSearchConfig,
-    MemR3Config, MetadataFilter, PackerConfig, PageIndexForest, PageIndexTree, QueryRequest,
-    RetrievalCriteria, RetrievalEngine, SessionContextWindow, SessionSearchConfig,
-    StructuredExportSchema, TurboBitWidth, TurboQuantConfig, TurboQuantIndex, VfsSearchConfig,
-    WorkingCanvas, align_and_compress_llm_request, auto_ask, build_timeline, drill_down_pyramid,
-    equipped_nodes_for_agent, export_structured_json, hydrate_nodes, pack_context_dedup,
+    Embedder, ExactDistanceMetric, FacetField, GraphRagConfig, GraphRagMode, LeannConfig,
+    LeannCsrIndex, LeannSearchConfig, MemR3Config, MetadataFilter, PackerConfig, PageIndexForest,
+    PageIndexTree, QueryRequest, RetrievalCriteria, RetrievalEngine, ScrollCursor, SearchRecipe,
+    SessionContextWindow, SessionSearchConfig, StructuredExportSchema, TurboBitWidth,
+    TurboQuantConfig, TurboQuantIndex, VfsSearchConfig, WorkingCanvas,
+    align_and_compress_llm_request, auto_ask, auto_merge_parent_sections, build_timeline,
+    compute_facets, drill_down_pyramid, equipped_nodes_for_agent, expand_sentence_windows,
+    export_structured_json, group_hits_by, hydrate_nodes, local_dense_embed, pack_context_dedup,
     render_session_hits_markdown, run_deep_research, run_graph_rag_cached, run_memr3,
-    run_planned_ask, run_rograg, vfs_cat, vfs_grep, vfs_ls, vfs_tree,
+    run_planned_ask, run_rograg, scroll_search_page, vfs_cat, vfs_grep, vfs_ls, vfs_tree,
 };
 
 /// `CodeWiki v2.0`-inspired MCP file side-channel spillover: if `content` exceeds `max_inline_tokens`,
@@ -308,7 +310,7 @@ pub fn run_mcp_stdio(
                         "serverInfo",
                         JsonValue::object(vec![
                             ("name", JsonValue::String("agent-wiki-rs".to_string())),
-                            ("version", JsonValue::String("0.17.0".to_string())),
+                            ("version", JsonValue::String("0.18.0".to_string())),
                         ]),
                     ),
                 ]),
@@ -5425,6 +5427,518 @@ fn handle_tool_call(
                 "wiki_memskill_evolve requires at least one node in store".to_string()
             }
         }
+        "wiki_decision" => {
+            let action = args
+                .and_then(|a| a.field("action"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("list");
+            match action {
+                "record" => {
+                    let cat = args
+                        .and_then(|a| a.field("category"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("architecture");
+                    let title = args
+                        .and_then(|a| a.field("title"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("Decision");
+                    let ctx = args
+                        .and_then(|a| a.field("context"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let chosen = args
+                        .and_then(|a| a.field("chosen_action"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let rationale = args
+                        .and_then(|a| a.field("rationale"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let outcome = DecisionOutcome::parse_str(
+                        args.and_then(|a| a.field("outcome"))
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("pending"),
+                    );
+                    let draft = DecisionDraft::new(cat, title, ctx, chosen, rationale)
+                        .with_rejected(str_list(
+                            args.and_then(|a| a.field("rejected_alternatives")),
+                        ))
+                        .with_rules(str_list(args.and_then(|a| a.field("rules_evaluated"))))
+                        .with_evidence(id_list(args.and_then(|a| a.field("evidence_nodes"))))
+                        .with_outcome(outcome);
+                    let rec = store.decisions_mut().record_decision(draft, now);
+                    if let Some(p) = snapshot_path {
+                        let _ = save_full_snapshot(store, manifest, p);
+                    }
+                    rec.to_json().to_json_string()
+                }
+                "link" => {
+                    let cause = args
+                        .and_then(|a| a.field("cause_id"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let effect = args
+                        .and_then(|a| a.field("effect_id"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let ok = store.decisions_mut().add_causal_link(cause, effect);
+                    if ok && let Some(p) = snapshot_path {
+                        let _ = save_full_snapshot(store, manifest, p);
+                    }
+                    JsonValue::object(vec![("linked", JsonValue::Bool(ok))]).to_json_string()
+                }
+                "precedents" => {
+                    let q = args
+                        .and_then(|a| a.field("query"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let cat = args
+                        .and_then(|a| a.field("category"))
+                        .and_then(JsonValue::as_str);
+                    let top_k = args
+                        .and_then(|a| a.field("top_k"))
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(5) as usize;
+                    let hits = store
+                        .decisions()
+                        .find_similar_decisions(q, cat, None, top_k);
+                    let arr: Vec<JsonValue> = hits
+                        .into_iter()
+                        .map(|h| {
+                            JsonValue::object(vec![
+                                ("decision_id", JsonValue::String(h.decision_id)),
+                                ("title", JsonValue::String(h.title)),
+                                ("outcome", JsonValue::String(h.outcome.as_str().to_string())),
+                                ("similarity", JsonValue::Number(h.similarity)),
+                                (
+                                    "is_cautionary_warning",
+                                    JsonValue::Bool(h.is_cautionary_warning),
+                                ),
+                                ("guidance", JsonValue::String(h.guidance)),
+                            ])
+                        })
+                        .collect();
+                    JsonValue::object(vec![("precedents", JsonValue::Array(arr))]).to_json_string()
+                }
+                "trace" => {
+                    let did = args
+                        .and_then(|a| a.field("decision_id"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let depth = args
+                        .and_then(|a| a.field("max_depth"))
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(3) as usize;
+                    store
+                        .decisions()
+                        .trace_decision_causality(did, depth)
+                        .map_or_else(|| format!("decision `{did}` not found"), |tr| tr.rendered)
+                }
+                "allen" => {
+                    let did = args
+                        .and_then(|a| a.field("anchor_id"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let rels: Vec<AllenRelation> =
+                        str_list(args.and_then(|a| a.field("relations")))
+                            .iter()
+                            .filter_map(|s| AllenRelation::parse_str(s))
+                            .collect();
+                    let allowed = if rels.is_empty() {
+                        vec![
+                            AllenRelation::Before,
+                            AllenRelation::Meets,
+                            AllenRelation::Overlaps,
+                            AllenRelation::During,
+                        ]
+                    } else {
+                        rels
+                    };
+                    let hits: Vec<JsonValue> = store
+                        .decisions()
+                        .query_by_allen(did, &allowed)
+                        .into_iter()
+                        .map(|(rec, rel)| {
+                            JsonValue::object(vec![
+                                ("decision_id", JsonValue::String(rec.decision_id.clone())),
+                                ("title", JsonValue::String(rec.title.clone())),
+                                (
+                                    "allen_relation",
+                                    JsonValue::String(rel.as_str().to_string()),
+                                ),
+                            ])
+                        })
+                        .collect();
+                    JsonValue::object(vec![("matches", JsonValue::Array(hits))]).to_json_string()
+                }
+                _ => store.decisions().to_json().to_json_string(),
+            }
+        }
+        "wiki_datalog" => {
+            let program = args
+                .and_then(|a| a.field("program"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let query_pred = args
+                .and_then(|a| a.field("query_predicate"))
+                .and_then(JsonValue::as_str);
+            let max_derived = args
+                .and_then(|a| a.field("max_derived"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(5_000) as usize;
+            match parse_datalog_rules(program)
+                .and_then(|rules| evaluate_datalog(store, &rules, &[], now, max_derived))
+            {
+                Ok(rep) => {
+                    let facts = query_pred
+                        .map_or_else(|| rep.derived_facts.clone(), |p| rep.query_predicate(p));
+                    let proof = facts.first().map_or_default(|f| rep.explain_fact(f, 5));
+                    let arr: Vec<JsonValue> = facts
+                        .into_iter()
+                        .take(100)
+                        .map(|f| JsonValue::String(f.display()))
+                        .collect();
+                    JsonValue::object(vec![
+                        ("edb_facts", JsonValue::Number(rep.edb_fact_count as f64)),
+                        (
+                            "derived_count",
+                            JsonValue::Number(rep.derived_facts.len() as f64),
+                        ),
+                        ("iterations", JsonValue::Number(rep.iterations as f64)),
+                        ("truncated", JsonValue::Bool(rep.truncated)),
+                        ("facts", JsonValue::Array(arr)),
+                        ("sample_proof", JsonValue::String(proof)),
+                    ])
+                    .to_json_string()
+                }
+                Err(e) => format!("wiki_datalog error: {e}"),
+            }
+        }
+        "wiki_assert_edge" => {
+            let subj = args
+                .and_then(|a| a.field("subject_id"))
+                .and_then(parse_node_id);
+            let obj = args
+                .and_then(|a| a.field("object_id"))
+                .and_then(parse_node_id);
+            let label = args
+                .and_then(|a| a.field("label"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("related");
+            let kind = match args
+                .and_then(|a| a.field("kind"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("fact_relation")
+            {
+                "supports" => EdgeKind::Supports,
+                "wiki_link" => EdgeKind::WikiLink,
+                "code_calls" => EdgeKind::CodeCalls,
+                "code_imports" => EdgeKind::CodeImports,
+                _ => EdgeKind::FactRelation,
+            };
+            if let (Some(s), Some(o)) = (subj, obj) {
+                match store.assert_exclusive_hyperedge(
+                    kind,
+                    label,
+                    s,
+                    o,
+                    1.0,
+                    Opinion::default(),
+                    now,
+                    now,
+                ) {
+                    Ok((eid, inv)) => {
+                        if let Some(p) = snapshot_path {
+                            let _ = save_full_snapshot(store, manifest, p);
+                        }
+                        JsonValue::object(vec![
+                            ("edge_id", JsonValue::String(eid.to_string())),
+                            (
+                                "invalidated_edges",
+                                JsonValue::Array(
+                                    inv.into_iter()
+                                        .map(|e| JsonValue::String(e.to_string()))
+                                        .collect(),
+                                ),
+                            ),
+                        ])
+                        .to_json_string()
+                    }
+                    Err(e) => format!("wiki_assert_edge error: {e}"),
+                }
+            } else {
+                "wiki_assert_edge requires `subject_id` and `object_id`".to_string()
+            }
+        }
+        "wiki_postprocess" => {
+            let query = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let mode = args
+                .and_then(|a| a.field("mode"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("auto_merge");
+            let top_k = args
+                .and_then(|a| a.field("top_k"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(8) as usize;
+            let agent = args
+                .and_then(|a| a.field("agent_id"))
+                .and_then(JsonValue::as_str);
+            let mut req = QueryRequest::current(query, now).with_top_k(top_k);
+            if let Some(a) = agent {
+                req = req.with_agent_id(a);
+            }
+            if let Some(fid) = args
+                .and_then(|a| a.field("focus_node"))
+                .and_then(parse_node_id)
+            {
+                req = req.with_focus_node(fid);
+            }
+            if let Some(rec) = args
+                .and_then(|a| a.field("recipe"))
+                .and_then(JsonValue::as_str)
+            {
+                req = req.with_recipe(SearchRecipe::parse_str(rec));
+            }
+            let res = engine.search(store, &req);
+            if mode == "sentence_window" {
+                let rad = args
+                    .and_then(|a| a.field("window_radius"))
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(1) as usize;
+                let wins = expand_sentence_windows(store, &res.ranked, rad, agent, now);
+                let arr: Vec<JsonValue> = wins
+                    .into_iter()
+                    .map(|w| {
+                        JsonValue::object(vec![
+                            (
+                                "core_node_id",
+                                JsonValue::String(w.core_node_id.to_string()),
+                            ),
+                            ("score", JsonValue::Number(w.score)),
+                            ("before_count", JsonValue::Number(w.before_ids.len() as f64)),
+                            ("after_count", JsonValue::Number(w.after_ids.len() as f64)),
+                            ("expanded_text", JsonValue::String(w.expanded_text)),
+                        ])
+                    })
+                    .collect();
+                JsonValue::object(vec![("windows", JsonValue::Array(arr))]).to_json_string()
+            } else {
+                let ratio = args
+                    .and_then(|a| a.field("merge_ratio"))
+                    .and_then(JsonValue::as_f64)
+                    .unwrap_or(0.50);
+                let min_c = args
+                    .and_then(|a| a.field("min_children"))
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(2) as usize;
+                let rep = auto_merge_parent_sections(store, &res.ranked, ratio, min_c, agent, now);
+                let arr: Vec<JsonValue> = rep
+                    .hits
+                    .into_iter()
+                    .map(|h| {
+                        JsonValue::object(vec![
+                            ("node_id", JsonValue::String(h.node_id.to_string())),
+                            ("kind", JsonValue::String(h.kind.as_str().to_string())),
+                            ("score", JsonValue::Number(h.score)),
+                        ])
+                    })
+                    .collect();
+                JsonValue::object(vec![
+                    (
+                        "parents_merged",
+                        JsonValue::Number(rep.parents_merged as f64),
+                    ),
+                    (
+                        "children_absorbed",
+                        JsonValue::Number(rep.children_absorbed as f64),
+                    ),
+                    ("hits", JsonValue::Array(arr)),
+                ])
+                .to_json_string()
+            }
+        }
+        "wiki_facets_scroll" => {
+            let query = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let mut req = QueryRequest::current(query, now).with_top_k(store.node_count().max(64));
+            if let Some(a) = args
+                .and_then(|a| a.field("agent_id"))
+                .and_then(JsonValue::as_str)
+            {
+                req = req.with_agent_id(a);
+            }
+            if let Some(fid) = args
+                .and_then(|a| a.field("focus_node"))
+                .and_then(parse_node_id)
+            {
+                req = req.with_focus_node(fid);
+            }
+            if let Some(rec) = args
+                .and_then(|a| a.field("recipe"))
+                .and_then(JsonValue::as_str)
+            {
+                req = req.with_recipe(SearchRecipe::parse_str(rec));
+            }
+            let res = engine.search(store, &req);
+            let field_names = str_list(args.and_then(|a| a.field("facets")));
+            let fields: Vec<FacetField> = if field_names.is_empty() {
+                vec![
+                    FacetField::Kind,
+                    FacetField::ProjectScope,
+                    FacetField::MemoryTier,
+                ]
+            } else {
+                field_names
+                    .iter()
+                    .map(|s| FacetField::parse_str(s))
+                    .collect()
+            };
+            let facet_rep = compute_facets(store, &res.ranked, &fields);
+            let facets_obj = JsonValue::Object(
+                facet_rep
+                    .buckets
+                    .into_iter()
+                    .map(|(k, map)| {
+                        (
+                            k,
+                            JsonValue::Object(
+                                map.into_iter()
+                                    .map(|(bk, cnt)| (bk, JsonValue::Number(cnt as f64)))
+                                    .collect(),
+                            ),
+                        )
+                    })
+                    .collect(),
+            );
+            let cursor = args
+                .and_then(|a| a.field("cursor"))
+                .and_then(JsonValue::as_str)
+                .and_then(ScrollCursor::decode);
+            let page_size = args
+                .and_then(|a| a.field("page_size"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(10) as usize;
+            let page = scroll_search_page(&res.ranked, cursor, page_size);
+            let group_arr = args
+                .and_then(|a| a.field("group_by"))
+                .and_then(JsonValue::as_str)
+                .map(|gf| {
+                    group_hits_by(store, &res.ranked, &FacetField::parse_str(gf), 1)
+                        .into_iter()
+                        .map(|g| {
+                            JsonValue::object(vec![
+                                ("group_key", JsonValue::String(g.group_key)),
+                                ("total_in_group", JsonValue::Number(g.total_in_group as f64)),
+                                ("top_score", JsonValue::Number(g.top_score)),
+                            ])
+                        })
+                        .collect::<Vec<_>>()
+                });
+            JsonValue::object(vec![
+                ("total_hits", JsonValue::Number(facet_rep.total_hits as f64)),
+                ("facets", facets_obj),
+                (
+                    "groups",
+                    group_arr.map_or(JsonValue::Null, JsonValue::Array),
+                ),
+                (
+                    "items",
+                    JsonValue::Array(
+                        page.items
+                            .into_iter()
+                            .map(|h| {
+                                JsonValue::object(vec![
+                                    ("node_id", JsonValue::String(h.node_id.to_string())),
+                                    ("score", JsonValue::Number(h.score)),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+                (
+                    "next_cursor",
+                    page.next_cursor
+                        .map_or(JsonValue::Null, |c| JsonValue::String(c.encode())),
+                ),
+                (
+                    "total_remaining",
+                    JsonValue::Number(page.total_remaining as f64),
+                ),
+            ])
+            .to_json_string()
+        }
+        "wiki_exact_search" => {
+            const DIM: usize = 64;
+            let query = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let metric = ExactDistanceMetric::parse_str(
+                args.and_then(|a| a.field("metric"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("cosine"),
+            );
+            let top_k = args
+                .and_then(|a| a.field("top_k"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(8) as usize;
+            let agent = args
+                .and_then(|a| a.field("agent_id"))
+                .and_then(JsonValue::as_str);
+            if engine.vector_index.is_empty() && store.node_count() > 0 {
+                for node in store.nodes() {
+                    if node.status == crate::model::NodeStatus::Active {
+                        let v = node.embedding.clone().unwrap_or_else(|| {
+                            local_dense_embed(&format!("{} {}", node.title, node.content.full), DIM)
+                        });
+                        engine.vector_index.upsert(node.id, &v);
+                    }
+                }
+            }
+            let qv = local_dense_embed(query, DIM);
+            let rep = engine.vector_index.search_exact_verified(
+                store,
+                &qv,
+                metric,
+                top_k,
+                4,
+                agent,
+                None,
+                now,
+                |n| local_dense_embed(&format!("{} {}", n.title, n.content.full), DIM),
+            );
+            JsonValue::object(vec![
+                (
+                    "candidates_fetched",
+                    JsonValue::Number(rep.candidates_fetched as f64),
+                ),
+                (
+                    "live_filtered_out",
+                    JsonValue::Number(rep.live_filtered_out as f64),
+                ),
+                (
+                    "hits",
+                    JsonValue::Array(
+                        rep.hits
+                            .into_iter()
+                            .map(|h| {
+                                JsonValue::object(vec![
+                                    ("node_id", JsonValue::String(h.node_id.to_string())),
+                                    ("exact_score", JsonValue::Number(f64::from(h.exact_score))),
+                                    ("approx_score", JsonValue::Number(f64::from(h.approx_score))),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+            ])
+            .to_json_string()
+        }
         _ => format!("unknown tool: {tool}"),
     };
 
@@ -5846,6 +6360,30 @@ fn tool_manifest(store: &HypergraphStore) -> JsonValue {
         (
             "wiki_memskill_evolve",
             "MemSkill Evolvable Memory Policies: Pareto-gated evolution of domain-specific memory-management parameters (prospective indexing + MIND guard) stored as versioned skills.",
+        ),
+        (
+            "wiki_decision",
+            "Semantica-inspired First-Class Decision Intelligence: record auditable decisions with SHA-256 provenance, link causal chains, query precedents (surfacing cautionary failures), and evaluate 13-relation Allen Interval Algebra.",
+        ),
+        (
+            "wiki_datalog",
+            "Semantica-inspired pure-std Semi-Naive Stratified Recursive Datalog engine over active hypergraph facts, tags, NodeSets & Ontology is_a rules with verifiable derivation proof trees.",
+        ),
+        (
+            "wiki_assert_edge",
+            "Graphiti-inspired exclusive hyperedge assertion with automatic temporal invalid_at (valid_to) invalidation on older conflicting edges while keeping entity nodes alive.",
+        ),
+        (
+            "wiki_postprocess",
+            "LlamaIndex + Graphiti retrieval post-processing: focal center-node hop-distance & recipe reranking followed by SentenceWindow ±k expansion or hierarchical AutoMerging leaf-to-parent consolidation.",
+        ),
+        (
+            "wiki_facets_scroll",
+            "pgContext-inspired single-pass faceted aggregations (kind/project/tier/nodeset/frontmatter), Group-By deduplication, and deterministic zero-drift keyset cursor Scroll pagination.",
+        ),
+        (
+            "wiki_exact_search",
+            "pgContext-inspired two-phase ANN search: fast Int8 HNSW candidate fetch followed by exact FP32 distance re-scoring (Cosine/L2/IP/L1) and live RBAC ACL/TTL/Signet revocation verification.",
         ),
     ];
     let tools: Vec<JsonValue> = base_tools

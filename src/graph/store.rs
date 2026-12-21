@@ -5,7 +5,8 @@ use std::fmt::Write as _;
 
 use crate::error::{Result, WikiError};
 use crate::evolve::{
-    DialecticModel, EvolutionLedger, ExecutionReceipt, GovernanceRegistry, Instinct, RejectedEdit,
+    DecisionRegistry, DialecticModel, EvolutionLedger, ExecutionReceipt, GovernanceRegistry,
+    Instinct, RejectedEdit,
 };
 use crate::graph::{BranchRegistry, ChartRegistry, CoAccessTracker, ConsolidationQueue};
 use crate::ingest::LineageTrackingTable;
@@ -169,6 +170,8 @@ pub struct HypergraphStore {
     teams: TeamRegistry,
     /// Persisted `PoEM` cryptographic [`ExecutionReceipt`]s keyed by `receipt_id` (`Anti-FARMA`).
     execution_receipts: BTreeMap<String, ExecutionReceipt>,
+    /// Persisted first-class agent [`DecisionRegistry`] with causal chains & precedents (`Semantica`).
+    decisions: DecisionRegistry,
     /// Bounded ring of recent `(revision, NodeId)` node mutations enabling `O(delta)` incremental index sync.
     dirty_node_log: Vec<(u64, NodeId)>,
     /// Minimum revision strictly covered by `dirty_node_log`; older revisions trigger a full rebuild.
@@ -1041,5 +1044,72 @@ impl HypergraphStore {
         self.execution_receipts
             .insert(receipt.receipt_id.clone(), receipt);
         self.revision = self.revision.saturating_add(1);
+    }
+
+    /// Returns a read-only reference to the persisted [`DecisionRegistry`].
+    #[must_use]
+    pub const fn decisions(&self) -> &DecisionRegistry {
+        &self.decisions
+    }
+
+    /// Mutably accesses the persisted [`DecisionRegistry`] and bumps revision.
+    pub fn decisions_mut(&mut self) -> &mut DecisionRegistry {
+        self.revision = self.revision.saturating_add(1);
+        &mut self.decisions
+    }
+
+    /// Replaces the persisted [`DecisionRegistry`] (e.g. during Schema `v14` restore).
+    pub fn set_decisions(&mut self, decisions: DecisionRegistry) {
+        self.decisions = decisions;
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    /// `Graphiti`-inspired **Edge-Level Temporal Invalidation (`invalid_at`)**:
+    /// asserts an exclusive directed relation `(subject, kind, label) -> object` starting at
+    /// `valid_from`, automatically closing `valid_to = Some(valid_from)` on any active older
+    /// hyperedge sharing `(subject, kind, label)` with a different target while keeping `subject`
+    /// alive as a single living entity and preserving full point-in-time historical edge lineage.
+    #[allow(clippy::too_many_arguments)]
+    pub fn assert_exclusive_hyperedge(
+        &mut self,
+        kind: EdgeKind,
+        label: impl Into<String>,
+        subject: NodeId,
+        object: NodeId,
+        weight: f64,
+        opinion: Opinion,
+        valid_from: Timestamp,
+        tx_time: Timestamp,
+    ) -> Result<(EdgeId, Vec<EdgeId>)> {
+        let label_str = label.into();
+        let norm_label = label_str.trim().to_ascii_lowercase();
+        let mut invalidated = Vec::new();
+        let incident = self.incident_edges(subject).to_vec();
+        for eid in incident {
+            let should_invalidate = self.edges.get(&eid).is_some_and(|e| {
+                e.kind == kind
+                    && e.temporal.valid_to.is_none()
+                    && e.temporal.tx_to.is_none()
+                    && e.label.trim().to_ascii_lowercase() == norm_label
+                    && e.participants.first().is_some_and(|p| p.node == subject)
+                    && e.participants.iter().skip(1).any(|p| p.node != object)
+            });
+            if should_invalidate && let Some(edge) = self.edges.get_mut(&eid) {
+                edge.temporal.close_valid(valid_from);
+                invalidated.push(eid);
+            }
+        }
+        let new_eid = self.add_hyperedge(
+            kind,
+            label_str,
+            vec![
+                Participant::new(subject, ParticipantRole::Subject),
+                Participant::new(object, ParticipantRole::Object),
+            ],
+            weight,
+            opinion,
+            BiTemporal::new(valid_from, tx_time),
+        )?;
+        Ok((new_eid, invalidated))
     }
 }

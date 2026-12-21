@@ -97,6 +97,177 @@ impl BiTemporal {
         let clamped = Timestamp::new(end.0.max(self.tx_from.0));
         self.tx_to = Some(clamped);
     }
+
+    /// Computes the exact canonical **Allen Interval Algebra** relation between `self`'s
+    /// real-world validity interval `[a_start, a_end)` and `other`'s `[b_start, b_end)`
+    /// (treating open-ended `valid_to == None` as `+inf = u64::MAX`).
+    #[must_use]
+    pub const fn allen_relation(&self, other: &Self) -> AllenRelation {
+        let a_s = self.valid_from.0;
+        let a_e = match self.valid_to {
+            Some(t) => t.0,
+            None => u64::MAX,
+        };
+        let b_s = other.valid_from.0;
+        let b_e = match other.valid_to {
+            Some(t) => t.0,
+            None => u64::MAX,
+        };
+        allen_relation_endpoints(a_s, a_e, b_s, b_e)
+    }
+
+    /// Returns `true` if `self`'s valid-time relation to `other` is in `allowed`.
+    #[must_use]
+    pub fn satisfies_allen(&self, other: &Self, allowed: &[AllenRelation]) -> bool {
+        let rel = self.allen_relation(other);
+        allowed.contains(&rel)
+    }
+}
+
+/// All 13 mutually exclusive, jointly exhaustive **Allen Interval Algebra** relations
+/// between two intervals `A = [a_s, a_e)` and `B = [b_s, b_e)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AllenRelation {
+    /// `A` ends strictly before `B` starts (`a_e < b_s`).
+    Before,
+    /// `A` starts strictly after `B` ends (`a_s > b_e`).
+    After,
+    /// `A` ends at the exact instant `B` starts (`a_e == b_s`, `a_s < a_e`).
+    Meets,
+    /// `A` starts at the exact instant `B` ends (`a_s == b_e`, `b_s < b_e`).
+    MetBy,
+    /// `A` starts before `B`, ends strictly inside `B` (`a_s < b_s < a_e < b_e`).
+    Overlaps,
+    /// `B` overlaps `A` (`b_s < a_s < b_e < a_e`).
+    OverlappedBy,
+    /// `A` and `B` start together; `A` ends earlier (`a_s == b_s && a_e < b_e`).
+    Starts,
+    /// `A` and `B` start together; `A` ends later (`a_s == b_s && a_e > b_e`).
+    StartedBy,
+    /// `A` is strictly contained inside `B` (`b_s < a_s && a_e < b_e`).
+    During,
+    /// `A` strictly contains `B` (`a_s < b_s && b_e < a_e`).
+    Contains,
+    /// `A` starts later and finishes at the same instant as `B` (`b_s < a_s && a_e == b_e`).
+    Finishes,
+    /// `A` starts earlier and finishes at the same instant as `B` (`a_s < b_s && a_e == b_e`).
+    FinishedBy,
+    /// `A` and `B` share identical start and end endpoints (`a_s == b_s && a_e == b_e`).
+    Equals,
+}
+
+impl AllenRelation {
+    /// Canonical lowercase label for CLI, MCP, and JSON serialization.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Before => "before",
+            Self::After => "after",
+            Self::Meets => "meets",
+            Self::MetBy => "met_by",
+            Self::Overlaps => "overlaps",
+            Self::OverlappedBy => "overlapped_by",
+            Self::Starts => "starts",
+            Self::StartedBy => "started_by",
+            Self::During => "during",
+            Self::Contains => "contains",
+            Self::Finishes => "finishes",
+            Self::FinishedBy => "finished_by",
+            Self::Equals => "equals",
+        }
+    }
+
+    /// Parses a relation name (case-insensitive).
+    #[must_use]
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "before" | "<" => Some(Self::Before),
+            "after" | ">" => Some(Self::After),
+            "meets" | "m" => Some(Self::Meets),
+            "met_by" | "metby" | "mi" => Some(Self::MetBy),
+            "overlaps" | "o" => Some(Self::Overlaps),
+            "overlapped_by" | "overlappedby" | "oi" => Some(Self::OverlappedBy),
+            "starts" | "s" => Some(Self::Starts),
+            "started_by" | "startedby" | "si" => Some(Self::StartedBy),
+            "during" | "d" => Some(Self::During),
+            "contains" | "di" => Some(Self::Contains),
+            "finishes" | "f" => Some(Self::Finishes),
+            "finished_by" | "finishedby" | "fi" => Some(Self::FinishedBy),
+            "equals" | "=" | "eq" => Some(Self::Equals),
+            _ => None,
+        }
+    }
+
+    /// Exact algebraic converse relation (`rel(A, B).inverse() == rel(B, A)`).
+    #[must_use]
+    pub const fn inverse(self) -> Self {
+        match self {
+            Self::Before => Self::After,
+            Self::After => Self::Before,
+            Self::Meets => Self::MetBy,
+            Self::MetBy => Self::Meets,
+            Self::Overlaps => Self::OverlappedBy,
+            Self::OverlappedBy => Self::Overlaps,
+            Self::Starts => Self::StartedBy,
+            Self::StartedBy => Self::Starts,
+            Self::During => Self::Contains,
+            Self::Contains => Self::During,
+            Self::Finishes => Self::FinishedBy,
+            Self::FinishedBy => Self::Finishes,
+            Self::Equals => Self::Equals,
+        }
+    }
+
+    /// Returns `true` when the two intervals share at least one interior point in time.
+    #[must_use]
+    pub const fn is_concurrent(self) -> bool {
+        !matches!(self, Self::Before | Self::After | Self::Meets | Self::MetBy)
+    }
+}
+
+/// Pure arithmetic classification of all 13 Allen Interval Algebra relations over `[a_s, a_e)` and `[b_s, b_e)`.
+#[must_use]
+pub const fn allen_relation_endpoints(a_s: u64, a_e: u64, b_s: u64, b_e: u64) -> AllenRelation {
+    if a_s == b_s && a_e == b_e {
+        return AllenRelation::Equals;
+    }
+    if a_e < b_s {
+        return AllenRelation::Before;
+    }
+    if a_s > b_e {
+        return AllenRelation::After;
+    }
+    if a_e == b_s && a_s < b_s {
+        return AllenRelation::Meets;
+    }
+    if a_s == b_e && b_s < a_s {
+        return AllenRelation::MetBy;
+    }
+    if a_s == b_s {
+        return if a_e < b_e {
+            AllenRelation::Starts
+        } else {
+            AllenRelation::StartedBy
+        };
+    }
+    if a_e == b_e {
+        return if a_s > b_s {
+            AllenRelation::Finishes
+        } else {
+            AllenRelation::FinishedBy
+        };
+    }
+    if a_s < b_s {
+        if a_e < b_e {
+            AllenRelation::Overlaps
+        } else {
+            AllenRelation::Contains
+        }
+    } else if a_e < b_e {
+        AllenRelation::During
+    } else {
+        AllenRelation::OverlappedBy
+    }
 }
 
 /// Temporal lens used when querying the knowledge hypergraph.

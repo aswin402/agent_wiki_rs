@@ -39,6 +39,9 @@ pub struct PackerConfig {
     /// `Headroom` `CacheAligner` mode: partitions durable nodes (sorted canonically by `NodeId`
     /// with zero volatile metadata) before `<!-- CACHE_BREAKPOINT -->` to maximize provider KV-cache hits!
     pub cache_aligned: bool,
+    /// `LlamaIndex` `LongContextReorder` mode: places highest-utility entries at both outer edges
+    /// (`[0, 2, 4, ..., 5, 3, 1]`) to mitigate the LLM *"lost in the middle"* U-curve degradation.
+    pub long_context_reorder: bool,
 }
 
 impl PackerConfig {
@@ -54,6 +57,7 @@ impl PackerConfig {
             redundancy_guard: 0.48,
             include_l0_pointers: true,
             cache_aligned: false,
+            long_context_reorder: false,
         }
     }
 
@@ -65,6 +69,36 @@ impl PackerConfig {
         cfg.cache_aligned = true;
         cfg
     }
+
+    /// Creates a packer config with `LlamaIndex` `LongContextReorder` outer-edge placement.
+    #[must_use]
+    pub const fn with_budget_long_context(token_budget: usize) -> Self {
+        let mut cfg = Self::with_budget(token_budget);
+        cfg.long_context_reorder = true;
+        cfg
+    }
+}
+
+/// Reorders a relevance-descending slice into `LlamaIndex` **`LongContextReorder`** outer-edge
+/// order (`[0, 2, 4, ..., 5, 3, 1]`) so the highest-priority items sit at the very beginning
+/// and very end of the prompt, mitigating LLM *"lost in the middle"* attention drop.
+pub fn apply_long_context_reorder<T>(items: &mut Vec<T>) {
+    if items.len() <= 2 {
+        return;
+    }
+    let orig = std::mem::take(items);
+    let mut front = Vec::with_capacity(orig.len().div_ceil(2));
+    let mut back = Vec::with_capacity(orig.len() / 2);
+    for (idx, item) in orig.into_iter().enumerate() {
+        if idx % 2 == 0 {
+            front.push(item);
+        } else {
+            back.push(item);
+        }
+    }
+    back.reverse();
+    front.extend(back);
+    *items = front;
 }
 
 /// A single node packed into the working context at a chosen progressive disclosure tier.
@@ -459,13 +493,22 @@ pub fn pack_context_for_agent(
         });
     }
 
-    entries.sort_by(|a, b| {
-        a.kind
-            .packing_order()
-            .cmp(&b.kind.packing_order())
-            .then_with(|| b.tier.cmp(&a.tier))
-            .then_with(|| a.node_id.cmp(&b.node_id))
-    });
+    if cfg.long_context_reorder && !cfg.cache_aligned {
+        entries.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.node_id.cmp(&b.node_id))
+        });
+        apply_long_context_reorder(&mut entries);
+    } else {
+        entries.sort_by(|a, b| {
+            a.kind
+                .packing_order()
+                .cmp(&b.kind.packing_order())
+                .then_with(|| b.tier.cmp(&a.tier))
+                .then_with(|| a.node_id.cmp(&b.node_id))
+        });
+    }
 
     let total_tokens: usize = entries.iter().map(|e| e.tokens).sum::<usize>() + pinned_tokens;
     let (rendered, stable_prefix_hash, stable_prefix_tokens) = if cfg.cache_aligned {

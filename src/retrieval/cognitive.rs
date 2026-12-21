@@ -5,7 +5,7 @@
 //! 4. Subjective Logic Epistemic Certainty & Bi-Temporal Filtering
 //! 5. Bayesian Decision-Theoretic Expected Utility Routing (`rel^eta * bandit^kappa`) + Pitfalls
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use crate::graph::{
@@ -62,6 +62,46 @@ impl Default for RetrievalWeights {
     }
 }
 
+/// Named high-level retrieval strategy presets (`getzep/graphiti`-inspired `SearchRecipe`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum SearchRecipe {
+    /// Standard 5-stage Cognitive-Spectral Hybrid retrieval.
+    #[default]
+    Default,
+    /// Emphasizes shortest-path hop proximity around `QueryRequest::focus_node` (`Graphiti` node-distance).
+    FocalProximity,
+    /// Boosts facts/nodes repeatedly corroborated across distinct execution `Episode`s (`Graphiti` episode-mentions).
+    EpisodeCorroborated,
+    /// Applies greedy Maximal Marginal Relevance (`MMR`, `lambda = 0.68`) over top candidates for maximal diversity.
+    MmrDiverse,
+}
+
+impl SearchRecipe {
+    /// Canonical lowercase name for CLI, MCP, and cache keys.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::FocalProximity => "focal_proximity",
+            Self::EpisodeCorroborated => "episode_corroborated",
+            Self::MmrDiverse => "mmr_diverse",
+        }
+    }
+
+    /// Parses a recipe name (case-insensitive).
+    #[must_use]
+    pub fn parse_str(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "focal" | "focal_proximity" | "node_distance" => Self::FocalProximity,
+            "episode" | "episodes" | "episode_corroborated" | "episode_mentions" => {
+                Self::EpisodeCorroborated
+            }
+            "mmr" | "mmr_diverse" | "diverse" => Self::MmrDiverse,
+            _ => Self::Default,
+        }
+    }
+}
+
 /// Request specification for querying and/or packing knowledge from the engine.
 #[derive(Debug, Clone)]
 pub struct QueryRequest {
@@ -98,6 +138,10 @@ pub struct QueryRequest {
     pub node_set_mode: NodeSetMatchMode,
     /// Dynamic `Hyperedge::feedback_weight` influence exponent (`1.0` default, `0.0` disables bias).
     pub feedback_influence: f64,
+    /// Optional `Graphiti`-style focal center node ID boosting candidates by shortest-path hop proximity.
+    pub focus_node: Option<NodeId>,
+    /// Named retrieval reranking preset (`Default`, `FocalProximity`, `EpisodeCorroborated`, `MmrDiverse`).
+    pub recipe: SearchRecipe,
     /// Maximum ranked results returned by `search`.
     pub top_k: usize,
 }
@@ -123,8 +167,24 @@ impl QueryRequest {
             node_sets: Vec::new(),
             node_set_mode: NodeSetMatchMode::Any,
             feedback_influence: 1.0,
+            focus_node: None,
+            recipe: SearchRecipe::Default,
             top_k: 12,
         }
+    }
+
+    /// Sets a focal center node ID for `Graphiti`-style shortest-path hop-distance reranking.
+    #[must_use]
+    pub const fn with_focus_node(mut self, focus: NodeId) -> Self {
+        self.focus_node = Some(focus);
+        self
+    }
+
+    /// Selects a named [`SearchRecipe`] preset (`Default`, `FocalProximity`, `EpisodeCorroborated`, `MmrDiverse`).
+    #[must_use]
+    pub const fn with_recipe(mut self, recipe: SearchRecipe) -> Self {
+        self.recipe = recipe;
+        self
     }
 
     /// Scopes retrieval to materialized `Cognee` `NodeSet`s under `mode` (`Any`/`All`/`Exclude`).
@@ -400,12 +460,14 @@ impl RetrievalEngine {
             tags_key: tags.join(","),
             budget_or_top_k: req.top_k,
             mode_tag: format!(
-                "search:cand={}:flt={flt_fp:016x}:mps={}:psm={psm_tag}:exp={}:crit={crit_fp:016x}:ns={}:{}:fb={fb_bits:016x}",
+                "search:cand={}:flt={flt_fp:016x}:mps={}:psm={psm_tag}:exp={}:crit={crit_fp:016x}:ns={}:{}:fb={fb_bits:016x}:focus={}:rec={}",
                 req.include_candidates,
                 req.max_per_source.unwrap_or(0),
                 req.show_expired,
                 req.node_set_mode.as_str(),
-                ns.join(",")
+                ns.join(","),
+                req.focus_node.map_or(0, NodeId::raw),
+                req.recipe.as_str()
             ),
         };
         let q_emb = self
@@ -849,6 +911,69 @@ impl RetrievalEngine {
                     .then_with(|| a.node_id.cmp(&b.node_id))
             });
         }
+
+        // Stage 3C: `Graphiti`-inspired Focal Center-Node Hop-Distance Reranking,
+        // Cross-Episode Corroboration Reranking, and Greedy MMR Diversity Reranking!
+        if let Some(focus_id) = req.focus_node {
+            let dists = bfs_hop_distances(store, focus_id, req.temporal, 4);
+            let strong = req.recipe == SearchRecipe::FocalProximity;
+            for item in &mut scored {
+                let mult = match dists.get(&item.node_id) {
+                    Some(&0) => {
+                        // Focal anchor itself: keep strong only when directly matched lexically;
+                        // never let a pure structural anchor outrank its query-matching 1-hop facts!
+                        if item.lexical_score >= 0.05 {
+                            if strong { 1.15 } else { 1.08 }
+                        } else if strong {
+                            0.45
+                        } else {
+                            0.72
+                        }
+                    }
+                    Some(&d) => {
+                        let prox = 1.0 / (d as f64);
+                        if strong {
+                            0.45 + 1.20 * prox
+                        } else {
+                            0.72 + 0.68 * prox
+                        }
+                    }
+                    None => {
+                        if strong {
+                            0.40
+                        } else {
+                            0.70
+                        }
+                    }
+                };
+                item.score *= mult;
+            }
+            scored.sort_by(|a, b| {
+                b.score
+                    .total_cmp(&a.score)
+                    .then_with(|| a.node_id.cmp(&b.node_id))
+            });
+        }
+        if req.recipe == SearchRecipe::EpisodeCorroborated {
+            let ep_weights = compute_episode_corroboration_weights(store);
+            for item in &mut scored {
+                if item.kind == NodeKind::Episode {
+                    item.score *= 0.60;
+                } else {
+                    let w_ep = ep_weights.get(&item.node_id).copied().unwrap_or(0.0);
+                    let boost = 0.72 + 0.78 * (1.0 - (-0.55 * w_ep).exp());
+                    item.score *= boost;
+                }
+            }
+            scored.sort_by(|a, b| {
+                b.score
+                    .total_cmp(&a.score)
+                    .then_with(|| a.node_id.cmp(&b.node_id))
+            });
+        }
+        if req.recipe == SearchRecipe::MmrDiverse && scored.len() > 2 {
+            apply_mmr_rerank(&self.lexical, &mut scored, req.top_k, 0.68);
+        }
         if let Some(cap) = req.max_per_source
             && cap > 0
         {
@@ -1188,4 +1313,137 @@ fn detect_procedural_intent_from_corpus(
         )
     });
     has_how_bigram || has_action_verb
+}
+
+/// Computes bounded shortest-path hop distances from `focus_id` over active edges matching
+/// `temporal` (`Graphiti`-inspired `node_distance` reranker).
+fn bfs_hop_distances(
+    store: &HypergraphStore,
+    focus_id: NodeId,
+    temporal: TemporalQuery,
+    max_hops: usize,
+) -> BTreeMap<NodeId, usize> {
+    let mut dists = BTreeMap::new();
+    if store.node(focus_id).is_none() {
+        return dists;
+    }
+    dists.insert(focus_id, 0);
+    let mut queue = VecDeque::new();
+    queue.push_back((focus_id, 0_usize));
+
+    while let Some((cur, d)) = queue.pop_front() {
+        if d >= max_hops {
+            continue;
+        }
+        for &eid in store.incident_edges(cur) {
+            let Some(edge) = store.edge(eid) else {
+                continue;
+            };
+            if !edge.temporal.matches(temporal) {
+                continue;
+            }
+            for p in &edge.participants {
+                if p.node != cur && !dists.contains_key(&p.node) {
+                    dists.insert(p.node, d + 1);
+                    queue.push_back((p.node, d + 1));
+                }
+            }
+        }
+    }
+    dists
+}
+
+/// Aggregates cross-episode corroboration weights for every node across persisted `EpisodeRecord`s
+/// and `EdgeKind::EpisodeTrace` hyperedges (`Graphiti`-inspired `episode_mentions` reranker).
+fn compute_episode_corroboration_weights(store: &HypergraphStore) -> BTreeMap<NodeId, f64> {
+    let mut weights: BTreeMap<NodeId, f64> = BTreeMap::new();
+    for ep in store.episodes() {
+        let mut seen_useful = BTreeSet::new();
+        for &nid in &ep.useful_nodes {
+            if seen_useful.insert(nid) {
+                *weights.entry(nid).or_insert(0.0) += 2.0;
+            }
+        }
+        let mut seen_ret = BTreeSet::new();
+        for &nid in &ep.retrieved_nodes {
+            if !seen_useful.contains(&nid) && seen_ret.insert(nid) {
+                *weights.entry(nid).or_insert(0.0) += 0.5;
+            }
+        }
+    }
+    for edge in store.edges() {
+        if edge.kind == crate::model::EdgeKind::EpisodeTrace && edge.temporal.valid_to.is_none() {
+            for p in &edge.participants {
+                if store
+                    .node(p.node)
+                    .is_some_and(|n| n.kind != NodeKind::Episode)
+                {
+                    *weights.entry(p.node).or_insert(0.0) += 0.75;
+                }
+            }
+        }
+    }
+    weights
+}
+
+/// Applies greedy Maximal Marginal Relevance (`MMR`) reranking over the top candidate pool
+/// using the flat contiguous trigram arena to maximize diversity alongside relevance.
+fn apply_mmr_rerank(
+    lexical: &LexicalIndex,
+    scored: &mut Vec<ScoredNode>,
+    top_k: usize,
+    lambda: f64,
+) {
+    let pool_len = scored.len().min(top_k.saturating_mul(3).max(16));
+    let mut pool: Vec<ScoredNode> = scored.drain(..pool_len).collect();
+    let max_score = pool
+        .iter()
+        .map(|s| s.score)
+        .fold(0.0_f64, f64::max)
+        .max(1e-9);
+
+    let mut selected: Vec<ScoredNode> = Vec::with_capacity(pool.len());
+    let mut used = vec![false; pool.len()];
+
+    while selected.len() < top_k.min(pool.len()) {
+        let mut best_idx = None;
+        let mut best_mmr = f64::NEG_INFINITY;
+        for (i, cand) in pool.iter().enumerate() {
+            if used[i] {
+                continue;
+            }
+            let rel = (cand.score / max_score).clamp(0.0, 1.0);
+            let max_sim = selected
+                .iter()
+                .map(|sel| {
+                    match (
+                        lexical.node_trigrams(cand.node_id),
+                        lexical.node_trigrams(sel.node_id),
+                    ) {
+                        (Some(a), Some(b)) => crate::retrieval::lexical::trigram_slice_cosine(a, b),
+                        _ => 0.0,
+                    }
+                })
+                .fold(0.0_f64, f64::max);
+            let mmr = lambda * rel - (1.0 - lambda) * max_sim;
+            if mmr > best_mmr {
+                best_mmr = mmr;
+                best_idx = Some(i);
+            }
+        }
+        let Some(pick) = best_idx else {
+            break;
+        };
+        used[pick] = true;
+        selected.push(pool[pick].clone());
+    }
+
+    // Preserve any unpicked pool items after the MMR-ordered prefix, then re-attach tail.
+    for (i, item) in pool.drain(..).enumerate() {
+        if !used[i] {
+            selected.push(item);
+        }
+    }
+    selected.append(scored);
+    *scored = selected;
 }

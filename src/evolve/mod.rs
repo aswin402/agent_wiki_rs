@@ -5,6 +5,7 @@
 pub mod auto_tune;
 pub mod cognitive_frontier;
 pub mod curator;
+pub mod decisions;
 pub mod distill;
 pub mod dream;
 pub mod drift;
@@ -45,6 +46,10 @@ pub use cognitive_frontier::{
 pub use curator::{
     CurationReport, Playbook, PlaybookBullet, PlaybookDelta, attribute_episode_to_playbook_bullets,
     curate_node_playbook,
+};
+pub use decisions::{
+    CausalDecisionHop, DecisionCausalTrace, DecisionDraft, DecisionOutcome, DecisionRecord,
+    DecisionRegistry, PrecedentHit,
 };
 pub use distill::{
     AnswerLeakReport, CheckKind, DistillConfig, DistillRoundSummary, DistillationReport,
