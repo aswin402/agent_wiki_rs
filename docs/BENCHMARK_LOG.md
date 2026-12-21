@@ -1,6 +1,6 @@
-# Iterative Benchmark Log (`v1` → `v24`)
+# Iterative Benchmark Log (`v1` → `v25`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 33-track Rust benchmark suite (`cargo run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 34-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
@@ -32,6 +32,18 @@ Every architectural decision in `agent_wiki_rs` was verified through a repeatabl
 | **T31: `v0.8.0` `Ragas` + `graphrag-rs` Frontier (Incremental Delta Communities, LRU `SemanticQueryCache`, `ROGRAG` Symbolic+Fallback, Pure-`std` `Ragas` Triad+Agentic, `FileBack` Faithfulness Critic Gate, Synthetic KG Eval Gen)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / 100% Pass** |
 | **T32: `v0.9.0` `LEANN` + `MarkItDown` Frontier (`LEANN` CSR >90% Savings + `.leann`, Two-Level `AQ→EQ` Recompute, Composable `MetadataFilter` + Cache, `MerkleTree` Subtree Pruning, Pure-`std` RFC 1951 `DEFLATE`+Guards, 11-Format `MarkItDown` + Live Sync)** | — | — | — | — | — | — | — | — | — | **Exact (`90.6%` live) / Exact (`4.4%` recomp) / Exact / Exact / Exact / Exact** |
 | **T33: `v0.10.0` `TurboQuant` + `petgraph` + `ast-grep` + `Stack Graphs / Stanzas` Frontier (`TurboQuant` 2/4b+QJL+LUT+Sync, Dom+SPOF+BiDijk+Cycles, `VF2`+`ROGRAG`, `ast-grep` CST+Rel+Fix, Stack Graphs, Stanzas+Sync)** | — | — | — | — | — | — | — | — | — | **Exact (`6.1–9.9×` live) / Exact / Exact / Exact / Exact / Exact** |
+| **T34: `v0.11.0` `Signet` Crypto Governance + `Skill-Distill` + Write-Time Privacy Redaction + Diversity Cap + Chronological `timeline`** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact (`3/3`) / Exact / Exact / Exact** |
+
+## v24 → v25 (`v0.10.0` → `v0.11.0`): `Signet` Governance + `Skill-Distill` + Privacy + Diversity + `timeline` (Track 34)
+
+Synthesized 6 zero-dependency, pure-`std` trust, distillation, privacy, and navigation capabilities from `therandomsecurityguy/signet`, `sybil-solutions/skill-distill`, and `rohitg00/agentmemory`, verified across **34/34 tracks** (`25K`-node search p50 **`0.98 ms`**, `Int8` HNSW `36.0 µs` / `10.0×`, `RaBitQ-4bit` HNSW `36.0 µs`, `112/112` unit & integration tests, 0 warnings) and live self-dogfooding on the full `129`-file, `1,668`-node `agent_wiki_rs` repository (`AgentShield PASS (clean)`):
+
+- **Pure-`std` Cryptographic Trust Core (`src/io/crypto_log.rs`):** Exact FIPS 180-4 SHA-256, RFC 2104 HMAC-SHA256, RFC 8785 JCS deterministic canonical JSON, and RFC 6962 Binary Merkle `TransparencyLog` with $O(\log N)$ inclusion proofs, `SUBPROOF` append-only consistency proofs, HMAC witness checkpoints, and split-view tamper rejection across sizes `1..=13`.
+- **`Signet` Graph-First Skill Governance (`src/evolve/governance.rs`):** Durable logical IDs vs immutable `SkillPublicationEnvelope`s, declarative `SHACL`-style `GraphShapePolicy` (rejecting ungrounded or missing-`## Verification` skills), W3C `PROV-O` `ProvBundle` lineage, live tamper detection via `verify_publication`, and instant `Revoked` kill-switch cascades archiving nodes and excluding them from retrieval.
+- **`Skill-Distill` Teacher → Student Distillation (`src/evolve/distill.rs`):** `ReferenceSession` extraction, Self-Validating Reference Check Gate (discarding broken checks failing on the teacher reference), word 5-gram No-Leaked-Answers Guard, First-Divergence trace diffing + automated `"avoid X; instead run Y"` pitfall patching, and $k$-of-$n$ (`3/3`) clean-room convergence loop.
+- **Write-Time Privacy & Secret Redaction (`src/evolve/privacy.rs`):** Strips `<private>...</private>` blocks and auto-scrubs PEM private keys, DB connection passwords, JWT/`Bearer` tokens, and vendor API keys (`sk-`, `ghp_`, `AKIA`, `AIza`, `xoxb-`) BEFORE persistence (`retain_sanitized`, `redact`).
+- **Per-Source / Per-Session Diversity Caps (`src/retrieval/cognitive.rs`, `src/retrieval/session_search.rs`):** Cache-isolated `QueryRequest::max_per_source` and `SessionSearchConfig::max_per_session` preventing verbose single-session crowding across top-$k$.
+- **Chronological `timeline` Navigation (`src/retrieval/timeline.rs`):** Completes the 3-step progressive MCP workflow (`wiki_search` → `wiki_timeline` → `wiki_inspect`/`wiki_pack`) over `NextPassage` chains and `tx_from` timestamps with strict RBAC ACL and TTL enforcement.
 
 ## v23 → v24 (`v0.9.0` → `v0.10.0`): `TurboQuant` + `petgraph` + `ast-grep` + `Stack Graphs` Frontier (Track 33)
 

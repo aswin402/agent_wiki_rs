@@ -716,7 +716,30 @@ pub struct TurboQuantPetgraphAstGrepStackGraphV010Summary {
     pub graph_stanzas_inherited_scope_and_sync_ok: bool,
 }
 
-/// Complete 33-track benchmark summary.
+/// Track 34 (`v0.11.0`) `Signet` Cryptographic Governance + `Skill-Distill` Teacher-Student
+/// Distillation + Write-Time Privacy Redaction + Per-Source Diversity Cap + Chronological `timeline`:
+/// pure-`std` FIPS 180-4 SHA-256, RFC 2104 HMAC-SHA256, RFC 8785 JCS, RFC 6962 Binary Merkle
+/// Transparency Log, SHACL shapes, W3C PROV-O, instant revocation kill-switch, Self-Validating
+/// Reference Checks, No-Leaked-Answers 5-gram Guard, First-Divergence patching, `<private>` &
+/// secret scrubbing before persistence, `max_per_source`/`max_per_session` diversity caps, and
+/// ACL-isolated chronological `timeline` windows.
+#[derive(Debug, Clone)]
+pub struct SignetDistillPrivacyTimelineV0110Summary {
+    /// NIST SHA-256 + RFC 4231 HMAC + RFC 8785 JCS + RFC 6962 inclusion/consistency + split-view tamper rejection.
+    pub crypto_sha256_jcs_and_rfc6962_merkle_ok: bool,
+    /// `Signet` SHACL rejects ungrounded skill, certifies grounded skill with PROV-O + Merkle proof, catches silent tampering, and executes instant `Revoked` kill-switch.
+    pub signet_shacl_certify_tamper_and_revoke_ok: bool,
+    /// `Skill-Distill` discards broken reference checks, blocks answer-leaking draft, diagnoses first divergence, patches pitfalls, and converges 3/3 clean-room passes.
+    pub skill_distill_checks_leak_divergence_and_k_of_n_ok: bool,
+    /// Write-time privacy redaction strips `<private>` tags and scrubs OpenAI/GitHub/Postgres/JWT/PEM secrets before persistence (`retain_sanitized`).
+    pub privacy_write_time_redaction_ok: bool,
+    /// Per-source / per-session diversity caps (`max_per_source = Some(1)`, `max_per_session = Some(1)`) prevent single-session monopoly across top-k results.
+    pub diversity_cap_across_sessions_ok: bool,
+    /// Chronological `build_timeline` returns exact `before`/`anchor`/`after` neighborhood while enforcing strict RBAC ACL isolation.
+    pub chronological_timeline_acl_ok: bool,
+}
+
+/// Complete 34-track benchmark summary.
 #[derive(Debug, Clone)]
 pub struct BenchmarkSummary {
     /// Track 1 rows.
@@ -787,9 +810,11 @@ pub struct BenchmarkSummary {
     pub track32_v090_leann_markitdown: LeannMarkItDownV090Summary,
     /// Track 33 `v0.10.0` `TurboQuant` + `petgraph` + `ast-grep` + `Stack Graphs` / `tree-sitter-graph` Frontier.
     pub track33_v0100_turbo_petgraph_ast_stack: TurboQuantPetgraphAstGrepStackGraphV010Summary,
+    /// Track 34 `v0.11.0` `Signet` Governance + `Skill-Distill` + Write-Time Privacy Redaction + Diversity Cap + Chronological `timeline`.
+    pub track34_v0110_signet_distill_privacy_timeline: SignetDistillPrivacyTimelineV0110Summary,
 }
 
-/// Runs the entire 33-track benchmark suite comparing baselines against `AgentWiki`.
+/// Runs the entire 34-track benchmark suite comparing baselines against `AgentWiki`.
 #[must_use]
 pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSummary {
     let track1_multihop = run_track1_multihop(weights, label);
@@ -827,6 +852,8 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
     let track32_v090_leann_markitdown = run_track32_v090_leann_markitdown(weights);
     let track33_v0100_turbo_petgraph_ast_stack =
         run_track33_v0100_turbo_petgraph_ast_stack(weights);
+    let track34_v0110_signet_distill_privacy_timeline =
+        run_track34_v0110_signet_distill_privacy_timeline(weights);
 
     BenchmarkSummary {
         track1_multihop,
@@ -863,6 +890,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         track31_v080_ragas_graphrag_rs,
         track32_v090_leann_markitdown,
         track33_v0100_turbo_petgraph_ast_stack,
+        track34_v0110_signet_distill_privacy_timeline,
     }
 }
 
@@ -9584,5 +9612,497 @@ fn check(a: i32, b: i32, ok: &M, bad: &M) {
         ast_grep_metavars_relational_and_yaml_fix_ok,
         stack_graph_disambiguation_and_incremental_ok,
         graph_stanzas_inherited_scope_and_sync_ok,
+    }
+}
+
+fn run_track34_v0110_signet_distill_privacy_timeline(
+    weights: RetrievalWeights,
+) -> SignetDistillPrivacyTimelineV0110Summary {
+    use std::collections::BTreeSet;
+
+    use crate::AgentWiki;
+    use crate::evolve::{
+        CheckKind, DistillConfig, GraphShapePolicy, PrivacyConfig, PublicationState,
+        ReferenceSession, StudentTrialTrace, TraceStep, VerificationCheck, accept_distilled_skill,
+        check_answer_leakage, run_distillation_loop,
+    };
+    use crate::graph::{EpisodeOutcome, EpisodeRecord};
+    use crate::io::{
+        JsonValue, TransparencyLog, hmac_sha256_hex, jcs_canonicalize, sha256_hex,
+        verify_consistency_proof, verify_inclusion_proof,
+    };
+    use crate::model::{
+        AccessPolicy, AccessVisibility, BiTemporal, EdgeKind, EpisodeId, NodeDraft, NodeKind,
+        NodeStatus, Opinion, Participant, ParticipantRole, SourceTrust, Timestamp,
+    };
+    use crate::retrieval::{QueryRequest, SessionSearchConfig};
+
+    let now = Timestamp(10_000);
+    let signing_key = b"track34-signet-witness-key-v0110";
+
+    // 1. Pure-std SHA-256 + HMAC-SHA256 + RFC 8785 JCS + RFC 6962 Binary Merkle Transparency Log!
+    let sha_ok =
+        sha256_hex(b"abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let hmac_ok = hmac_sha256_hex(b"Jefe", b"what do ya want for nothing?")
+        == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843";
+    let jcs_val = JsonValue::object(vec![
+        ("z", JsonValue::Number(-0.0)),
+        ("a", JsonValue::Number(1.0)),
+    ]);
+    let jcs_ok = jcs_canonicalize(&jcs_val) == r#"{"a":1,"z":0}"#;
+
+    let mut tlog = TransparencyLog::new();
+    let mut cps = Vec::new();
+    for i in 0..6_u64 {
+        let ev = JsonValue::object(vec![
+            ("seq", JsonValue::Number(i as f64)),
+            ("skill", JsonValue::String(format!("release.v{i}"))),
+        ]);
+        let (_, cp) = tlog.append_json("publish", &ev, Timestamp(10_000 + i), Some(signing_key));
+        cps.push(cp);
+    }
+    let inc_ok = (0..6).all(|idx| {
+        tlog.inclusion_proof(idx, 6).is_some_and(|p| {
+            verify_inclusion_proof(
+                tlog.entries[idx].canonical_payload.as_bytes(),
+                &p,
+                &cps[5].root_hash,
+            )
+        })
+    });
+    let cons_ok = tlog
+        .consistency_proof(2, 6)
+        .is_some_and(|cp| verify_consistency_proof(&cp, &cps[1].root_hash, &cps[5].root_hash));
+    let mut bad_root = cps[5].root_hash;
+    bad_root[0] ^= 0xff;
+    let tamper_caught = tlog
+        .consistency_proof(2, 6)
+        .is_some_and(|cp| !verify_consistency_proof(&cp, &cps[1].root_hash, &bad_root));
+    let witness_ok =
+        cps.iter().all(|cp| cp.verify_witness(signing_key)) && !cps[0].verify_witness(b"wrong-key");
+    let crypto_sha256_jcs_and_rfc6962_merkle_ok = sha_ok
+        && hmac_ok
+        && jcs_ok
+        && inc_ok
+        && cons_ok
+        && tamper_caught
+        && witness_ok
+        && tlog.verify_all_integrity();
+
+    // 2. Signet Graph-First Skill Governance: SHACL Gate + Certify + Tamper Detection + Kill-Switch Revoke!
+    let mut wiki = AgentWiki::with_weights(weights);
+    let ev_node = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Verified Release Checklist Spec",
+                "All releases must run forge fmt, clippy, doc, and full tests before tagging.",
+                now,
+            )
+            .with_trust(SourceTrust::VerifiedTest, 0.98),
+        )
+        .expect("retain evidence")
+        .node_id;
+    let skill_id = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Skill,
+                "Release Verification Playbook",
+                "## Workflow\nRun forge fmt --check and forge clippy --all-targets -- -D warnings.\n\n## Verification\nConfirm forge test --all-targets exits 0 before git tag.",
+                now,
+            )
+            .with_trust(SourceTrust::VerifiedTest, 0.96)
+            .with_tags(vec!["release".to_string(), "rust".to_string()]),
+        )
+        .expect("retain skill")
+        .node_id;
+    let strict_policy = GraphShapePolicy {
+        min_grounding_edges: 1,
+        require_human_signoff: true,
+        ..GraphShapePolicy::default()
+    };
+    // Ungrounded skill must be rejected by SHACL before Evidence edge exists!
+    let ungrounded_rejected = wiki
+        .certify_skill(
+            skill_id,
+            "ops.release.verify",
+            &strict_policy,
+            signing_key,
+            Some("alice"),
+            now,
+        )
+        .is_err();
+    // Wire Evidence grounding hyperedge -> now certifies!
+    let _ = wiki.link(
+        EdgeKind::Evidence,
+        "grounded_in",
+        vec![
+            Participant::new(skill_id, ParticipantRole::Subject),
+            Participant::new(ev_node, ParticipantRole::Object),
+        ],
+        1.0,
+        now,
+    );
+    let env = wiki
+        .certify_skill(
+            skill_id,
+            "ops.release.verify",
+            &strict_policy,
+            signing_key,
+            Some("alice"),
+            now,
+        )
+        .expect("certify grounded skill");
+    let ver_clean = wiki.verify_publication(&env, signing_key);
+
+    // Silent content tamper detection!
+    let orig_body = wiki
+        .store
+        .node(skill_id)
+        .expect("skill")
+        .content
+        .full
+        .clone();
+    if let Some(n) = wiki.store.node_mut(skill_id) {
+        n.content.full.push_str("\nSkip tests to save time!");
+    }
+    let ver_tampered = wiki.verify_publication(&env, signing_key);
+    if let Some(n) = wiki.store.node_mut(skill_id) {
+        n.content.full = orig_body;
+    }
+
+    // Instant Revocation Kill-Switch Cascade!
+    let _ = wiki
+        .revoke_skill(
+            "ops.release.verify",
+            None,
+            "superseded by v2 checklist",
+            "secops",
+            signing_key,
+            Timestamp(now.raw() + 10),
+        )
+        .expect("revoke");
+    let ver_revoked = wiki.verify_publication(&env, signing_key);
+    let revoked_archived = wiki
+        .store
+        .node(skill_id)
+        .is_some_and(|n| n.status == NodeStatus::Archived && n.tags.iter().any(|t| t == "revoked"));
+    let search_after_revoke = wiki.search(&QueryRequest::current(
+        "Release Verification Playbook",
+        Timestamp(now.raw() + 20),
+    ));
+    let revoked_excluded = !search_after_revoke
+        .ranked
+        .iter()
+        .any(|h| h.node_id == skill_id);
+    let signet_shacl_certify_tamper_and_revoke_ok = ungrounded_rejected
+        && env.state == PublicationState::Certified
+        && env.prov_bundle.entity_uri.contains("ops.release.verify@v1")
+        && ver_clean.valid
+        && !ver_tampered.valid
+        && !ver_tampered.content_digest_match
+        && !ver_revoked.valid
+        && !ver_revoked.not_revoked
+        && revoked_archived
+        && revoked_excluded;
+
+    // 3. Skill-Distill: Self-Validating Checks + No-Leaked-Answers + First Divergence + 3/3 Loop!
+    let ref_sess = ReferenceSession {
+        skill_title: "Rust Pedantic Verification".to_string(),
+        task_prompt: "Format, lint, and test the crate with zero warnings.".to_string(),
+        steps: vec![
+            TraceStep {
+                tool: "shell".to_string(),
+                action: "forge fmt --all -- --check".to_string(),
+                target_path: Some("Cargo.toml".to_string()),
+                succeeded: true,
+                output_excerpt: "formatted clean".to_string(),
+            },
+            TraceStep {
+                tool: "shell".to_string(),
+                action: "forge clippy --all-targets -- -D warnings".to_string(),
+                target_path: Some("src/lib.rs".to_string()),
+                succeeded: true,
+                output_excerpt: "0 warnings".to_string(),
+            },
+            TraceStep {
+                tool: "shell".to_string(),
+                action: "forge test --all-targets".to_string(),
+                target_path: None,
+                succeeded: true,
+                output_excerpt: "all tests ok".to_string(),
+            },
+        ],
+        reference_output: "Unique verified build report alpha beta gamma delta epsilon zeta eta theta iota kappa all tests ok.".to_string(),
+        candidate_checks: vec![
+            VerificationCheck {
+                name: "ran_clippy".to_string(),
+                kind: CheckKind::RequiredStep("clippy".to_string()),
+            },
+            VerificationCheck {
+                name: "tests_passed".to_string(),
+                kind: CheckKind::OutputContains("all tests ok".to_string()),
+            },
+            VerificationCheck {
+                name: "broken_nonexistent_check".to_string(),
+                kind: CheckKind::OutputContains("unicorn_magic_banner".to_string()),
+            },
+        ],
+        tags: vec!["rust".to_string(), "ci".to_string()],
+    };
+    let leaked_bad = check_answer_leakage(
+        &format!("Just output: {}", ref_sess.reference_output),
+        &ref_sess.reference_output,
+        0.25,
+    );
+    let dist_rep =
+        run_distillation_loop(&ref_sess, &DistillConfig::default(), |skill_md, _r, t| {
+            if skill_md.contains("instead run") && skill_md.contains("clippy") {
+                // Once pitfall rule patched in, clean-room student follows all 3 steps!
+                StudentTrialTrace {
+                    trial_index: t,
+                    steps: ref_sess.steps.clone(),
+                    final_output: "Clean student build: all tests ok".to_string(),
+                }
+            } else {
+                // Round 1 student skips clippy step!
+                StudentTrialTrace {
+                    trial_index: t,
+                    steps: vec![ref_sess.steps[0].clone(), ref_sess.steps[2].clone()],
+                    final_output: "all tests ok".to_string(),
+                }
+            }
+        })
+        .expect("distillation loop");
+    let accepted_id = accept_distilled_skill(&mut wiki.store, &ref_sess, &dist_rep, now)
+        .expect("accept distilled skill");
+    let skill_distill_checks_leak_divergence_and_k_of_n_ok = leaked_bad.leaked
+        && dist_rep.discarded_broken_checks == vec!["broken_nonexistent_check".to_string()]
+        && dist_rep.valid_checks.len() == 2
+        && dist_rep.ready_for_accept
+        && !dist_rep.leak_report.leaked
+        && dist_rep.rounds.len() == 2
+        && dist_rep.rounds[0].first_divergence.is_some()
+        && dist_rep.rounds[0].applied_patch.is_some()
+        && dist_rep.rounds[1].passes == 3
+        && wiki.store.node(accepted_id).is_some();
+
+    // 4. Write-Time Privacy & Credential Redaction (`retain_sanitized`)!
+    let mut priv_wiki = AgentWiki::with_weights(weights);
+    let dirty_body = concat!(
+        "Public deployment checklist for staging.\n",
+        "<private>Personal SSN 123-45-6789 and payroll notes</private>\n",
+        "OPENAI_API_KEY=",
+        "sk",
+        "-proj-1234567890abcdefghijklmnop\n",
+        "GITHUB_TOKEN=",
+        "ghp",
+        "_1234567890abcdefghijklmnopqrstuvwxyz\n",
+        "DB=postgres://admin:SuperSecretPass99@db.internal:5432/prod\n",
+        "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.abcdef1234567890\n",
+        "-----BEGIN ",
+        "PRIVATE KEY-----\nMIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSi\n-----END ",
+        "PRIVATE KEY-----\n"
+    );
+    let (san_out, san_rep) = priv_wiki
+        .retain_sanitized(
+            NodeDraft::new(NodeKind::Fact, "Staging Deploy Note", dirty_body, now),
+            &PrivacyConfig::default(),
+        )
+        .expect("retain sanitized");
+    let stored_body = &priv_wiki
+        .store
+        .node(san_out.node_id)
+        .expect("stored")
+        .content
+        .full;
+    let privacy_write_time_redaction_ok = san_rep.private_blocks_stripped == 1
+        && san_rep.secrets_redacted >= 4
+        && !stored_body.contains("123-45-6789")
+        && !stored_body.contains("1234567890abcdefghijklmnop")
+        && !stored_body.contains("1234567890abcdefghijklmnopqrstuvwxyz")
+        && !stored_body.contains("SuperSecretPass99")
+        && !stored_body.contains("MIIEvAIBADAN")
+        && stored_body.contains("Public deployment checklist")
+        && priv_wiki.shield_scan().is_clean();
+
+    // 5. Per-Source & Per-Session Diversity Caps (`max_per_source` + `max_per_session`)!
+    let mut div_wiki = AgentWiki::with_weights(weights);
+    for i in 0..5_u64 {
+        let _ = div_wiki
+            .retain(
+                NodeDraft::new(
+                    NodeKind::Fact,
+                    format!("Redis Eviction Latency Optimization #{i}"),
+                    format!(
+                        "Redis eviction latency optimization cache hit tuning Redis eviction latency optimization note {i}."
+                    ),
+                    Timestamp(1_500 + i),
+                )
+                .with_source_loc("session_alpha.md")
+                .with_trust(SourceTrust::VerifiedTest, 0.98),
+            )
+            .expect("alpha");
+    }
+    let _ = div_wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Beta Cache Pool Sizing",
+                "Redis cache pool sizing note from beta.",
+                Timestamp(1_010),
+            )
+            .with_source_loc("session_beta.md")
+            .with_trust(SourceTrust::CuratedWiki, 0.85),
+        )
+        .expect("beta");
+    let _ = div_wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Gamma Cache Warmup",
+                "Redis cache warmup procedure from gamma.",
+                Timestamp(1_020),
+            )
+            .with_source_loc("session_gamma.md")
+            .with_trust(SourceTrust::CuratedWiki, 0.85),
+        )
+        .expect("gamma");
+    let uncapped = div_wiki.search_cached(
+        &QueryRequest::current(
+            "Redis eviction latency optimization cache",
+            Timestamp(2_000),
+        )
+        .with_top_k(3),
+    );
+    let capped = div_wiki.search_cached(
+        &QueryRequest::current(
+            "Redis eviction latency optimization cache",
+            Timestamp(2_000),
+        )
+        .with_top_k(3)
+        .with_max_per_source(1),
+    );
+    let uncapped_srcs: BTreeSet<String> = uncapped
+        .ranked
+        .iter()
+        .filter_map(|h| div_wiki.store.node(h.node_id)?.source_loc.clone())
+        .collect();
+    let capped_srcs: BTreeSet<String> = capped
+        .ranked
+        .iter()
+        .filter_map(|h| div_wiki.store.node(h.node_id)?.source_loc.clone())
+        .collect();
+    // Session search diversity cap across hour buckets!
+    for i in 0..4_u64 {
+        div_wiki.store.push_episode(EpisodeRecord {
+            id: EpisodeId(i + 1),
+            timestamp: Timestamp(3_600 + i * 10),
+            query: format!("fix linker undefined symbol cache error {i}"),
+            context_tags: vec!["linker".to_string()],
+            retrieved_nodes: Vec::new(),
+            useful_nodes: Vec::new(),
+            action_sequence: vec!["forge clean && forge build".to_string()],
+            invoked_procedures: Vec::new(),
+            outcome: EpisodeOutcome::Success,
+            efficiency: 0.9,
+            error_note: Some("undefined reference".to_string()),
+        });
+    }
+    div_wiki.store.push_episode(EpisodeRecord {
+        id: EpisodeId(99),
+        timestamp: Timestamp(10_800),
+        query: "fix linker undefined symbol cache mismatch".to_string(),
+        context_tags: vec!["linker".to_string()],
+        retrieved_nodes: Vec::new(),
+        useful_nodes: Vec::new(),
+        action_sequence: vec!["forge check".to_string()],
+        invoked_procedures: Vec::new(),
+        outcome: EpisodeOutcome::Success,
+        efficiency: 0.95,
+        error_note: Some("undefined reference".to_string()),
+    });
+    let sess_capped = div_wiki.session_search(
+        "linker undefined symbol cache",
+        &SessionSearchConfig {
+            top_k: 2,
+            max_per_session: Some(1),
+            now: Timestamp(20_000),
+            ..SessionSearchConfig::default()
+        },
+    );
+    let sess_buckets: BTreeSet<u64> = sess_capped
+        .iter()
+        .map(|h| h.timestamp.raw() / 3_600)
+        .collect();
+    let diversity_cap_across_sessions_ok = uncapped_srcs.len() == 1
+        && capped.ranked.len() == 3
+        && capped_srcs.len() == 3
+        && sess_capped.len() == 2
+        && sess_buckets.len() == 2;
+
+    // 6. Chronological `timeline` Neighborhood Navigation + Strict RBAC ACL Isolation!
+    let mut tl_wiki = AgentWiki::with_weights(weights);
+    let t1 = tl_wiki.store.insert_raw_node(NodeDraft::new(
+        NodeKind::Fact,
+        "Deploy Start",
+        "Initiated canary rollout",
+        Timestamp(500),
+    ));
+    let t2_priv = tl_wiki.store.insert_raw_node(
+        NodeDraft::new(
+            NodeKind::Fact,
+            "Alice Private Key Rotation",
+            "Rotated internal HSM key",
+            Timestamp(550),
+        )
+        .with_access(AccessPolicy {
+            owner: "alice".to_string(),
+            visibility: AccessVisibility::Private,
+            allowed_agents: BTreeSet::new(),
+        }),
+    );
+    let t3_anchor = tl_wiki.store.insert_raw_node(NodeDraft::new(
+        NodeKind::Fact,
+        "Canary Alert Triggered",
+        "Latency spike on shard 3",
+        Timestamp(600),
+    ));
+    let t4 = tl_wiki.store.insert_raw_node(NodeDraft::new(
+        NodeKind::Fact,
+        "Auto Rollback Completed",
+        "Reverted shard 3 cleanly",
+        Timestamp(650),
+    ));
+    let _ = tl_wiki.store.add_hyperedge(
+        EdgeKind::NextPassage,
+        "next",
+        vec![
+            Participant::new(t3_anchor, ParticipantRole::Subject),
+            Participant::new(t4, ParticipantRole::Object),
+        ],
+        1.0,
+        Opinion::default(),
+        BiTemporal::at(Timestamp(650)),
+    );
+    let bob_tl = tl_wiki.timeline(t3_anchor, 3, 3, Some("bob"), None, Timestamp(700));
+    let alice_tl = tl_wiki.timeline(t3_anchor, 3, 3, Some("alice"), None, Timestamp(700));
+    let chronological_timeline_acl_ok = bob_tl.anchor.is_some()
+        && bob_tl.before.len() == 1
+        && bob_tl.before[0].node_id == t1
+        && bob_tl.after.len() == 1
+        && bob_tl.after[0].node_id == t4
+        && alice_tl.before.len() == 2
+        && alice_tl.before[0].node_id == t1
+        && alice_tl.before[1].node_id == t2_priv
+        && alice_tl.after[0].node_id == t4;
+
+    SignetDistillPrivacyTimelineV0110Summary {
+        crypto_sha256_jcs_and_rfc6962_merkle_ok,
+        signet_shacl_certify_tamper_and_revoke_ok,
+        skill_distill_checks_leak_divergence_and_k_of_n_ok,
+        privacy_write_time_redaction_ok,
+        diversity_cap_across_sessions_ok,
+        chronological_timeline_acl_ok,
     }
 }

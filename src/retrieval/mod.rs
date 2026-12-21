@@ -19,6 +19,7 @@ pub mod query_cache;
 pub mod semantic;
 pub mod session_search;
 pub mod subgraph;
+pub mod timeline;
 pub mod tokenizer;
 pub mod turboquant;
 pub mod vector_index;
@@ -64,6 +65,7 @@ pub use session_search::{
 pub use subgraph::{
     RelationalPath, SubgraphConfig, SubgraphExtraction, TypedEdgeHop, extract_pcst_and_paths,
 };
+pub use timeline::{TimelineEntry, TimelineWindow, build_timeline};
 pub use turboquant::{
     TurboBitWidth, TurboQuantConfig, TurboQuantIndex, TurboQuantStats, TurboSyncReport,
 };

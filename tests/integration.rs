@@ -590,6 +590,15 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert!(t33.ast_grep_metavars_relational_and_yaml_fix_ok);
     assert!(t33.stack_graph_disambiguation_and_incremental_ok);
     assert!(t33.graph_stanzas_inherited_scope_and_sync_ok);
+
+    // Track 34: v0.11.0 Signet Crypto Governance, Skill-Distill, Privacy Redaction, Diversity & Timeline.
+    let t34 = &summary.track34_v0110_signet_distill_privacy_timeline;
+    assert!(t34.crypto_sha256_jcs_and_rfc6962_merkle_ok);
+    assert!(t34.signet_shacl_certify_tamper_and_revoke_ok);
+    assert!(t34.skill_distill_checks_leak_divergence_and_k_of_n_ok);
+    assert!(t34.privacy_write_time_redaction_ok);
+    assert!(t34.diversity_cap_across_sessions_ok);
+    assert!(t34.chronological_timeline_acl_ok);
 }
 
 #[test]
@@ -2325,4 +2334,153 @@ fn v0100_end_to_end_turboquant_petgraph_vf2_ast_grep_stack_graph_stanzas_and_web
     assert_eq!(refs[0].caller_scope, "boot_gateway");
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v0110_end_to_end_signet_distill_privacy_diversity_timeline_and_web_api() {
+    use agent_wiki_rs::evolve::{GraphShapePolicy, PrivacyConfig, PublicationState};
+    use agent_wiki_rs::io::handle_http_request;
+    use agent_wiki_rs::model::{EdgeKind, Participant, ParticipantRole};
+
+    let now = Timestamp(6_000);
+    let key = b"e2e-v0110-signing-key";
+    let mut wiki = AgentWiki::new();
+
+    // 1. Write-time privacy redaction before persistence (`retain_sanitized`).
+    let (ev_out, ev_san) = wiki
+        .retain_sanitized(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Audit Spec Evidence",
+                concat!(
+                    "Run verification suite. <private>secret salary 500k</private> token=",
+                    "ghp",
+                    "_1234567890abcdefghijklmnopqrstuvwxyz"
+                ),
+                Timestamp(5_900),
+            )
+            .with_source_loc("spec_a.md")
+            .with_trust(SourceTrust::VerifiedTest, 0.98),
+            &PrivacyConfig::default(),
+        )
+        .expect("retain sanitized evidence");
+    assert_eq!(ev_san.private_blocks_stripped, 1);
+    assert!(ev_san.secrets_redacted >= 1);
+    assert!(wiki.shield_scan().is_clean());
+
+    // 2. Grounded skill certification -> Web `/api/governance` + `/api/transparency-log` + tamper + revoke!
+    let sk_id = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Skill,
+                "Zero-Dep Release Verification",
+                "## Steps\nExecute forge fmt and forge clippy --all-targets -- -D warnings.\n\n## Verification\nConfirm forge test passes with zero failures.",
+                now,
+            )
+            .with_source_loc("spec_b.md")
+            .with_trust(SourceTrust::VerifiedTest, 0.96)
+            .with_tags(vec!["rust".to_string(), "release".to_string()]),
+        )
+        .expect("retain skill")
+        .node_id;
+    let _ = wiki.link(
+        EdgeKind::Evidence,
+        "grounded_in",
+        vec![
+            Participant::new(sk_id, ParticipantRole::Subject),
+            Participant::new(ev_out.node_id, ParticipantRole::Object),
+        ],
+        1.0,
+        now,
+    );
+    let policy = GraphShapePolicy {
+        min_grounding_edges: 1,
+        require_human_signoff: true,
+        ..GraphShapePolicy::default()
+    };
+    let env = wiki
+        .certify_skill(
+            sk_id,
+            "rust.release.verify",
+            &policy,
+            key,
+            Some("maintainer"),
+            now,
+        )
+        .expect("certify");
+    assert_eq!(env.state, PublicationState::Certified);
+    assert!(wiki.verify_publication(&env, key).valid);
+
+    let gov_resp = handle_http_request(
+        &mut wiki,
+        "GET",
+        &format!("/api/governance?node=n{}&reviewer=maintainer", sk_id.raw()),
+        now,
+    );
+    assert_eq!(gov_resp.status, 200);
+    assert!(gov_resp.body.contains("\"certified_eligible\":true"));
+
+    let tlog_resp = handle_http_request(&mut wiki, "GET", "/api/transparency-log", now);
+    assert_eq!(tlog_resp.status, 200);
+    assert!(tlog_resp.body.contains("\"tree_size\":1"));
+    assert!(tlog_resp.body.contains("\"integrity_ok\":true"));
+
+    // 3. Web `/api/redact` & `/api/timeline` & `/api/search?max_per_source=1`!
+    let redact_resp = handle_http_request(
+        &mut wiki,
+        "GET",
+        concat!(
+            "/api/redact?text=Hello+%3Cprivate%3Ehidden%3C%2Fprivate%3E+",
+            "sk",
+            "-proj-1234567890abcdefghijklmnop"
+        ),
+        now,
+    );
+    assert_eq!(redact_resp.status, 200);
+    assert!(redact_resp.body.contains("\"private_blocks_stripped\":1"));
+    assert!(!redact_resp.body.contains("hidden"));
+    assert!(!redact_resp.body.contains("1234567890abcdefghijklmnop"));
+
+    let after_id = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Post Release Verification",
+                "Published tag v0.11.0 cleanly.",
+                Timestamp(6_100),
+            )
+            .with_source_loc("spec_c.md"),
+        )
+        .expect("after")
+        .node_id;
+
+    let tl_resp = handle_http_request(
+        &mut wiki,
+        "GET",
+        &format!("/api/timeline?anchor=n{}&before=2&after=2", sk_id.raw()),
+        Timestamp(6_200),
+    );
+    assert_eq!(tl_resp.status, 200);
+    assert!(tl_resp.body.contains("Audit Spec Evidence"));
+    assert!(tl_resp.body.contains("Post Release Verification"));
+    assert_eq!(
+        wiki.timeline(sk_id, 2, 2, None, None, Timestamp(6_200))
+            .after[0]
+            .node_id,
+        after_id
+    );
+
+    // 4. Instant revocation kill-switch archives skill & increments transparency log!
+    let rev_leaf = wiki
+        .revoke_skill(
+            "rust.release.verify",
+            None,
+            "replaced",
+            "secops",
+            key,
+            Timestamp(6_300),
+        )
+        .expect("revoke");
+    assert_eq!(rev_leaf, 1);
+    assert!(!wiki.verify_publication(&env, key).valid);
 }

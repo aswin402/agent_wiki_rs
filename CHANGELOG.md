@@ -6,6 +6,35 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.11.0] - 2026-12-21
+
+Major **`Signet` Cryptographic Governance + `Skill-Distill` + Write-Time Privacy Redaction + Diversity Cap + Chronological `timeline` Release** — bringing **6 zero-dependency, pure-`std` cryptographic trust, behavioral skill-distillation, privacy, and progressive-navigation capabilities** inspired by [`therandomsecurityguy/signet`](https://github.com/therandomsecurityguy/signet), [`sybil-solutions/skill-distill`](https://github.com/sybil-solutions/skill-distill), and [`rohitg00/agentmemory`](https://github.com/rohitg00/agentmemory) into `agent_wiki_rs`, expanding the MCP server to **62 tools**, adding **6 new CLI commands** (`certify`, `revoke`, `audit-log`, `distill`, `redact`, `timeline` + `retain --sanitize` / `search --max-per-source`) and **4 new Web API endpoints** (`/api/timeline`, `/api/governance`, `/api/transparency-log`, `/api/redact`), and shipping **Track 34** across **112 unit & integration tests** (`34/34` tracks green, 0 external crates, `#![forbid(unsafe_code)]`, **0.98 ms** p50 search at 25,000 nodes).
+
+### ✨ New `v0.11.0` Capabilities
+
+- **Pure-`std` Cryptographic Trust Core (`src/io/crypto_log.rs`, CLI `audit-log`, MCP `wiki_transparency_log`, Web `/api/transparency-log`)**
+  - Exact **FIPS 180-4 SHA-256**, **RFC 2104 HMAC-SHA256** (with constant-time digest equality), and **RFC 8785 JCS** deterministic JSON canonicalization (UTF-16 code-unit key ordering + `-0.0` normalization) verified against NIST & RFC 4231 test vectors.
+  - **RFC 6962 Binary Merkle `TransparencyLog`** with domain-separated leaf (`0x00`) and interior (`0x01`) hashes, $O(\log N)$ inclusion proofs, append-only consistency proofs (`SUBPROOF`), HMAC witness checkpoints, and split-view/tamper detection (exhaustively verified across all tree sizes `1..=13`).
+- **`Signet` Graph-First Skill Governance, SHACL Validation & W3C `PROV-O` (`src/evolve/governance.rs`, `src/lib.rs`, CLI `certify` / `revoke`, MCP `wiki_certify` / `wiki_revoke`, Web `/api/governance`)**
+  - Separates durable logical skill identities (`ops.release.verify`) from immutable versioned `SkillPublicationEnvelope`s across the formal lifecycle (`Draft → Validated → Published → Certified → Deprecated → Revoked → Archived`).
+  - Declarative `SHACL`-style `GraphShapePolicy` gating (`NodeKind`, Subjective Logic trust floor, zero `AgentShield` findings, grounding hyperedge count, required sections such as `## Verification`, forbidden tags, and human sign-off), W3C `PROV-O` `ProvBundle` lineage, cryptographic `verify_publication` (catching silent content edits), and **instant `Revoked` kill-switch cascade** archiving/tagging nodes and excluding them from retrieval immediately.
+- **`Skill-Distill` Teacher → Student Behavioral Distillation Engine (`src/evolve/distill.rs`, CLI `distill`, MCP `wiki_distill`)**
+  - `ReferenceSession` extraction + **Self-Validating Reference Check Gate** (`filter_self_validating_checks` discarding broken checks that fail on the teacher reference before running any student trial).
+  - **No-Leaked-Answers Guard** (`check_answer_leakage` via word 5-gram overlap against reference output), **First-Divergence Trace Diffing** (`find_first_divergence`) pinpointing the exact first `SkippedStep`/`WrongAction`/`StepFailed`/`FailedVerification`, automated `"avoid X; instead run Y"` pitfall patching (`apply_pitfall_patch`), and $k$-of-$n$ clean-room convergence loop (`run_distillation_loop` + `accept_distilled_skill`).
+- **Write-Time Privacy & Credential Redaction (`src/evolve/privacy.rs`, `AgentWiki::retain_sanitized`, CLI `redact` / `retain --sanitize`, MCP `wiki_redact` / `wiki_retain`, Web `/api/redact`)**
+  - Strips `<private>...</private>` blocks and automatically scrubs PEM/SSH private keys, database connection passwords (`postgres://user:pass@host`), `Bearer`/JWT tokens, vendor API keys (`sk-`, `ghp_`, `AKIA`, `AIza`, `xoxb-`), and `API_KEY=`/`PASSWORD=` assignments **before persistence**, keeping `AgentShield` 100% clean at rest.
+- **Per-Source & Per-Session Diversity Caps (`src/retrieval/cognitive.rs`, `src/retrieval/session_search.rs`, CLI `search --max-per-source`, MCP `wiki_search`, Web `/api/search?max_per_source=...`)**
+  - Optional `QueryRequest::max_per_source` (isolated inside `SemanticQueryCache`'s `QueryCacheScope` key) and `SessionSearchConfig::max_per_session` prevent a single verbose session or file from crowding out diverse evidence across top-$k$.
+- **Chronological `timeline` Neighborhood Navigation (`src/retrieval/timeline.rs`, `AgentWiki::timeline`, CLI `timeline`, MCP `wiki_timeline`, Web `/api/timeline`)**
+  - Completes the token-efficient 3-step progressive MCP workflow (`wiki_search` → `wiki_timeline` → `wiki_inspect`/`wiki_pack`), returning `before` / `anchor` / `after` windows following `NextPassage` chains and `tx_from` chronology while enforcing strict RBAC ACL, TTL, and `project_scope` isolation.
+
+### 📊 Verification & 34-Track Benchmark Results (`v0.11.0`)
+
+- **Track 34 (`v0.11.0` `Signet` + `Skill-Distill` + Privacy + Diversity + `timeline`):** `SHA-256+JCS+RFC6962 Merkle` `true` | `Signet SHACL+Certify+Revoke` `true` | `Skill-Distill k-of-n+Leak` `true` | `Write-Time Privacy Redact` `true` | `Per-Source Diversity Cap` `true` | `Timeline Window + ACL` `true`.
+- **112 unit & integration tests** (`92` unit + `20` integration) and **all 34 benchmark tracks** passing (`25K`-node search p50 **`0.98 ms`**, `Int8` HNSW `36.0 µs` / `10.0×`, `RaBitQ-4bit` HNSW `36.0 µs`, 0 regressions), zero `clippy::pedantic` or `rustdoc` warnings, and full live self-audit (`sync .` → `1,668` nodes, `AgentShield` `PASS (clean)`, `redact`, `distill --accept`, `certify`, `revoke`, `audit-log`, `timeline`, `search --max-per-source 1`).
+
+---
+
 ## [0.10.0] - 2026-12-21
 
 Major **`TurboQuant` + `petgraph` + `ast-grep` + `Stack Graphs / tree-sitter-graph` Frontier Release** — bringing **6 zero-dependency, pure-`std` vector, graph-theory, structural AST, and scope-resolution capabilities** inspired by [`RyanCodrai/turbovec`](https://github.com/RyanCodrai/turbovec) (*Google Research TurboQuant, ICLR 2026*), [`petgraph/petgraph`](https://github.com/petgraph/petgraph), [`ast-grep/ast-grep`](https://github.com/ast-grep/ast-grep), and [`tree-sitter/tree-sitter-graph`](https://github.com/tree-sitter/tree-sitter-graph) (+ GitHub *Stack Graphs*) into `agent_wiki_rs`, expanding the MCP server to **56 tools**, adding **8 new CLI commands** (`tq-build`, `tq-search`, `spof`, `why-connected`, `motif`, `ast-grep`, `goto-def`, `find-refs`) and **6 new Web API endpoints** (`/api/turboquant`, `/api/spof`, `/api/why-connected`, `/api/motif`, `/api/ast-grep`, `/api/stack-graph`), and shipping **Track 33** across **106 unit & integration tests** (`33/33` tracks green, 0 external crates, `#![forbid(unsafe_code)]`, **0.97 ms** p50 search at 25,000 nodes).

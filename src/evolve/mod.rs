@@ -4,6 +4,7 @@
 
 pub mod auto_tune;
 pub mod curator;
+pub mod distill;
 pub mod dream;
 pub mod drift;
 pub mod eval_harness;
@@ -11,11 +12,13 @@ pub mod evolution_archive;
 pub mod feedback;
 pub mod file_back;
 pub mod gate;
+pub mod governance;
 pub mod instincts;
 pub mod ledger;
 pub mod lint;
 pub mod live_ab;
 pub mod nudge;
+pub mod privacy;
 pub mod ragas_metrics;
 pub mod scheduler;
 pub mod shield;
@@ -32,6 +35,13 @@ pub use auto_tune::{
 pub use curator::{
     CurationReport, Playbook, PlaybookBullet, PlaybookDelta, attribute_episode_to_playbook_bullets,
     curate_node_playbook,
+};
+pub use distill::{
+    AnswerLeakReport, CheckKind, DistillConfig, DistillRoundSummary, DistillationReport,
+    DivergenceKind, FirstDivergence, ReferenceSession, StudentTrialTrace, TraceStep,
+    VerificationCheck, accept_distilled_skill, apply_pitfall_patch, check_answer_leakage,
+    draft_skill_from_reference, filter_self_validating_checks, find_first_divergence,
+    run_distillation_loop,
 };
 pub use dream::{DreamConfig, DreamReport, run_dream_cycle};
 pub use drift::{
@@ -52,6 +62,11 @@ pub use file_back::{FileBackOutcome, FileBackRequest, file_back_synthesis};
 pub use gate::{
     GateDecision, MetaTuneReport, ReplayCase, ReplayMetrics, evaluate_replay, meta_tune_weights,
     validate_and_promote_candidates,
+};
+pub use governance::{
+    EnvelopeVerificationReport, GovernanceRegistry, GraphShapePolicy, ProvBundle, PublicationState,
+    ShapeCheckResult, ShapeValidationReport, SkillPublicationEnvelope, node_content_sha256,
+    validate_graph_shape,
 };
 pub use instincts::{
     Instinct, InstinctConfig, InstinctDecayReport, InstinctEvolveReport,
@@ -76,6 +91,7 @@ pub use nudge::{
     NudgeConfig, NudgeKind, ProposedNudge, SkillLifecycleReport, ToolCallTrace, TurnObservation,
     TurnReviewReport, review_turn_and_nudge, sweep_stale_skills,
 };
+pub use privacy::{PrivacyConfig, SanitizedText, sanitize_for_memory, sanitize_node_draft};
 pub use ragas_metrics::{
     ClaimVerification, FactualCorrectnessReport, FaithfulnessReport, FaithfulnessVerdict,
     NoiseSensitivityReport, RagasEvalInput, RagasEvalReport, ToolCallEvalReport, ToolCallSpec,

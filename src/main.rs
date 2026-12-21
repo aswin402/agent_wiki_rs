@@ -8,10 +8,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use agent_wiki_rs::AgentWiki;
 use agent_wiki_rs::evolve::{
-    AbEvalConfig, AutoTuneConfig, DreamConfig, DriftConfig, FileBackRequest, InstinctConfig,
-    LintConfig, LiveAbConfig, RagasEvalInput, SchedulerConfig, SkillEvalCase, SkillOptConfig,
-    SleepCycleConfig, TestsetGenConfig, active_instincts_for_project, parse_eval_suite_json,
-    parse_live_ab_manifest_json, parse_paired_observations_json, parse_swebench_tasks_json,
+    AbEvalConfig, AutoTuneConfig, CheckKind, DreamConfig, DriftConfig, FileBackRequest,
+    GraphShapePolicy, InstinctConfig, LintConfig, LiveAbConfig, PrivacyConfig, RagasEvalInput,
+    ReferenceSession, SchedulerConfig, SkillEvalCase, SkillOptConfig, SleepCycleConfig,
+    TestsetGenConfig, TraceStep, VerificationCheck, active_instincts_for_project,
+    check_answer_leakage, draft_skill_from_reference, filter_self_validating_checks,
+    parse_eval_suite_json, parse_live_ab_manifest_json, parse_paired_observations_json,
+    parse_swebench_tasks_json, sanitize_node_draft,
 };
 use agent_wiki_rs::graph::{
     CommunityConfig, EntityResolutionConfig, StackGraphIndex, git_changed_files,
@@ -21,11 +24,12 @@ use agent_wiki_rs::ingest::{
     render_ast_matches_markdown, scan_directory_ast_rules,
 };
 use agent_wiki_rs::io::{
-    HarnessTarget, MemCubeExportConfig, PreCompactRequest, SkillPackageConfig, SkillPackageTarget,
-    StagedFile, ToolObservation, WalOp, WatchConfig, WatchState, WikiVerbosity,
-    generate_harness_hooks_config, generate_mcp_server_config, hook_observe, hook_pre_compact,
-    hook_session_end_with_observations, hook_session_start, list_staged_proposals,
-    parse_session_transcript_text, run_mcp_stdio, serve_web_ui, wal_path_for, watch_loop,
+    HarnessTarget, JsonValue, MemCubeExportConfig, PreCompactRequest, SkillPackageConfig,
+    SkillPackageTarget, StagedFile, ToolObservation, WalOp, WatchConfig, WatchState, WikiVerbosity,
+    generate_harness_hooks_config, generate_mcp_server_config, hash_to_hex, hook_observe,
+    hook_pre_compact, hook_session_end_with_observations, hook_session_start,
+    list_staged_proposals, parse_session_transcript_text, run_mcp_stdio, serve_web_ui,
+    wal_path_for, watch_loop,
 };
 use agent_wiki_rs::model::{
     AccessVisibility, BlockEditOp, BlockVisibility, CoreMemoryBlock, DEFAULT_BLOCK_CHAR_LIMIT,
@@ -380,10 +384,11 @@ fn run() -> agent_wiki_rs::error::Result<()> {
         }
         "retain" => {
             if args.len() < 4 {
-                eprintln!("Usage: agent-wiki retain <kind> <title> <body> [--wal]");
+                eprintln!("Usage: agent-wiki retain <kind> <title> <body> [--wal] [--sanitize]");
                 process::exit(2);
             }
             let use_wal = args.iter().any(|a| a == "--wal");
+            let use_sanitize = args.iter().any(|a| a == "--sanitize");
             let mut wiki = load_or_new(&db_path)?;
             let kind = match args[1].as_str() {
                 "raw" => NodeKind::RawSource,
@@ -394,25 +399,35 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 _ => NodeKind::Fact,
             };
             let now = now_ts();
-            let draft = NodeDraft::new(kind, &args[2], &args[3], now)
+            let mut draft = NodeDraft::new(kind, &args[2], &args[3], now)
                 .with_trust(SourceTrust::HumanSpec, 0.90);
+            let mut redacted = 0_usize;
+            if use_sanitize {
+                let s = sanitize_node_draft(&mut draft, &PrivacyConfig::default());
+                redacted = s.private_blocks_stripped + s.secrets_redacted;
+            }
             let wal_draft = draft.clone();
             let res = wiki.retain(draft)?;
             if use_wal {
                 let bytes =
                     AgentWiki::append_wal(&db_path, &WalOp::RetainNode(Box::new(wal_draft)))?;
                 println!(
-                    "Retained {} ({:?}) [WAL +{} bytes]",
-                    res.node_id, res.action, bytes
+                    "Retained {} ({:?}) [WAL +{} bytes, redacted={}]",
+                    res.node_id, res.action, bytes, redacted
                 );
             } else {
                 let _ = wiki.compact_wal(&db_path)?;
-                println!("Retained {} ({:?})", res.node_id, res.action);
+                println!(
+                    "Retained {} ({:?}, redacted={})",
+                    res.node_id, res.action, redacted
+                );
             }
         }
         "search" => {
             if args.len() < 2 {
-                eprintln!("Usage: agent-wiki search <query> [top_k] [--filter <expr>]");
+                eprintln!(
+                    "Usage: agent-wiki search <query> [top_k] [--filter <expr>] [--max-per-source N]"
+                );
                 process::exit(2);
             }
             let mut wiki = load_with_local_model(&db_path)?;
@@ -423,6 +438,11 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             let mut req = QueryRequest::current(&args[1], now_ts()).with_top_k(top_k);
             if let Some(raw_flt) = flag_value(&args[2..], "--filter") {
                 req = req.with_filter(MetadataFilter::parse_expr(raw_flt)?);
+            }
+            if let Some(mps) =
+                flag_value(&args[2..], "--max-per-source").and_then(|s| s.parse::<usize>().ok())
+            {
+                req = req.with_max_per_source(mps);
             }
             let res = wiki.search(&req);
             println!(
@@ -2676,6 +2696,304 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             let refs = sg.find_references(&args[1]);
             println!("{}", StackGraphIndex::render_refs_markdown(&args[1], &refs));
         }
+        "certify" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki certify <node_id> --id <logical_id> [--reviewer <name>] [--key <secret>]"
+                );
+                process::exit(2);
+            }
+            let mut wiki = load_or_new(&db_path)?;
+            let nid = NodeId(
+                args[1]
+                    .strip_prefix('n')
+                    .or_else(|| args[1].strip_prefix('N'))
+                    .unwrap_or(&args[1])
+                    .parse::<u64>()
+                    .unwrap_or(0),
+            );
+            let logical_id = flag_value(&args[2..], "--id").unwrap_or("skill.default");
+            let reviewer = flag_value(&args[2..], "--reviewer");
+            let key = flag_value(&args[2..], "--key").unwrap_or("agent-wiki-default-signing-key");
+            let policy = GraphShapePolicy {
+                require_human_signoff: reviewer.is_some(),
+                min_grounding_edges: 0,
+                ..GraphShapePolicy::default()
+            };
+            let env =
+                wiki.certify_skill(nid, logical_id, &policy, key.as_bytes(), reviewer, now_ts())?;
+            if let Some(node) = wiki.store.node_mut(nid) {
+                node.extra_frontmatter
+                    .insert("signet_logical_id".to_string(), env.logical_id.clone());
+                node.extra_frontmatter
+                    .insert("signet_state".to_string(), env.state.as_str().to_string());
+                node.extra_frontmatter
+                    .insert("signet_sha256".to_string(), env.content_sha256.clone());
+                node.extra_frontmatter
+                    .insert("signet_root".to_string(), env.checkpoint_root_hex.clone());
+            }
+            let _ = wiki.compact_wal(&db_path)?;
+            println!(
+                "Signet {} {}@v{} (node={}):",
+                env.state.as_str(),
+                env.logical_id,
+                env.version,
+                env.node_id
+            );
+            println!("  content_sha256: {}", env.content_sha256);
+            println!("  signature_hex:  {}", env.signature_hex);
+            println!("  merkle_leaf:    #{}", env.transparency_leaf_index);
+            println!("  merkle_root:    {}", env.checkpoint_root_hex);
+            println!("  prov_entity:    {}", env.prov_bundle.entity_uri);
+        }
+        "revoke" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki revoke <node_id> --id <logical_id> --reason <msg> [--revoker <name>] [--key <secret>]"
+                );
+                process::exit(2);
+            }
+            let mut wiki = load_or_new(&db_path)?;
+            let nid = NodeId(
+                args[1]
+                    .strip_prefix('n')
+                    .or_else(|| args[1].strip_prefix('N'))
+                    .unwrap_or(&args[1])
+                    .parse::<u64>()
+                    .unwrap_or(0),
+            );
+            let logical_id = flag_value(&args[2..], "--id")
+                .map(ToString::to_string)
+                .or_else(|| {
+                    wiki.store
+                        .node(nid)
+                        .and_then(|n| n.extra_frontmatter.get("signet_logical_id").cloned())
+                })
+                .unwrap_or_else(|| format!("skill.{nid}"));
+            let reason = flag_value(&args[2..], "--reason").unwrap_or("operator revocation");
+            let revoker = flag_value(&args[2..], "--revoker").unwrap_or("cli-operator");
+            let key = flag_value(&args[2..], "--key").unwrap_or("agent-wiki-default-signing-key");
+            let leaf =
+                wiki.revoke_skill(&logical_id, None, reason, revoker, key.as_bytes(), now_ts())?;
+            if let Some(node) = wiki.store.node_mut(nid) {
+                node.status = agent_wiki_rs::model::NodeStatus::Archived;
+                if !node.tags.iter().any(|t| t == "revoked") {
+                    node.tags.push("revoked".to_string());
+                }
+                node.extra_frontmatter
+                    .insert("signet_state".to_string(), "revoked".to_string());
+                node.extra_frontmatter
+                    .insert("revoked_reason".to_string(), reason.to_string());
+            }
+            let _ = wiki.compact_wal(&db_path)?;
+            println!(
+                "Revoked `{logical_id}` (node={nid}, archived=true, leaf=#{leaf}, root={})",
+                hash_to_hex(&wiki.governance.transparency_log.root_hash())
+            );
+        }
+        "audit-log" => {
+            let wiki = load_or_new(&db_path)?;
+            let ledger = wiki.store.evolution_ledger();
+            let ledger_ok = ledger.verify_chain();
+            let tlog = &wiki.governance.transparency_log;
+            let signed_count = wiki
+                .store
+                .nodes()
+                .filter(|n| n.extra_frontmatter.contains_key("signet_state"))
+                .count();
+            let revoked_count = wiki
+                .store
+                .nodes()
+                .filter(|n| n.tags.iter().any(|t| t == "revoked"))
+                .count();
+            println!("AgentWiki Cryptographic Audit & Transparency Log");
+            println!(
+                "  EvolutionLedger:  {} records (chain_integrity={})",
+                ledger.records().len(),
+                if ledger_ok { "PASS" } else { "FAIL" }
+            );
+            println!(
+                "  RFC6962 Log:      {} leaves, {} checkpoints (integrity={})",
+                tlog.len(),
+                tlog.checkpoints.len(),
+                if tlog.verify_all_integrity() {
+                    "PASS"
+                } else {
+                    "FAIL"
+                }
+            );
+            println!("  Signet Nodes:     {signed_count} governed, {revoked_count} revoked");
+            println!("  Current Root:     {}", hash_to_hex(&tlog.root_hash()));
+        }
+        "distill" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki distill <session.json> [--out <SKILL.md>] [--accept]");
+                process::exit(2);
+            }
+            let raw = fs::read_to_string(&args[1])?;
+            let val = JsonValue::parse(&raw)?;
+            let skill_title = val
+                .field("skill_title")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("Distilled Skill")
+                .to_string();
+            let task_prompt = val
+                .field("task_prompt")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string();
+            let reference_output = val
+                .field("reference_output")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string();
+            let steps: Vec<TraceStep> = val
+                .field("steps")
+                .and_then(JsonValue::as_array)
+                .map_or_default(|arr| {
+                    arr.iter()
+                        .map(|item| TraceStep {
+                            tool: item
+                                .field("tool")
+                                .and_then(JsonValue::as_str)
+                                .unwrap_or("shell")
+                                .to_string(),
+                            action: item
+                                .field("action")
+                                .and_then(JsonValue::as_str)
+                                .unwrap_or("")
+                                .to_string(),
+                            target_path: item
+                                .field("target_path")
+                                .and_then(JsonValue::as_str)
+                                .map(ToString::to_string),
+                            succeeded: item
+                                .field("succeeded")
+                                .and_then(JsonValue::as_bool)
+                                .unwrap_or(true),
+                            output_excerpt: item
+                                .field("output_excerpt")
+                                .and_then(JsonValue::as_str)
+                                .unwrap_or("")
+                                .to_string(),
+                        })
+                        .collect()
+                });
+            let checks: Vec<VerificationCheck> = val
+                .field("checks")
+                .and_then(JsonValue::as_array)
+                .map_or_default(|arr| {
+                    arr.iter()
+                        .filter_map(|item| {
+                            let name = item
+                                .field("name")
+                                .and_then(JsonValue::as_str)
+                                .unwrap_or("check")
+                                .to_string();
+                            let kind = item
+                                .field("kind")
+                                .and_then(JsonValue::as_str)
+                                .unwrap_or("output_contains");
+                            let needle = item
+                                .field("needle")
+                                .and_then(JsonValue::as_str)?
+                                .to_string();
+                            let ck = match kind {
+                                "output_not_contains" => CheckKind::OutputNotContains(needle),
+                                "required_step" => CheckKind::RequiredStep(needle),
+                                "required_file" => CheckKind::RequiredFile(needle),
+                                _ => CheckKind::OutputContains(needle),
+                            };
+                            Some(VerificationCheck { name, kind: ck })
+                        })
+                        .collect()
+                });
+            let tags: Vec<String> = val
+                .field("tags")
+                .and_then(JsonValue::as_array)
+                .map_or_default(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(ToString::to_string))
+                        .collect()
+                });
+            let session = ReferenceSession {
+                skill_title: skill_title.clone(),
+                task_prompt,
+                steps,
+                reference_output,
+                candidate_checks: checks,
+                tags: tags.clone(),
+            };
+            let (valid_checks, discarded) = filter_self_validating_checks(&session);
+            let drafted = draft_skill_from_reference(&session, &valid_checks);
+            let leak = check_answer_leakage(&drafted, &session.reference_output, 0.25);
+            if let Some(out_path) = flag_value(&args[2..], "--out") {
+                fs::write(out_path, &drafted)?;
+            }
+            if args.iter().any(|a| a == "--accept") && !leak.leaked {
+                let mut wiki = load_or_new(&db_path)?;
+                let mut draft = NodeDraft::new(NodeKind::Skill, &skill_title, &drafted, now_ts())
+                    .with_trust(SourceTrust::VerifiedTest, 0.90)
+                    .with_tags(tags);
+                draft.tags.push("distilled".to_string());
+                let res = wiki.retain(draft)?;
+                let _ = wiki.compact_wal(&db_path)?;
+                println!("Accepted distilled skill into store as {}", res.node_id);
+            }
+            println!(
+                "Distilled `{skill_title}` (valid_checks={}, discarded={:?}, answer_leaked={}, overlap={:.2}):\n\n{drafted}",
+                valid_checks.len(),
+                discarded,
+                leak.leaked,
+                leak.overlap_ratio
+            );
+        }
+        "redact" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki redact <file_or_text>");
+                process::exit(2);
+            }
+            let input = if std::path::Path::new(&args[1]).is_file() {
+                fs::read_to_string(&args[1])?
+            } else {
+                args[1..].join(" ")
+            };
+            let res = AgentWiki::sanitize_text(&input, &PrivacyConfig::default());
+            println!(
+                "Redacted {} private block(s), {} secret(s) (categories={:?}):\n{}",
+                res.private_blocks_stripped,
+                res.secrets_redacted,
+                res.redacted_categories,
+                res.cleaned
+            );
+        }
+        "timeline" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki timeline <node_id> [--before N] [--after N] [--agent <id>] [--project <p>]"
+                );
+                process::exit(2);
+            }
+            let wiki = load_or_new(&db_path)?;
+            let nid = NodeId(
+                args[1]
+                    .strip_prefix('n')
+                    .or_else(|| args[1].strip_prefix('N'))
+                    .unwrap_or(&args[1])
+                    .parse::<u64>()
+                    .unwrap_or(0),
+            );
+            let before = flag_value(&args[2..], "--before")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(5);
+            let after = flag_value(&args[2..], "--after")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(5);
+            let agent = flag_value(&args[2..], "--agent");
+            let project = flag_value(&args[2..], "--project");
+            let tl = wiki.timeline(nid, before, after, agent, project, now_ts());
+            println!("{}", tl.rendered);
+        }
         "mcp" => {
             let mut wiki = load_with_local_model(&db_path)?;
             run_mcp_stdio(
@@ -2731,7 +3049,13 @@ fn print_usage() {
            doctor [--dir <workspace>]                                7-point operational health check (store, WAL, 4-bit .rq4, Shield, Lint, Drift, DOX)\n  \
            sync [dir]                                                Parallel pure-std ingest (Markdown + 8-lang code w/ bodies + SQL + CI + OpenAPI + .ipynb)\n  \
            ingest-transcript <file>                                  Extract bi-temporal claims & causal links from transcript\n  \
-           retain <kind> <title> <body> [--wal]                      Retain a fact|wiki|entity|skill|workflow|raw node (optional O(1) WAL append)\n  \
+           retain <kind> <title> <body> [--wal] [--sanitize]         Retain a fact|wiki|entity|skill|workflow|raw node (optional WAL & privacy redaction)\n  \
+           certify <node_id> --id <id> [--reviewer <r>] [--key <k>]  Signet SHACL validation + RFC 8785 JCS + HMAC-SHA256 + PROV-O + RFC 6962 certification\n  \
+           revoke <node_id> --id <id> --reason <msg> [--key <k>]     Instant Signet kill-switch revocation cascade (archives node + signed RFC 6962 event)\n  \
+           audit-log                                                 Verify cryptographic EvolutionLedger chain & RFC 6962 Merkle transparency checkpoints\n  \
+           distill <session.json> [--out <SKILL.md>] [--accept]      Distill clean-room SKILL.md (Self-Validating checks + No-Leaked-Answers guard)\n  \
+           redact <file_or_text>                                     Write-time <private> block & credential/secret scrubber before persistence\n  \
+           timeline <node_id> [--before N] [--after N] [--agent <a>] Chronological neighborhood timeline via NextPassage & tx_from with ACL/TTL isolation\n  \
            wal-status                                                Inspect snapshot + companion append-only WAL status & pending records\n  \
            compact-wal                                               Atomically fold pending WAL records into a fresh v5 JSON snapshot\n  \
            watch [dir] [--once] [--ticks N] [--interval-ms N]        Real-time polling filesystem watcher (incremental sync + Shield + Drift + DOX)\n  \
@@ -2758,7 +3082,7 @@ fn print_usage() {
            model2vec-quantize <hf_dir> <out.m2v4>                    Quantize HuggingFace Model2Vec .safetensors into compact 4-bit .m2v4 cache\n  \
            model2vec-pack <model|m2v4> <query> [budget]              Hybrid 4-bit Model2Vec + Extended RaBitQ-4bit HNSW + Hypergraph packing\n  \
            communities [--agent <id>] [--limit N]                    Inspect 2-level Attributed Community Hierarchy & zero-LLM extractive reports\n  \
-           search <query> [top_k] [--filter <expr>]                  Run 5-stage cognitive-spectral search with optional MetadataFilter\n  \
+           search <query> [top_k] [--filter <expr>] [--max-per-source N] Run 5-stage cognitive-spectral search with optional MetadataFilter & diversity cap\n  \
            convert <file> [--out <out.md>] [--ingest]                Convert .docx/.xlsx/.pptx/.pdf/.html/.csv/.eml/.epub/.zip via pure-std MarkItDown\n  \
            leann-build [--out <path.leann>]                          Build zero-vector LEANN High-Degree-Pruned CSR index (>90% storage reduction)\n  \
            leann-search <query> [top_k] [--filter <expr>]            Run LEANN Two-Level AQ->EQ search with batched on-the-fly recomputation\n  \
@@ -2803,7 +3127,7 @@ fn print_usage() {
            compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (drift, how-to guides, llms.txt, static HTML)\n  \
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (56 tools + TurboQuant + VF2 + ast-grep + StackGraphs + LEANN + MarkItDown)\n\n\
-         Run `cargo run --release --bin agent-wiki-bench` for the 33-track benchmark suite."
+           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (62 tools + Signet + Distill + Privacy + Timeline + TurboQuant + VF2 + ast-grep)\n\n\
+         Run `forge run --release --bin agent-wiki-bench` for the 34-track benchmark suite."
     );
 }

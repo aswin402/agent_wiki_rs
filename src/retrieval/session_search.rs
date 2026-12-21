@@ -28,6 +28,9 @@ pub struct SessionSearchConfig {
     pub observations_path: Option<PathBuf>,
     /// Weight applied to recency bonus in `[0.0, 0.5]` (default `0.15`).
     pub recency_weight: f64,
+    /// Optional per-session diversity cap (`agentmemory`-style, e.g. `Some(3)`) preventing a
+    /// single long session from monopolizing all `top_k` results.
+    pub max_per_session: Option<usize>,
     /// Current logical timestamp for recency scoring.
     pub now: Timestamp,
 }
@@ -39,6 +42,7 @@ impl Default for SessionSearchConfig {
             only_success: false,
             observations_path: None,
             recency_weight: 0.15,
+            max_per_session: None,
             now: Timestamp(0),
         }
     }
@@ -346,6 +350,23 @@ impl SessionIndex {
                 .then_with(|| b.timestamp.cmp(&a.timestamp))
                 .then_with(|| a.query.cmp(&b.query))
         });
+        if let Some(cap) = cfg.max_per_session
+            && cap > 0
+        {
+            let mut per_bucket: BTreeMap<String, usize> = BTreeMap::new();
+            hits.retain(|h| {
+                // Group by coarse 1-hour session window + source_kind so one bursty session
+                // cannot dominate all top-k slots.
+                let bucket = format!("{}:{}", h.source_kind, h.timestamp.raw() / 3600);
+                let cnt = per_bucket.entry(bucket).or_insert(0);
+                if *cnt >= cap {
+                    false
+                } else {
+                    *cnt += 1;
+                    true
+                }
+            });
+        }
         hits.truncate(cfg.top_k.max(1));
         hits
     }

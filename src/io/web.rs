@@ -13,9 +13,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::AgentWiki;
 use crate::error::Result;
-use crate::evolve::{AutoTuneConfig, DriftConfig, LintConfig, TestsetGenConfig};
+use crate::evolve::{
+    AutoTuneConfig, DriftConfig, GraphShapePolicy, LintConfig, PrivacyConfig, TestsetGenConfig,
+};
 use crate::graph::{CommunityConfig, StackGraphIndex};
 use crate::ingest::CstKind;
+use crate::io::crypto_log::hash_to_hex;
 use crate::io::dox::lint_store_dox_contracts;
 use crate::io::json::JsonValue;
 use crate::io::mermaid::{
@@ -160,7 +163,9 @@ pub fn handle_http_request(
                 .clamp(1, 32);
             let flt = query_param(query_str, "filter")
                 .and_then(|raw| MetadataFilter::parse_expr(&raw).ok());
-            HttpResponse::json(&api_search_json(wiki, &q, k, flt, now))
+            let mps =
+                query_param(query_str, "max_per_source").and_then(|s| s.parse::<usize>().ok());
+            HttpResponse::json(&api_search_json(wiki, &q, k, flt, mps, now))
         }
         "/api/pack" => {
             let q = query_param(query_str, "q").unwrap_or_default();
@@ -1137,6 +1142,148 @@ pub fn handle_http_request(
                 ("markdown", JsonValue::String(rep.to_markdown(&wiki.store))),
             ]))
         }
+        "/api/timeline" => {
+            let anchor_raw = query_param(query_str, "anchor").unwrap_or_default();
+            let nid = NodeId(
+                anchor_raw
+                    .strip_prefix('n')
+                    .or_else(|| anchor_raw.strip_prefix('N'))
+                    .unwrap_or(&anchor_raw)
+                    .parse::<u64>()
+                    .unwrap_or(0),
+            );
+            let before = query_param(query_str, "before")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(5)
+                .clamp(0, 50);
+            let after = query_param(query_str, "after")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(5)
+                .clamp(0, 50);
+            let agent = query_param(query_str, "agent");
+            let project = query_param(query_str, "project");
+            let tl = wiki.timeline(
+                nid,
+                before,
+                after,
+                agent.as_deref(),
+                project.as_deref(),
+                now,
+            );
+            let fmt_entries = |items: &[crate::retrieval::TimelineEntry]| -> JsonValue {
+                JsonValue::Array(
+                    items
+                        .iter()
+                        .map(|e| {
+                            JsonValue::object(vec![
+                                ("id", JsonValue::String(e.node_id.to_string())),
+                                ("title", JsonValue::String(e.title.clone())),
+                                ("kind", JsonValue::String(e.kind.clone())),
+                                ("tx_time", JsonValue::Number(e.tx_time.raw() as f64)),
+                                ("valid_from", JsonValue::Number(e.valid_from.raw() as f64)),
+                                ("relation", JsonValue::String(e.relation.clone())),
+                                ("handle", JsonValue::String(e.handle.clone())),
+                            ])
+                        })
+                        .collect(),
+                )
+            };
+            HttpResponse::json(&JsonValue::object(vec![
+                ("anchor_id", JsonValue::String(tl.anchor_id.to_string())),
+                ("found", JsonValue::Bool(tl.anchor.is_some())),
+                ("before", fmt_entries(&tl.before)),
+                ("after", fmt_entries(&tl.after)),
+                ("rendered", JsonValue::String(tl.rendered)),
+            ]))
+        }
+        "/api/governance" => {
+            let node_raw = query_param(query_str, "node").unwrap_or_default();
+            let reviewer = query_param(query_str, "reviewer");
+            let nid = NodeId(
+                node_raw
+                    .strip_prefix('n')
+                    .or_else(|| node_raw.strip_prefix('N'))
+                    .unwrap_or(&node_raw)
+                    .parse::<u64>()
+                    .unwrap_or(0),
+            );
+            let policy = GraphShapePolicy {
+                require_human_signoff: reviewer.is_some(),
+                ..GraphShapePolicy::default()
+            };
+            let shape = wiki.validate_shape(nid, &policy, reviewer.as_deref());
+            HttpResponse::json(&JsonValue::object(vec![
+                ("node_id", JsonValue::String(nid.to_string())),
+                ("automated_passed", JsonValue::Bool(shape.automated_passed)),
+                (
+                    "certified_eligible",
+                    JsonValue::Bool(shape.certified_eligible),
+                ),
+                (
+                    "publications",
+                    JsonValue::Number(wiki.governance.publications.len() as f64),
+                ),
+                (
+                    "revoked_count",
+                    JsonValue::Number(wiki.governance.revoked_versions.len() as f64),
+                ),
+                (
+                    "checks",
+                    JsonValue::Array(
+                        shape
+                            .checks
+                            .into_iter()
+                            .map(|c| {
+                                JsonValue::object(vec![
+                                    ("rule_id", JsonValue::String(c.rule_id)),
+                                    ("passed", JsonValue::Bool(c.passed)),
+                                    ("detail", JsonValue::String(c.detail)),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+            ]))
+        }
+        "/api/transparency-log" => {
+            let log = &wiki.governance.transparency_log;
+            HttpResponse::json(&JsonValue::object(vec![
+                ("tree_size", JsonValue::Number(log.len() as f64)),
+                (
+                    "root_hash",
+                    JsonValue::String(hash_to_hex(&log.root_hash())),
+                ),
+                ("integrity_ok", JsonValue::Bool(log.verify_all_integrity())),
+                (
+                    "checkpoints",
+                    JsonValue::Number(log.checkpoints.len() as f64),
+                ),
+            ]))
+        }
+        "/api/redact" => {
+            let raw = query_param(query_str, "text").unwrap_or_default();
+            let res = AgentWiki::sanitize_text(&raw, &PrivacyConfig::default());
+            HttpResponse::json(&JsonValue::object(vec![
+                ("cleaned", JsonValue::String(res.cleaned)),
+                (
+                    "private_blocks_stripped",
+                    JsonValue::Number(res.private_blocks_stripped as f64),
+                ),
+                (
+                    "secrets_redacted",
+                    JsonValue::Number(res.secrets_redacted as f64),
+                ),
+                (
+                    "redacted_categories",
+                    JsonValue::Array(
+                        res.redacted_categories
+                            .into_iter()
+                            .map(JsonValue::String)
+                            .collect(),
+                    ),
+                ),
+            ]))
+        }
         "/api/graph" => {
             let mermaid = render_architecture_mermaid(&wiki.store, 32);
             let c4 = render_c4_architecture_mermaid(&wiki.store, 10);
@@ -1206,11 +1353,15 @@ fn api_search_json(
     query: &str,
     top_k: usize,
     filter: Option<MetadataFilter>,
+    max_per_source: Option<usize>,
     now: Timestamp,
 ) -> JsonValue {
     let mut req = QueryRequest::current(query, now).with_top_k(top_k);
     if let Some(flt) = filter {
         req = req.with_filter(flt);
+    }
+    if let Some(mps) = max_per_source {
+        req = req.with_max_per_source(mps);
     }
     let res = wiki.search_cached(&req);
     let rows: Vec<JsonValue> = res

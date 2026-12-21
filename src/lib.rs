@@ -30,15 +30,17 @@ use std::path::Path;
 use crate::error::Result;
 use crate::evolve::{
     AbEvalConfig, AbEvalReport, AutoTuneConfig, AutoTuneReport, CurationReport,
-    DialecticSyncReport, DreamConfig, DreamReport, DriftConfig, DriftReport, EpisodeFeedback,
-    EvalCase, EvalSuiteReport, EvolutionEvalCase, EvolutionTarget, ExternalDatasetReport,
-    ExternalQaCase, ExternalQaEvalReport, FaithfulnessReport, FeedbackSummary, FileBackOutcome,
-    FileBackRequest, FrozenSessionSnapshot, GateDecision, GeneratedTestset, GepaConfig,
-    GepaEvolutionReport, InstinctConfig, InstinctDecayReport, InstinctEvolveReport,
+    DialecticSyncReport, DreamConfig, DreamReport, DriftConfig, DriftReport,
+    EnvelopeVerificationReport, EpisodeFeedback, EvalCase, EvalSuiteReport, EvolutionEvalCase,
+    EvolutionTarget, ExternalDatasetReport, ExternalQaCase, ExternalQaEvalReport,
+    FaithfulnessReport, FeedbackSummary, FileBackOutcome, FileBackRequest, FrozenSessionSnapshot,
+    GateDecision, GeneratedTestset, GepaConfig, GepaEvolutionReport, GovernanceRegistry,
+    GraphShapePolicy, InstinctConfig, InstinctDecayReport, InstinctEvolveReport,
     InstinctObservationOutcome, LedgerActionOutcome, LintConfig, LintReport, LiveAbConfig,
     LiveAbReport, LiveAbTask, MetaTuneReport, NudgeConfig, PairedObservation, PlaybookDelta,
-    PreferenceOutcome, PrefetchPlan, RagasEvalInput, RagasEvalReport, ReplayCase, SchedulerConfig,
-    ShieldReport, SkillEvalCase, SkillLifecycleReport, SkillOptConfig, SkillOptReport, SkillPatch,
+    PreferenceOutcome, PrefetchPlan, PrivacyConfig, RagasEvalInput, RagasEvalReport, ReplayCase,
+    SanitizedText, SchedulerConfig, ShapeValidationReport, ShieldReport, SkillEvalCase,
+    SkillLifecycleReport, SkillOptConfig, SkillOptReport, SkillPatch, SkillPublicationEnvelope,
     SleepCycleConfig, SleepCycleReport, TestsetGenConfig, TurnObservation, TurnReviewReport,
     approve_pending_mutation, attach_drift_edges, auto_tune_corpus, curate_node_playbook,
     decay_and_prune_instincts, detect_doc_code_drift, enforce_shield_quarantine,
@@ -48,8 +50,9 @@ use crate::evolve::{
     mine_eval_cases_from_episodes, observe_instinct, optimize_skill_text, predict_next_turn,
     prefetch_and_pin_hot_block, record_episode_feedback, reject_pending_mutation,
     review_turn_and_nudge, rollback_mutation, run_dream_cycle, run_eval_suite, run_live_ab_suite,
-    run_sleep_cycle, run_structural_lint, scan_store_security, sweep_stale_skills,
-    sync_dialectic_blocks, validate_and_promote_candidates,
+    run_sleep_cycle, run_structural_lint, sanitize_for_memory, sanitize_node_draft,
+    scan_store_security, sweep_stale_skills, sync_dialectic_blocks,
+    validate_and_promote_candidates, validate_graph_shape,
 };
 use crate::graph::{
     ArchitectureTopology, CommunityConfig, CommunityHierarchy, CondensationReport,
@@ -85,14 +88,15 @@ use crate::retrieval::{
     MemR3Config, MemR3Result, MetadataFilter, PackerConfig, PageIndexTree, PlannedQueryResult,
     QueryRequest, RetrievalEngine, RetrievalResult, RetrievalWeights, SemanticCacheStats,
     SessionContextWindow, SessionHit, SessionSearchConfig, SubgraphConfig, SubgraphExtraction,
-    TurboQuantConfig, TurboQuantIndex, TurboQuantStats, TurboSyncReport, VfsEntry, VfsGrepHit,
-    VfsSearchConfig, VfsSearchResult, auto_ask, execute_logic_form, extract_pcst_and_paths,
-    local_dense_embed, pack_context_dedup, run_deep_research, run_graph_rag, run_graph_rag_cached,
-    run_memr3, run_memr3_with_embedder, run_planned_ask, run_rograg, vfs_cat, vfs_grep, vfs_ls,
-    vfs_recursive_search, vfs_tree,
+    TimelineWindow, TurboQuantConfig, TurboQuantIndex, TurboQuantStats, TurboSyncReport, VfsEntry,
+    VfsGrepHit, VfsSearchConfig, VfsSearchResult, auto_ask, build_timeline, execute_logic_form,
+    extract_pcst_and_paths, local_dense_embed, pack_context_dedup, run_deep_research,
+    run_graph_rag, run_graph_rag_cached, run_memr3, run_memr3_with_embedder, run_planned_ask,
+    run_rograg, vfs_cat, vfs_grep, vfs_ls, vfs_recursive_search, vfs_tree,
 };
 
-/// High-level facade combining the bi-temporal hypergraph store, sync manifest, CCR cache, and cognitive engine.
+/// High-level facade combining the bi-temporal hypergraph store, sync manifest, CCR cache,
+/// cryptographic skill governance registry, and cognitive engine.
 #[derive(Debug, Clone, Default)]
 pub struct AgentWiki {
     /// Underlying bi-temporal attributed hypergraph.
@@ -103,6 +107,8 @@ pub struct AgentWiki {
     pub sync_manifest: SyncManifest,
     /// Content-addressed reversible `CCR` (`Headroom` `SmartCrusher`) payload cache.
     pub ccr: CcrCache,
+    /// `Signet`-inspired cryptographic skill publication, SHACL validation, and RFC 6962 transparency registry.
+    pub governance: GovernanceRegistry,
 }
 
 impl AgentWiki {
@@ -120,6 +126,7 @@ impl AgentWiki {
             engine: RetrievalEngine::new(weights),
             sync_manifest: SyncManifest::default(),
             ccr: CcrCache::new(),
+            governance: GovernanceRegistry::new(),
         }
     }
 
@@ -603,6 +610,7 @@ impl AgentWiki {
                 engine: RetrievalEngine::default(),
                 sync_manifest,
                 ccr: CcrCache::new(),
+                governance: GovernanceRegistry::new(),
             },
             replay,
         ))
@@ -1481,6 +1489,114 @@ impl AgentWiki {
         let mut sg = StackGraphIndex::new();
         let _ = sg.index_directory(dir)?;
         Ok(sg)
+    }
+
+    /// Sanitizes raw text at write time, stripping `<private>...</private>` blocks and redacting
+    /// leaked credentials, tokens, and PEM keys before persistence.
+    #[must_use]
+    pub fn sanitize_text(raw: &str, cfg: &PrivacyConfig) -> SanitizedText {
+        sanitize_for_memory(raw, cfg)
+    }
+
+    /// Runs write-time privacy & credential redaction over `draft` BEFORE retaining it via AGM belief revision.
+    pub fn retain_sanitized(
+        &mut self,
+        mut draft: NodeDraft,
+        cfg: &PrivacyConfig,
+    ) -> Result<(RetainOutcome, SanitizedText)> {
+        let sanitized = sanitize_node_draft(&mut draft, cfg);
+        let outcome = retain_node(&mut self.store, draft)?;
+        Ok((outcome, sanitized))
+    }
+
+    /// Evaluates a `SHACL`-style [`GraphShapePolicy`] on `node_id` without mutating `self.store`.
+    #[must_use]
+    pub fn validate_shape(
+        &self,
+        node_id: NodeId,
+        policy: &GraphShapePolicy,
+        human_reviewer: Option<&str>,
+    ) -> ShapeValidationReport {
+        validate_graph_shape(&self.store, node_id, policy, human_reviewer)
+    }
+
+    /// Publishes and certifies a skill node into a JCS-canonicalized, `HMAC-SHA256`-signed,
+    /// RFC 6962 Merkle-anchored [`SkillPublicationEnvelope`] with W3C `PROV-O` lineage.
+    pub fn certify_skill(
+        &mut self,
+        node_id: NodeId,
+        logical_id: impl Into<String>,
+        policy: &GraphShapePolicy,
+        signing_key: &[u8],
+        human_reviewer: Option<&str>,
+        now: Timestamp,
+    ) -> Result<SkillPublicationEnvelope> {
+        self.governance.publish_and_certify(
+            &self.store,
+            node_id,
+            logical_id,
+            policy,
+            signing_key,
+            human_reviewer,
+            now,
+        )
+    }
+
+    /// Executes the instant kill-switch revocation cascade for `logical_id` (optionally specific `version`),
+    /// archiving the hypergraph node and anchoring a signed revocation event in the RFC 6962 log.
+    pub fn revoke_skill(
+        &mut self,
+        logical_id: &str,
+        version: Option<u32>,
+        reason: &str,
+        revoker: &str,
+        signing_key: &[u8],
+        now: Timestamp,
+    ) -> Result<usize> {
+        self.governance.revoke_skill(
+            &mut self.store,
+            logical_id,
+            version,
+            reason,
+            revoker,
+            signing_key,
+            now,
+        )
+    }
+
+    /// Cryptographically verifies a [`SkillPublicationEnvelope`] (SHA-256 digest, `HMAC-SHA256`,
+    /// RFC 6962 Merkle inclusion proof, and live revocation status).
+    #[must_use]
+    pub fn verify_publication(
+        &self,
+        env: &SkillPublicationEnvelope,
+        signing_key: &[u8],
+    ) -> EnvelopeVerificationReport {
+        self.governance
+            .verify_envelope(&self.store, env, signing_key)
+    }
+
+    /// Builds a chronological `before` / `anchor` / `after` neighborhood timeline around `anchor_id`,
+    /// following `NextPassage` chains and `tx_from` timestamps while enforcing RBAC ACLs and TTL.
+    #[must_use]
+    pub fn timeline(
+        &self,
+        anchor_id: NodeId,
+        before_n: usize,
+        after_n: usize,
+        agent_id: Option<&str>,
+        project_scope: Option<&str>,
+        now: Timestamp,
+    ) -> TimelineWindow {
+        build_timeline(
+            &self.store,
+            anchor_id,
+            before_n,
+            after_n,
+            agent_id,
+            project_scope,
+            now,
+        )
     }
 
     /// Exports a Karpathy-style Markdown wiki + `SKILL.md` tree to `dir`.

@@ -10,16 +10,20 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::Result;
 use crate::evolve::{
-    AutoTuneConfig, DreamConfig, DriftConfig, EpisodeFeedback, EvolutionEvalCase, EvolutionTarget,
-    FileBackRequest, GepaConfig, InstinctConfig, LintConfig, NudgeConfig, PlaybookDelta,
-    RagasEvalInput, SchedulerConfig, SkillEvalCase, SkillOptConfig, SleepCycleConfig,
-    TestsetGenConfig, ToolCallSpec, ToolCallTrace, TurnObservation, active_instincts_for_project,
-    approve_pending_mutation, attach_drift_edges, auto_tune_corpus, curate_node_playbook,
-    detect_doc_code_drift, enforce_shield_quarantine, evaluate_ragas, evolve_instincts_to_skills,
-    evolve_target_gepa, faithfulness_critic, file_back_synthesis, generate_eval_testset,
-    observe_instinct, optimize_skill_text, predict_next_turn, prefetch_and_pin_hot_block,
-    record_episode_feedback, reject_pending_mutation, review_turn_and_nudge, rollback_mutation,
-    run_dream_cycle, run_sleep_cycle, run_structural_lint, scan_store_security,
+    AutoTuneConfig, CheckKind, DreamConfig, DriftConfig, EpisodeFeedback, EvolutionEvalCase,
+    EvolutionTarget, FileBackRequest, GepaConfig, GovernanceRegistry, GraphShapePolicy,
+    InstinctConfig, LintConfig, NudgeConfig, PlaybookDelta, PrivacyConfig, RagasEvalInput,
+    ReferenceSession, SchedulerConfig, SkillEvalCase, SkillOptConfig, SleepCycleConfig,
+    StudentTrialTrace, TestsetGenConfig, ToolCallSpec, ToolCallTrace, TraceStep, TurnObservation,
+    VerificationCheck, active_instincts_for_project, apply_pitfall_patch, approve_pending_mutation,
+    attach_drift_edges, auto_tune_corpus, check_answer_leakage, curate_node_playbook,
+    detect_doc_code_drift, draft_skill_from_reference, enforce_shield_quarantine, evaluate_ragas,
+    evolve_instincts_to_skills, evolve_target_gepa, faithfulness_critic, file_back_synthesis,
+    filter_self_validating_checks, find_first_divergence, generate_eval_testset, observe_instinct,
+    optimize_skill_text, predict_next_turn, prefetch_and_pin_hot_block, record_episode_feedback,
+    reject_pending_mutation, review_turn_and_nudge, rollback_mutation, run_dream_cycle,
+    run_sleep_cycle, run_structural_lint, sanitize_for_memory, sanitize_node_draft,
+    scan_store_security,
 };
 use crate::graph::{
     DEFAULT_COMPLEXITY_THRESHOLD, EntityResolutionConfig, EpisodeOutcome, HypergraphStore,
@@ -34,6 +38,7 @@ use crate::ingest::{
     sync_directory,
 };
 use crate::io::compile_wiki::{WikiVerbosity, compile_wiki_tree};
+use crate::io::crypto_log::{hash_to_hex, verify_inclusion_proof};
 use crate::io::dox::resolve_dox_chain;
 use crate::io::json::JsonValue;
 use crate::io::memcube::{MemCubeExportConfig, export_memcube, inspect_memcube, mount_memcube};
@@ -52,7 +57,7 @@ use crate::retrieval::{
     CcrCache, CompressConfig, DeepResearchConfig, Embedder, GraphRagConfig, GraphRagMode,
     LeannConfig, LeannCsrIndex, LeannSearchConfig, MemR3Config, MetadataFilter, PackerConfig,
     PageIndexTree, QueryRequest, RetrievalEngine, SessionContextWindow, SessionSearchConfig,
-    TurboBitWidth, TurboQuantConfig, TurboQuantIndex, VfsSearchConfig, auto_ask,
+    TurboBitWidth, TurboQuantConfig, TurboQuantIndex, VfsSearchConfig, auto_ask, build_timeline,
     pack_context_dedup, render_session_hits_markdown, run_deep_research, run_graph_rag_cached,
     run_memr3, run_planned_ask, run_rograg, vfs_cat, vfs_grep, vfs_ls, vfs_tree,
 };
@@ -149,6 +154,7 @@ pub fn run_mcp_stdio(
     let mut out = stdout.lock();
     let mut ccr = CcrCache::new();
     let mut dedup_windows: BTreeMap<String, SessionContextWindow> = BTreeMap::new();
+    let mut governance = GovernanceRegistry::new();
 
     for line_res in stdin.lock().lines() {
         let line = line_res?;
@@ -190,7 +196,7 @@ pub fn run_mcp_stdio(
                         "serverInfo",
                         JsonValue::object(vec![
                             ("name", JsonValue::String("agent-wiki-rs".to_string())),
-                            ("version", JsonValue::String("0.9.0".to_string())),
+                            ("version", JsonValue::String("0.11.0".to_string())),
                         ]),
                     ),
                 ]),
@@ -209,6 +215,7 @@ pub fn run_mcp_stdio(
                     manifest,
                     &mut ccr,
                     &mut dedup_windows,
+                    &mut governance,
                     snapshot_path,
                     tool,
                     args,
@@ -232,6 +239,7 @@ fn handle_tool_call(
     manifest: &mut SyncManifest,
     ccr: &mut CcrCache,
     dedup_windows: &mut BTreeMap<String, SessionContextWindow>,
+    governance: &mut GovernanceRegistry,
     snapshot_path: Option<&Path>,
     tool: &str,
     args: Option<&JsonValue>,
@@ -307,6 +315,12 @@ fn handle_tool_call(
                 if let Ok(flt) = parsed_flt {
                     req = req.with_filter(flt);
                 }
+            }
+            if let Some(mps) = args
+                .and_then(|a| a.field("max_per_source"))
+                .and_then(JsonValue::as_u64)
+            {
+                req = req.with_max_per_source(mps as usize);
             }
             let res = engine.search_cached(store, &req);
             let rows: Vec<JsonValue> = res
@@ -419,6 +433,16 @@ fn handle_tool_call(
                 draft = draft.with_claim(ClaimKey::new(sub, pred, scope, val));
             }
 
+            let sanitize_flag = args
+                .and_then(|a| a.field("sanitize"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let mut redactions = 0_usize;
+            if sanitize_flag {
+                let s = sanitize_node_draft(&mut draft, &PrivacyConfig::default());
+                redactions = s.private_blocks_stripped + s.secrets_redacted;
+            }
+
             let wal_draft = draft.clone();
             match retain_node(store, draft) {
                 Ok(outcome) => {
@@ -426,11 +450,12 @@ fn handle_tool_call(
                         let _ = append_wal_op(p, &WalOp::RetainNode(Box::new(wal_draft)));
                     }
                     format!(
-                        "retained {} (action={:?}, superseded={:?}, conflict={})",
+                        "retained {} (action={:?}, superseded={:?}, conflict={}, redacted={})",
                         outcome.node_id,
                         outcome.action,
                         outcome.superseded_nodes,
-                        outcome.conflict.is_some()
+                        outcome.conflict.is_some(),
+                        redactions
                     )
                 }
                 Err(e) => format!("error: {e}"),
@@ -1056,12 +1081,14 @@ fn handle_tool_call(
                 engine: std::mem::take(engine),
                 sync_manifest: std::mem::take(manifest),
                 ccr: std::mem::take(ccr),
+                governance: std::mem::take(governance),
             };
             let res = watch_once(&mut tmp_wiki, dir, &mut state, &cfg, now);
             *store = tmp_wiki.store;
             *engine = tmp_wiki.engine;
             *manifest = tmp_wiki.sync_manifest;
             *ccr = tmp_wiki.ccr;
+            *governance = tmp_wiki.governance;
             match res {
                 Ok(rep) => rep.to_summary_line(),
                 Err(err) => format!("wiki_watch_tick error: {err}"),
@@ -1327,12 +1354,14 @@ fn handle_tool_call(
                 engine: std::mem::take(engine),
                 sync_manifest: std::mem::take(manifest),
                 ccr: std::mem::take(ccr),
+                governance: std::mem::take(governance),
             };
             let res = auto_ask(&mut tmp_wiki, query, agent, project, budget, now);
             *store = tmp_wiki.store;
             *engine = tmp_wiki.engine;
             *manifest = tmp_wiki.sync_manifest;
             *ccr = tmp_wiki.ccr;
+            *governance = tmp_wiki.governance;
             match res {
                 Ok(rep) => rep.rendered,
                 Err(err) => format!("wiki_ask error: {err}"),
@@ -2123,12 +2152,14 @@ fn handle_tool_call(
                 engine: std::mem::take(engine),
                 sync_manifest: std::mem::take(manifest),
                 ccr: std::mem::take(ccr),
+                governance: std::mem::take(governance),
             };
             let res = run_planned_ask(&mut tmp_wiki, query, agent, project, budget, now);
             *store = tmp_wiki.store;
             *engine = tmp_wiki.engine;
             *manifest = tmp_wiki.sync_manifest;
             *ccr = tmp_wiki.ccr;
+            *governance = tmp_wiki.governance;
             match res {
                 Ok(rep) => rep.rendered,
                 Err(err) => format!("wiki_plan_ask error: {err}"),
@@ -2237,12 +2268,14 @@ fn handle_tool_call(
                 engine: std::mem::take(engine),
                 sync_manifest: std::mem::take(manifest),
                 ccr: std::mem::take(ccr),
+                governance: std::mem::take(governance),
             };
             let res = run_rograg(&mut tmp_wiki, query, None, agent, project, budget, now);
             *store = tmp_wiki.store;
             *engine = tmp_wiki.engine;
             *manifest = tmp_wiki.sync_manifest;
             *ccr = tmp_wiki.ccr;
+            *governance = tmp_wiki.governance;
             res.rendered
         }
         "wiki_eval_ragas" => {
@@ -2481,6 +2514,12 @@ fn handle_tool_call(
                         )]);
                     }
                 }
+            }
+            if let Some(mps) = args
+                .and_then(|a| a.field("max_per_source"))
+                .and_then(JsonValue::as_u64)
+            {
+                req = req.with_max_per_source(mps as usize);
             }
             let res = engine.search_cached(store, &req);
             let rows: Vec<JsonValue> = res
@@ -2747,6 +2786,363 @@ fn handle_tool_call(
                 Err(err) => format!("wiki_stack_graph error: {err}"),
             }
         }
+        "wiki_certify" => {
+            let Some(nid) = args
+                .and_then(|a| a.field("node_id"))
+                .and_then(parse_node_id)
+            else {
+                return JsonValue::object(vec![(
+                    "content",
+                    JsonValue::Array(vec![JsonValue::object(vec![
+                        ("type", JsonValue::String("text".to_string())),
+                        (
+                            "text",
+                            JsonValue::String(
+                                "wiki_certify requires `node_id` (e.g. \"n1\")".to_string(),
+                            ),
+                        ),
+                    ])]),
+                )]);
+            };
+            let logical_id = args
+                .and_then(|a| a.field("logical_id"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("skill.default");
+            let reviewer = args
+                .and_then(|a| a.field("reviewer"))
+                .and_then(JsonValue::as_str);
+            let key = args
+                .and_then(|a| a.field("signing_key"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("agent-wiki-default-signing-key");
+            let require_human = args
+                .and_then(|a| a.field("require_human_signoff"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(reviewer.is_some());
+            let policy = GraphShapePolicy {
+                require_human_signoff: require_human,
+                ..GraphShapePolicy::default()
+            };
+            match governance.publish_and_certify(
+                store,
+                nid,
+                logical_id,
+                &policy,
+                key.as_bytes(),
+                reviewer,
+                now,
+            ) {
+                Ok(env) => JsonValue::object(vec![
+                    ("logical_id", JsonValue::String(env.logical_id)),
+                    ("version", JsonValue::Number(f64::from(env.version))),
+                    ("node_id", JsonValue::String(env.node_id.to_string())),
+                    ("state", JsonValue::String(env.state.as_str().to_string())),
+                    ("content_sha256", JsonValue::String(env.content_sha256)),
+                    ("signature_hex", JsonValue::String(env.signature_hex)),
+                    (
+                        "leaf_index",
+                        JsonValue::Number(env.transparency_leaf_index as f64),
+                    ),
+                    (
+                        "checkpoint_root_hex",
+                        JsonValue::String(env.checkpoint_root_hex),
+                    ),
+                    (
+                        "prov_entity_uri",
+                        JsonValue::String(env.prov_bundle.entity_uri),
+                    ),
+                ])
+                .to_json_string(),
+                Err(err) => format!("wiki_certify error: {err}"),
+            }
+        }
+        "wiki_revoke" => {
+            let logical_id = args
+                .and_then(|a| a.field("logical_id"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            if logical_id.is_empty() {
+                "wiki_revoke requires `logical_id`".to_string()
+            } else {
+                let version = args
+                    .and_then(|a| a.field("version"))
+                    .and_then(JsonValue::as_u64)
+                    .map(|v| v as u32);
+                let reason = args
+                    .and_then(|a| a.field("reason"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("revoked via MCP");
+                let revoker = args
+                    .and_then(|a| a.field("revoker"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("mcp-operator");
+                let key = args
+                    .and_then(|a| a.field("signing_key"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("agent-wiki-default-signing-key");
+                match governance.revoke_skill(
+                    store,
+                    logical_id,
+                    version,
+                    reason,
+                    revoker,
+                    key.as_bytes(),
+                    now,
+                ) {
+                    Ok(leaf_idx) => {
+                        if let Some(p) = snapshot_path {
+                            let _ = save_full_snapshot(store, manifest, p);
+                        }
+                        JsonValue::object(vec![
+                            ("revoked", JsonValue::Bool(true)),
+                            ("logical_id", JsonValue::String(logical_id.to_string())),
+                            ("leaf_index", JsonValue::Number(leaf_idx as f64)),
+                            (
+                                "checkpoint_root_hex",
+                                JsonValue::String(hash_to_hex(
+                                    &governance.transparency_log.root_hash(),
+                                )),
+                            ),
+                        ])
+                        .to_json_string()
+                    }
+                    Err(err) => format!("wiki_revoke error: {err}"),
+                }
+            }
+        }
+        "wiki_transparency_log" => {
+            let key = args
+                .and_then(|a| a.field("signing_key"))
+                .and_then(JsonValue::as_str)
+                .map(str::as_bytes);
+            let mut integrity_ok = governance.transparency_log.verify_all_integrity();
+            if let Some(k) = key {
+                integrity_ok &= governance
+                    .transparency_log
+                    .checkpoints
+                    .iter()
+                    .all(|cp| cp.verify_witness(k));
+            }
+            let root_hex = hash_to_hex(&governance.transparency_log.root_hash());
+            let mut fields = vec![
+                (
+                    "tree_size",
+                    JsonValue::Number(governance.transparency_log.len() as f64),
+                ),
+                ("root_hash", JsonValue::String(root_hex)),
+                ("integrity_ok", JsonValue::Bool(integrity_ok)),
+                (
+                    "checkpoints",
+                    JsonValue::Number(governance.transparency_log.checkpoints.len() as f64),
+                ),
+            ];
+            if let Some(leaf_idx) = args
+                .and_then(|a| a.field("leaf_index"))
+                .and_then(JsonValue::as_u64)
+            {
+                let idx = leaf_idx as usize;
+                let verified = governance
+                    .transparency_log
+                    .entries
+                    .get(idx)
+                    .and_then(|entry| {
+                        let proof = governance
+                            .transparency_log
+                            .inclusion_proof(idx, governance.transparency_log.len())?;
+                        let root = governance.transparency_log.root_hash();
+                        Some(verify_inclusion_proof(
+                            entry.canonical_payload.as_bytes(),
+                            &proof,
+                            &root,
+                        ))
+                    })
+                    .unwrap_or(false);
+                fields.push(("leaf_verified", JsonValue::Bool(verified)));
+            }
+            JsonValue::object(fields).to_json_string()
+        }
+        "wiki_distill" => {
+            let skill_title = args
+                .and_then(|a| a.field("skill_title"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("Distilled Procedure");
+            let task_prompt = args
+                .and_then(|a| a.field("task_prompt"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let reference_output = args
+                .and_then(|a| a.field("reference_output"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let parse_steps = |field: &str| -> Vec<TraceStep> {
+                args.and_then(|a| a.field(field))
+                    .and_then(JsonValue::as_array)
+                    .map_or_default(|arr| {
+                        arr.iter()
+                            .map(|item| TraceStep {
+                                tool: item
+                                    .field("tool")
+                                    .and_then(JsonValue::as_str)
+                                    .unwrap_or("shell")
+                                    .to_string(),
+                                action: item
+                                    .field("action")
+                                    .and_then(JsonValue::as_str)
+                                    .unwrap_or("")
+                                    .to_string(),
+                                target_path: item
+                                    .field("target_path")
+                                    .and_then(JsonValue::as_str)
+                                    .map(ToString::to_string),
+                                succeeded: item
+                                    .field("succeeded")
+                                    .and_then(JsonValue::as_bool)
+                                    .unwrap_or(true),
+                                output_excerpt: item
+                                    .field("output_excerpt")
+                                    .and_then(JsonValue::as_str)
+                                    .unwrap_or("")
+                                    .to_string(),
+                            })
+                            .collect()
+                    })
+            };
+            let steps = parse_steps("steps");
+            let checks: Vec<VerificationCheck> = args
+                .and_then(|a| a.field("checks"))
+                .and_then(JsonValue::as_array)
+                .map_or_default(|arr| {
+                    arr.iter()
+                        .filter_map(|item| {
+                            let name = item
+                                .field("name")
+                                .and_then(JsonValue::as_str)
+                                .unwrap_or("check")
+                                .to_string();
+                            let kind = item
+                                .field("kind")
+                                .and_then(JsonValue::as_str)
+                                .unwrap_or("output_contains");
+                            let needle = item
+                                .field("needle")
+                                .and_then(JsonValue::as_str)?
+                                .to_string();
+                            let ck = match kind {
+                                "output_not_contains" => CheckKind::OutputNotContains(needle),
+                                "required_step" => CheckKind::RequiredStep(needle),
+                                "required_file" => CheckKind::RequiredFile(needle),
+                                _ => CheckKind::OutputContains(needle),
+                            };
+                            Some(VerificationCheck { name, kind: ck })
+                        })
+                        .collect()
+                });
+            let session = ReferenceSession {
+                skill_title: skill_title.to_string(),
+                task_prompt: task_prompt.to_string(),
+                steps,
+                reference_output: reference_output.to_string(),
+                candidate_checks: checks,
+                tags: str_list(args.and_then(|a| a.field("tags"))),
+            };
+            let (valid_checks, discarded) = filter_self_validating_checks(&session);
+            let mut drafted = draft_skill_from_reference(&session, &valid_checks);
+            let leak = check_answer_leakage(&drafted, &session.reference_output, 0.25);
+            let mut divergence_rule = None;
+            let student_steps = parse_steps("student_steps");
+            if !student_steps.is_empty() {
+                let student_out = args
+                    .and_then(|a| a.field("student_output"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("");
+                let trace = StudentTrialTrace {
+                    trial_index: 1,
+                    steps: student_steps,
+                    final_output: student_out.to_string(),
+                };
+                if let Some(div) = find_first_divergence(&session, &valid_checks, &trace) {
+                    drafted = apply_pitfall_patch(&drafted, &div.recommended_pitfall_rule);
+                    divergence_rule = Some(div.recommended_pitfall_rule);
+                }
+            }
+            JsonValue::object(vec![
+                ("valid_checks", JsonValue::Number(valid_checks.len() as f64)),
+                (
+                    "discarded_checks",
+                    JsonValue::Array(discarded.into_iter().map(JsonValue::String).collect()),
+                ),
+                ("answer_leaked", JsonValue::Bool(leak.leaked)),
+                ("leak_overlap", JsonValue::Number(leak.overlap_ratio)),
+                (
+                    "pitfall_patch",
+                    divergence_rule.map_or(JsonValue::Null, JsonValue::String),
+                ),
+                ("skill_markdown", JsonValue::String(drafted)),
+            ])
+            .to_json_string()
+        }
+        "wiki_redact" => {
+            let text = args
+                .and_then(|a| a.field("text"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let res = sanitize_for_memory(text, &PrivacyConfig::default());
+            JsonValue::object(vec![
+                ("cleaned", JsonValue::String(res.cleaned)),
+                (
+                    "private_blocks_stripped",
+                    JsonValue::Number(res.private_blocks_stripped as f64),
+                ),
+                (
+                    "secrets_redacted",
+                    JsonValue::Number(res.secrets_redacted as f64),
+                ),
+                (
+                    "redacted_categories",
+                    JsonValue::Array(
+                        res.redacted_categories
+                            .into_iter()
+                            .map(JsonValue::String)
+                            .collect(),
+                    ),
+                ),
+            ])
+            .to_json_string()
+        }
+        "wiki_timeline" => {
+            let Some(anchor) = args
+                .and_then(|a| a.field("anchor_id"))
+                .and_then(parse_node_id)
+            else {
+                return JsonValue::object(vec![(
+                    "content",
+                    JsonValue::Array(vec![JsonValue::object(vec![
+                        ("type", JsonValue::String("text".to_string())),
+                        (
+                            "text",
+                            JsonValue::String(
+                                "wiki_timeline requires `anchor_id` (e.g. \"n1\")".to_string(),
+                            ),
+                        ),
+                    ])]),
+                )]);
+            };
+            let before = args
+                .and_then(|a| a.field("before"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(5) as usize;
+            let after = args
+                .and_then(|a| a.field("after"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(5) as usize;
+            let agent = args
+                .and_then(|a| a.field("agent_id"))
+                .and_then(JsonValue::as_str);
+            let project = args
+                .and_then(|a| a.field("project_scope"))
+                .and_then(JsonValue::as_str);
+            build_timeline(store, anchor, before, after, agent, project, now).rendered
+        }
         _ => format!("unknown tool: {tool}"),
     };
 
@@ -2984,6 +3380,30 @@ fn tool_manifest(store: &HypergraphStore) -> JsonValue {
         (
             "wiki_stack_graph",
             "Run file-incremental Stack-Graph push/pop scope-stack symbol resolution for disambiguated goto-definition and find-references without an LSP server.",
+        ),
+        (
+            "wiki_certify",
+            "Validate a skill against SHACL graph-shape policies, canonicalize via RFC 8785 JCS, sign with HMAC-SHA256, attach W3C PROV-O lineage, and anchor into the RFC 6962 Merkle transparency log.",
+        ),
+        (
+            "wiki_revoke",
+            "Execute instant Signet kill-switch revocation for a logical skill ID: marks versions Revoked, archives/tags hypergraph nodes, and appends a signed RFC 6962 revocation event.",
+        ),
+        (
+            "wiki_transparency_log",
+            "Inspect and cryptographically verify RFC 6962 Binary Merkle Transparency Log checkpoints, root hash, and O(log N) leaf inclusion proofs.",
+        ),
+        (
+            "wiki_distill",
+            "Distill a teacher ReferenceSession into a clean-room SKILL.md with Self-Validating Reference Check Gate, No-Leaked-Answers Guard, and First-Divergence pitfall patching.",
+        ),
+        (
+            "wiki_redact",
+            "Run write-time privacy & credential redaction stripping <private>...</private> blocks and scrubbing PEM keys, DB passwords, JWTs, and vendor API tokens before persistence.",
+        ),
+        (
+            "wiki_timeline",
+            "Navigate the chronological before/anchor/after neighborhood around any hypergraph node following NextPassage chains and tx_from timestamps with strict ACL/TTL isolation.",
         ),
     ];
     let tools: Vec<JsonValue> = base_tools

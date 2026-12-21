@@ -1,4 +1,4 @@
-//! CLI runner for the 33-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 34-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v0.10.0 (TurboQuant+AST+SG)",
+        "AgentWiki v0.11.0 (Signet+Distill)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 33-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 34-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -662,5 +662,23 @@ fn main() {
         t33.ast_grep_metavars_relational_and_yaml_fix_ok,
         t33.stack_graph_disambiguation_and_incremental_ok,
         t33.graph_stanzas_inherited_scope_and_sync_ok
+    );
+
+    let t34 = &summary.track34_v0110_signet_distill_privacy_timeline;
+    println!(
+        "\nTRACK 34: v0.11.0 Signet Crypto Governance, Skill-Distill, Privacy Redaction, Diversity Cap & Timeline"
+    );
+    println!("{}", "-".repeat(84));
+    println!(
+        "  SHA-256+JCS+RFC6962 Merkle: {} | Signet SHACL+Certify+Revoke: {} | Skill-Distill k-of-n+Leak: {}",
+        t34.crypto_sha256_jcs_and_rfc6962_merkle_ok,
+        t34.signet_shacl_certify_tamper_and_revoke_ok,
+        t34.skill_distill_checks_leak_divergence_and_k_of_n_ok
+    );
+    println!(
+        "  Write-Time Privacy Redact:  {} | Per-Source Diversity Cap:    {} | Timeline Window + ACL:     {}",
+        t34.privacy_write_time_redaction_ok,
+        t34.diversity_cap_across_sessions_ok,
+        t34.chronological_timeline_acl_ok
     );
 }

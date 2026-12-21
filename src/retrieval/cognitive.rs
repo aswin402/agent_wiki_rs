@@ -79,6 +79,9 @@ pub struct QueryRequest {
     pub agent_id: Option<String>,
     /// Optional composable `LEANN`-style structured [`MetadataFilter`] predicate.
     pub metadata_filter: Option<MetadataFilter>,
+    /// Optional per-source / per-session diversity cap (`agentmemory`-style) limiting how many
+    /// hits any single `source_loc` or session bucket may contribute to `top_k`.
+    pub max_per_source: Option<usize>,
     /// Maximum ranked results returned by `search`.
     pub top_k: usize,
 }
@@ -97,6 +100,7 @@ impl QueryRequest {
             project_scope: None,
             agent_id: None,
             metadata_filter: None,
+            max_per_source: None,
             top_k: 12,
         }
     }
@@ -164,6 +168,13 @@ impl QueryRequest {
     #[must_use]
     pub fn with_filter(mut self, filter: MetadataFilter) -> Self {
         self.metadata_filter = Some(filter);
+        self
+    }
+
+    /// Limits how many ranked results may originate from any single `source_loc` / session bucket.
+    #[must_use]
+    pub const fn with_max_per_source(mut self, cap: usize) -> Self {
+        self.max_per_source = if cap == 0 { None } else { Some(cap) };
         self
     }
 
@@ -318,7 +329,11 @@ impl RetrievalEngine {
             kind_tag: kinds.join(","),
             tags_key: tags.join(","),
             budget_or_top_k: req.top_k,
-            mode_tag: format!("search:cand={}:flt={flt_fp:016x}", req.include_candidates),
+            mode_tag: format!(
+                "search:cand={}:flt={flt_fp:016x}:mps={}",
+                req.include_candidates,
+                req.max_per_source.unwrap_or(0)
+            ),
         };
         let q_emb = self
             .local_embedder
@@ -724,6 +739,35 @@ impl RetrievalEngine {
                 b.score
                     .total_cmp(&a.score)
                     .then_with(|| a.node_id.cmp(&b.node_id))
+            });
+        }
+        if let Some(cap) = req.max_per_source
+            && cap > 0
+        {
+            let mut per_bucket: BTreeMap<String, usize> = BTreeMap::new();
+            scored.retain(|item| {
+                let bucket = store.node(item.node_id).map_or_else(
+                    || item.node_id.to_string(),
+                    |n| {
+                        n.tags
+                            .iter()
+                            .find(|t| t.starts_with("session:"))
+                            .cloned()
+                            .or_else(|| {
+                                n.source_loc
+                                    .as_deref()
+                                    .map(|loc| loc.split(':').next().unwrap_or(loc).to_string())
+                            })
+                            .unwrap_or_else(|| item.node_id.to_string())
+                    },
+                );
+                let count = per_bucket.entry(bucket).or_insert(0);
+                if *count >= cap {
+                    false
+                } else {
+                    *count += 1;
+                    true
+                }
             });
         }
         scored.truncate(req.top_k);
