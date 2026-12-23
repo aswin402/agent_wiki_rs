@@ -23,9 +23,12 @@ use crate::evolve::{
 use crate::graph::{EpisodeOutcome, HypergraphStore, SemanticCatalog, retain_node};
 use crate::ingest::SyncManifest;
 use crate::io::json::JsonValue;
+use crate::io::lock::{FileLockConfig, with_store_lock};
+#[cfg(test)]
+use crate::io::persistence::save_full_snapshot;
 use crate::io::persistence::{
     extract_str_array, load_full_snapshot, parse_edge_kind, parse_kind, parse_node_id, parse_role,
-    parse_status, parse_trust, save_full_snapshot,
+    parse_status, parse_trust, save_full_snapshot_unlocked,
 };
 use crate::model::{
     AccessPolicy, AccessVisibility, BiTemporal, BlockVisibility, ClaimKey, CoreMemoryBlock,
@@ -170,25 +173,29 @@ pub fn wal_path_for(snapshot_path: &Path) -> PathBuf {
     snapshot_path.with_file_name(format!("{stem}.wal.jsonl"))
 }
 
-/// Appends a single checksummed [`WalOp`] record to the WAL companion file in $O(1)$ time.
+/// Appends a single checksummed [`WalOp`] record to the WAL companion file in $O(1)$ time
+/// under an exclusive cross-process atomic file lock.
 ///
 /// Returns the exact number of bytes written (including trailing newline).
 pub fn append_wal_op(snapshot_path: impl AsRef<Path>, op: &WalOp) -> Result<usize> {
-    let wal_path = wal_path_for(snapshot_path.as_ref());
+    let snap = snapshot_path.as_ref();
+    let wal_path = wal_path_for(snap);
     if let Some(parent) = wal_path.parent()
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent)?;
     }
     let line = encode_wal_record(op);
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&wal_path)?;
-    file.write_all(line.as_bytes())?;
-    file.write_all(b"\n")?;
-    file.flush()?;
-    Ok(line.len() + 1)
+    with_store_lock(snap, FileLockConfig::default(), || {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&wal_path)?;
+        file.write_all(line.as_bytes())?;
+        file.write_all(b"\n")?;
+        file.flush()?;
+        Ok(line.len() + 1)
+    })
 }
 
 /// Inspects on-disk snapshot and companion WAL statistics without mutating state.
@@ -302,25 +309,28 @@ pub fn load_full_with_wal(
     Ok((store, manifest, replay))
 }
 
-/// Atomically writes a fresh compacted v5 snapshot and removes the companion WAL file.
+/// Atomically writes a fresh compacted v5 snapshot and removes the companion WAL file under
+/// an exclusive cross-process atomic file lock.
 pub fn compact_wal_to_snapshot(
     store: &HypergraphStore,
     manifest: &SyncManifest,
     snapshot_path: impl AsRef<Path>,
 ) -> Result<WalCompactionReport> {
     let snap = snapshot_path.as_ref();
-    let before = inspect_wal(snap)?;
-    save_full_snapshot(store, manifest, snap)?;
-    if before.wal_exists {
-        fs::remove_file(&before.wal_path)?;
-    }
-    let snapshot_bytes = fs::metadata(snap).map_or(0, |m| m.len());
-    Ok(WalCompactionReport {
-        records_compacted: before.pending_records,
-        wal_bytes_freed: before.wal_bytes,
-        snapshot_bytes,
-        nodes_total: store.node_count(),
-        edges_total: store.edge_count(),
+    with_store_lock(snap, FileLockConfig::default(), || {
+        let before = inspect_wal(snap)?;
+        save_full_snapshot_unlocked(store, manifest, snap)?;
+        if before.wal_exists {
+            fs::remove_file(&before.wal_path)?;
+        }
+        let snapshot_bytes = fs::metadata(snap).map_or(0, |m| m.len());
+        Ok(WalCompactionReport {
+            records_compacted: before.pending_records,
+            wal_bytes_freed: before.wal_bytes,
+            snapshot_bytes,
+            nodes_total: store.node_count(),
+            edges_total: store.edge_count(),
+        })
     })
 }
 

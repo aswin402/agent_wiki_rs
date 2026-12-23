@@ -652,15 +652,27 @@ pub fn encode_snapshot_metadata_json(
     JsonValue::object(root_fields)
 }
 
-/// Saves `store` and `manifest` losslessly to a deterministic JSON snapshot file.
+/// Saves `store` and `manifest` losslessly to a deterministic JSON snapshot file under an
+/// exclusive cross-process atomic file lock.
 pub fn save_full_snapshot(
     store: &HypergraphStore,
     manifest: &SyncManifest,
     path: impl AsRef<Path>,
 ) -> Result<()> {
+    let target = path.as_ref();
+    crate::io::lock::with_store_lock(target, crate::io::lock::FileLockConfig::default(), || {
+        save_full_snapshot_unlocked(store, manifest, target)
+    })
+}
+
+/// Internal unlocked snapshot writer used by callers that already hold the store's [`FileLockGuard`].
+pub(crate) fn save_full_snapshot_unlocked(
+    store: &HypergraphStore,
+    manifest: &SyncManifest,
+    target: &Path,
+) -> Result<()> {
     let root = encode_full_snapshot_json(store, manifest);
 
-    let target = path.as_ref();
     if let Some(parent) = target.parent()
         && !parent.as_os_str().is_empty()
     {

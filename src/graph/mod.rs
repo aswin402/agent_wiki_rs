@@ -15,6 +15,7 @@ pub mod semantic_layer;
 pub mod stack_graph;
 pub mod store;
 pub mod topology;
+pub mod trajectory_causal;
 
 pub use algo::{
     ArticulationNode, BridgeEdge, ChokePoint, CondensationReport, CycleBreakerEdge, DominatorTree,
@@ -81,4 +82,9 @@ pub use topology::{
     ArchitectureTopology, CodeLayer, DEFAULT_COMPLEXITY_THRESHOLD, DesignPatternFinding,
     ImpactReport, ModuleMetrics, analyze_impact, analyze_topology, detect_design_patterns,
     git_changed_files,
+};
+pub use trajectory_causal::{
+    CausalRootCauseHop, CausalTrajectoryReport, FailureRootCauseReport, TRAJ_OK_KEY,
+    TRAJ_READS_KEY, TRAJ_RUN_KEY, TRAJ_STEP_KEY, TRAJ_WRITES_KEY, TrajectoryStep,
+    record_causal_trajectory, trace_failure_root_cause,
 };

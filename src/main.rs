@@ -11,14 +11,14 @@ use agent_wiki_rs::evolve::{
     AbEvalConfig, AspectCriticSpec, AutoTuneConfig, CheckKind, DecisionDraft, DecisionOutcome,
     DispositionProfile, DistillConfig, DreamConfig, DriftConfig, FileBackRequest, GraphShapePolicy,
     InstinctConfig, JitRetrieveConfig, LifecycleConfig, LintConfig, LiveAbConfig, MemSkillEvalCase,
-    MindConfig, PrivacyConfig, RagasEvalInput, ReferenceSession, RubricScale, SchedulerConfig,
-    SkillEvalCase, SkillFactoryConfig, SkillOptConfig, SleepCycleConfig,
-    StaticDynamicProfileConfig, SubprocessDistillConfig, TestsetGenConfig, TraceStep,
-    VerificationCheck, accept_distilled_skill, active_instincts_for_project, check_answer_leakage,
-    draft_skill_from_reference, extract_reference_from_episode, extract_reference_from_jsonl,
-    filter_self_validating_checks, parse_eval_suite_json, parse_live_ab_manifest_json,
-    parse_paired_observations_json, parse_swebench_tasks_json, run_subprocess_distillation_loop,
-    sanitize_node_draft,
+    MindConfig, PrivacyConfig, PublicBenchConfig, PublicBenchmarkFormat, RagasEvalInput,
+    ReferenceSession, RubricScale, SchedulerConfig, SkillEvalCase, SkillFactoryConfig,
+    SkillOptConfig, SleepCycleConfig, StaticDynamicProfileConfig, SubprocessDistillConfig,
+    TestsetGenConfig, TraceStep, VerificationCheck, accept_distilled_skill,
+    active_instincts_for_project, check_answer_leakage, draft_skill_from_reference,
+    extract_reference_from_episode, extract_reference_from_jsonl, filter_self_validating_checks,
+    parse_eval_suite_json, parse_live_ab_manifest_json, parse_paired_observations_json,
+    parse_swebench_tasks_json, run_subprocess_distillation_loop, sanitize_node_draft,
 };
 use agent_wiki_rs::graph::{
     CausalChainConfig, CertificationStatus, CertifiedMetric, CoAccessConfig, CommunityConfig,
@@ -31,14 +31,15 @@ use agent_wiki_rs::ingest::{
     render_ast_matches_markdown, scan_directory_ast_rules,
 };
 use agent_wiki_rs::io::{
-    AgentFileConfig, Ed25519Keypair, EmbeddingModelPreset, HarnessTarget, JsonValue, JuliaClient,
-    LocalModelEmbedder, McpToolProfile, MemCubeExportConfig, MemFsConfig, MemoryRouterConfig,
-    PreCompactRequest, ProxyConfig, SkillPackageConfig, SkillPackageTarget, SquashConfig,
-    StagedFile, ToolObservation, WalOp, WatchConfig, WatchState, WikiVerbosity,
-    generate_harness_hooks_config, generate_mcp_server_config, hash_to_hex, hook_observe,
-    hook_pre_compact, hook_session_end_with_observations, hook_session_start,
-    list_staged_proposals, parse_session_transcript_text, run_lsp_stdio,
-    run_mcp_stdio_with_profile, serve_context_proxy, serve_memory_router_proxy, serve_web_ui,
+    AgentFileConfig, DaemonConfig, Ed25519Keypair, EmbeddingModelPreset, HarnessTarget, JsonValue,
+    JuliaClient, LocalModelEmbedder, McpHttpConfig, McpToolProfile, MemCubeExportConfig,
+    MemFsConfig, MemoryRouterConfig, PreCompactRequest, ProxyConfig, SkillPackageConfig,
+    SkillPackageTarget, SquashConfig, StagedFile, ToolObservation, WalOp, WatchConfig, WatchState,
+    WikiVerbosity, discover_running_daemon, generate_harness_hooks_config,
+    generate_mcp_server_config, hash_to_hex, hook_observe, hook_pre_compact,
+    hook_session_end_with_observations, hook_session_start, list_staged_proposals,
+    parse_session_transcript_text, run_lsp_stdio, run_mcp_stdio_with_profile, serve_context_proxy,
+    serve_mcp_streamable_http_blocking, serve_memory_router_proxy, serve_web_ui, start_daemon,
     wal_path_for, watch_loop,
 };
 use agent_wiki_rs::model::{
@@ -51,9 +52,9 @@ use agent_wiki_rs::retrieval::{
     DeepResearchConfig, ExactDistanceMetric, FacetField, FaqEntry, GraphRagConfig, GraphRagMode,
     LeannConfig, LeannSearchConfig, MemR3Config, MemoInterrogateConfig, MemorillaConfig,
     MetadataFilter, Model2VecModel, PageIndexConfig, PageIndexTree, QueryRequest,
-    RetrievalCriteria, ScrollCursor, SearchRecipe, SessionSearchConfig, StructuredExportSchema,
-    TurboBitWidth, TurboQuantConfig, VfsSearchConfig, XMemoryConfig, XMemoryRetrieveConfig,
-    render_session_hits_markdown,
+    RecognitionMemoryConfig, RetrievalCriteria, ScrollCursor, SearchRecipe, SessionSearchConfig,
+    StructuredExportSchema, TurboBitWidth, TurboQuantConfig, VfsSearchConfig, XMemoryConfig,
+    XMemoryRetrieveConfig, render_session_hits_markdown,
 };
 
 fn main() {
@@ -5915,6 +5916,171 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 println!("{}", rep.jsonl);
             }
         }
+        "daemon" => {
+            let sub = args.get(1).map_or("status", String::as_str);
+            match sub {
+                "start" => {
+                    let wiki = load_with_local_model(&db_path)?;
+                    let mut cfg = DaemonConfig::new(&db_path);
+                    cfg.auth_token = flag_value(&args[2..], "--token").map(ToString::to_string);
+                    let handle = start_daemon(wiki, cfg)?;
+                    println!(
+                        "Warm AgentWiki daemon listening at {} (Ctrl-C to stop)",
+                        handle.endpoint().to_uri()
+                    );
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(60));
+                    }
+                }
+                "status" => {
+                    if let Some(client) = discover_running_daemon(&db_path) {
+                        let st = client.stats()?;
+                        println!(
+                            "Daemon RUNNING: nodes={} edges={} served={} writes={} cache_hits={} uptime={}ms",
+                            st.nodes,
+                            st.edges,
+                            st.requests_served,
+                            st.writes_serialized,
+                            st.cache_hits,
+                            st.uptime_ms
+                        );
+                    } else {
+                        println!("Daemon not running for {}", db_path.display());
+                    }
+                }
+                "query" => {
+                    if args.len() < 3 {
+                        eprintln!("Usage: agent-wiki daemon query <query> [--top-k 5]");
+                        process::exit(2);
+                    }
+                    let top_k = flag_value(&args[3..], "--top-k")
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(5);
+                    if let Some(client) = discover_running_daemon(&db_path) {
+                        let resp = client.search(&args[2], top_k, now_ts())?;
+                        println!("{}", resp.to_json_string());
+                    } else {
+                        eprintln!("No running daemon found for {}", db_path.display());
+                        process::exit(1);
+                    }
+                }
+                "stop" => {
+                    if let Some(client) = discover_running_daemon(&db_path) {
+                        let _ =
+                            client.request(vec![("op", JsonValue::String("shutdown".to_string()))]);
+                        println!("Sent shutdown to running daemon");
+                    } else {
+                        println!("No running daemon found");
+                    }
+                }
+                other => {
+                    eprintln!(
+                        "Unknown daemon subcommand '{other}' (expected start|status|query|stop)"
+                    );
+                    process::exit(2);
+                }
+            }
+        }
+        "mcp-http" => {
+            let bind_str = flag_value(&args[1..], "--bind").unwrap_or("127.0.0.1:7879");
+            let bind_addr: std::net::SocketAddr = bind_str.parse().map_err(|e| {
+                agent_wiki_rs::error::WikiError::InvalidInput(format!(
+                    "invalid --bind '{bind_str}': {e}"
+                ))
+            })?;
+            let profile = flag_value(&args[1..], "--profile")
+                .map_or(McpToolProfile::Core, McpToolProfile::parse_str);
+            let bearer_token = flag_value(&args[1..], "--token").map(ToString::to_string);
+            let wiki = load_with_local_model(&db_path)?;
+            serve_mcp_streamable_http_blocking(
+                wiki,
+                McpHttpConfig {
+                    bind_addr,
+                    profile,
+                    snapshot_path: Some(db_path.clone()),
+                    bearer_token,
+                },
+            )?;
+        }
+        "pipe" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki pipe '<json_steps_array>' [--agent <a>]");
+                process::exit(2);
+            }
+            let parsed = JsonValue::parse(&args[1])?;
+            let steps = parsed.as_array().ok_or_else(|| {
+                agent_wiki_rs::error::WikiError::InvalidInput(
+                    "pipe argument must be a JSON array of step objects".to_string(),
+                )
+            })?;
+            let agent = flag_value(&args[2..], "--agent");
+            let mut wiki = load_with_local_model(&db_path)?;
+            let rep = wiki.execute_pipe(steps, agent, now_ts())?;
+            println!("{}", rep.to_json().to_json_string());
+        }
+        "body-slab" => {
+            let out_path = args.get(1).filter(|a| !a.starts_with("--")).map_or_else(
+                || agent_wiki_rs::io::companion_slab_path(&db_path),
+                PathBuf::from,
+            );
+            let dehydrate = args.iter().any(|a| a == "--dehydrate");
+            let mut wiki = load_or_new(&db_path)?;
+            let info = if dehydrate {
+                wiki.dehydrate_bodies(&out_path, 256)?
+            } else {
+                wiki.write_body_slab(&out_path)?
+            };
+            println!(
+                "Cold Body Slab '{}': records={} slab={}B raw_bodies={}B ram_freed={}B sha256={}",
+                out_path.display(),
+                info.records,
+                info.slab_bytes,
+                info.raw_body_bytes,
+                info.ram_bytes_freed,
+                &info.sha256_hex[..16]
+            );
+        }
+        "eval-public" => {
+            if args.len() < 3 {
+                eprintln!(
+                    "Usage: agent-wiki eval-public <locomo|longmemeval|memoryagentbench|amabench> <dataset_file> [--no-recognition]"
+                );
+                process::exit(2);
+            }
+            let fmt = PublicBenchmarkFormat::parse(&args[1])?;
+            let cfg = PublicBenchConfig {
+                use_recognition_memory: !args.iter().any(|a| a == "--no-recognition"),
+                ..PublicBenchConfig::default()
+            };
+            let rep = AgentWiki::eval_public_dataset_file(&args[2], fmt, cfg)?;
+            println!("{}", rep.to_json().to_json_string());
+        }
+        "recognition-search" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki recognition-search <query> [--top-k 5]");
+                process::exit(2);
+            }
+            let top_k = flag_value(&args[2..], "--top-k")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(5);
+            let mut wiki = load_with_local_model(&db_path)?;
+            let req = QueryRequest::current(&args[1], now_ts()).with_top_k(top_k);
+            let (res, rec) = wiki.search_recognition(&req, RecognitionMemoryConfig::default());
+            println!(
+                "RecognitionMemory: accepted={} pruned={} julia={}",
+                rec.seeds_accepted, rec.seeds_pruned, rec.julia_verified
+            );
+            for h in &res.ranked {
+                let title = wiki.store.node(h.node_id).map_or("", |n| n.title.as_str());
+                println!(
+                    "  [{}] score={:.3} (ppr={:.3}) {}",
+                    h.node_id.raw(),
+                    h.score,
+                    h.ppr_score,
+                    title
+                );
+            }
+        }
         "mcp" => {
             let profile = flag_value(&args[1..], "--profile")
                 .map_or_else(McpToolProfile::from_env, McpToolProfile::parse_str);
@@ -6126,7 +6292,13 @@ fn print_usage() {
            compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (drift, how-to guides, llms.txt, static HTML)\n  \
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp [--profile core|dev|full]                             Run stdio MCP JSON-RPC 2.0 server (12 Core / 24 Dev / 130 Full tools + lazy wiki_dispatch)\n\n\
-         Run `forge run --release --bin agent-wiki-bench` for the 48-track benchmark suite."
+           daemon <start|status|query|stop> [--token <t>]             Warm local Unix-socket/loopback daemon (42-62 us RTT, >450x faster than cold CLI)\n  \
+           mcp-http [--bind 127.0.0.1:7879] [--profile core|dev|full] MCP 2025-2026 Streamable HTTP server (/mcp POST + SSE + Mcp-Session-Id + wiki:// Resources)\n  \
+           pipe '<json_steps_array>' [--agent <a>]                    Code-Mode multi-step in-process query pipeline (search|filter|expand|causal|pack|project)\n  \
+           body-slab [out.awslab] [--dehydrate]                       Random-access cold L2 body slab (-98.8% RAM, O(1) seek + SHA-256 tamper guard)\n  \
+           eval-public <locomo|longmemeval|memoryagentbench|amabench> <file> Standardized public benchmark runner (Token-F1, Recall@K, Abstention, Causal)\n  \
+           recognition-search <query> [--top-k 5]                     HippoRAG 2 Recognition-Memory pre-PPR seed-pruned retrieval\n  \
+           mcp [--profile core|dev|full]                             Run stdio MCP JSON-RPC 2.0 server (12 Core / 24 Dev / 131 Full tools + wiki:// Resources + wiki_pipe)\n\n\
+         Run `forge run --release --bin agent-wiki-bench` for the 50-track benchmark suite."
     );
 }

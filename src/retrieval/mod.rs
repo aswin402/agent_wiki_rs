@@ -22,6 +22,7 @@ pub mod pageindex;
 pub mod postprocess;
 pub mod query_cache;
 pub mod query_rewrite;
+pub mod recognition;
 pub mod rewoo;
 pub mod semantic;
 pub mod session_search;
@@ -100,6 +101,10 @@ pub use postprocess::{
 };
 pub use query_cache::{QueryCacheScope, SemanticCacheStats, SemanticQueryCache};
 pub use query_rewrite::{ConversationTurn, QueryRewriteResult, rewrite_followup_query};
+pub use recognition::{
+    RecognitionMemoryConfig, RecognitionMemoryReport, RecognitionSeedAudit,
+    filter_seeds_with_recognition_memory, search_with_recognition_memory,
+};
 pub use rewoo::{
     CitationSpan, CitationVerificationReport, GhostCitation, PseudoHydeExpansion,
     RewooExecutionReport, RewooOp, RewooPlan, RewooStep, RewooStepOutput, execute_rewoo_plan,

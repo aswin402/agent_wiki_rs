@@ -27,9 +27,9 @@
     <br />
     <a href="docs/EXTERNAL_BENCHMARK_SHOWDOWN.md">External Showdown</a>
     &middot;
-    <a href="docs/BENCHMARK_LOG.md">48-Track Benchmarks</a>
+    <a href="docs/BENCHMARK_LOG.md">50-Track Benchmarks</a>
     &middot;
-    <a href="CHANGELOG.md">Changelog (v0.25.0)</a>
+    <a href="CHANGELOG.md">Changelog (v0.26.0)</a>
     &middot;
     <a href="https://github.com/aswin402/agent_wiki_rs/issues/new">Report Bug</a>
     &middot;

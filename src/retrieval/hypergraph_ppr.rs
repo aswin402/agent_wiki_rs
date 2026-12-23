@@ -265,36 +265,49 @@ impl Default for HypergraphPprConfig {
     }
 }
 
-/// Cached flat CSR-style topology + reusable zero-allocation scratchpad buffers.
+/// Cached flat single-allocation CSR topology + reusable zero-allocation scratchpad buffers.
+///
+/// Stores the neutral base hypergraph in two contiguous CSR arrays (`adj_offsets`/`adj_entries`
+/// and `member_offsets`/`members`) eliminating `V + E` per-node/per-edge heap vectors, and applies
+/// dynamic [`SignalEdgeWeights`] inline at diffusion time with zero topology rebuilds!
 #[derive(Debug, Clone, Default)]
 pub struct HypergraphCache {
     built_revision: u64,
     built_gamma_bits: u64,
     built_fb_bits: u64,
-    built_signal_fp: u64,
     node_ids: Vec<NodeId>,
     id_to_idx: HashMap<NodeId, usize>,
     node_out_deg: Vec<f64>,
     node_assoc_out_deg: Vec<f64>,
     node_edge_count: Vec<usize>,
-    /// Incident active hyperedge indices per node (`node_idx -> Vec<(edge_idx, out_weight)>`).
-    node_adj: Vec<Vec<(usize, f64)>>,
+    /// Flat CSR offsets into `adj_entries` (`len == node_ids.len() + 1`).
+    adj_offsets: Vec<u32>,
+    /// Contiguous incident active hyperedge entries `(edge_idx, base_out_weight)`.
+    adj_entries: Vec<(u32, f64)>,
     edges: Vec<CachedEdge>,
+    /// Flat CSR offsets into `edge_members` (`len == edges.len() + 1`).
+    member_offsets: Vec<u32>,
+    /// Contiguous edge participants `(node_idx, out_weight, in_weight)`.
+    edge_members: Vec<(u32, f64, f64)>,
     // Reusable zero-hash scratchpad arrays sized to `node_ids.len()` / `edges.len()`.
     frontier_val: Vec<f64>,
     next_val: Vec<f64>,
     heat_val: Vec<f64>,
     edge_inflow: Vec<f64>,
     edge_active_srcs: Vec<u16>,
+    // Reusable active-set index buffers (eliminates per-query Vec allocations!).
+    active_frontier_buf: Vec<usize>,
+    next_frontier_buf: Vec<usize>,
+    active_edges_buf: Vec<usize>,
+    touched_heat_buf: Vec<usize>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 struct CachedEdge {
     kind: EdgeKind,
     weight: f64,
-    /// `(node_idx, out_weight, in_weight)`
-    members: Vec<(usize, f64, f64)>,
     in_weight_sum: f64,
+    is_assoc: bool,
 }
 
 impl HypergraphCache {
@@ -304,22 +317,21 @@ impl HypergraphCache {
         Self::default()
     }
 
-    /// Rebuilds the cached Current-mode CSR topology if the store mutated.
+    /// Rebuilds the cached Current-mode flat CSR topology ONLY when the store or structural
+    /// parameters mutate — dynamic [`SignalEdgeWeights`] are applied inline in `O(active)`!
     pub fn sync_current(
         &mut self,
         store: &HypergraphStore,
         now: crate::model::Timestamp,
         gamma: f64,
         feedback_influence: f64,
-        signal_weights: SignalEdgeWeights,
+        _signal_weights: SignalEdgeWeights,
     ) {
         let gamma_bits = gamma.to_bits();
         let fb_bits = feedback_influence.to_bits();
-        let sig_fp = signal_weights.fingerprint();
         if self.built_revision == store.revision()
             && self.built_gamma_bits == gamma_bits
             && self.built_fb_bits == fb_bits
-            && self.built_signal_fp == sig_fp
             && self.node_ids.len() == store.node_count()
         {
             return;
@@ -329,12 +341,10 @@ impl HypergraphCache {
             TemporalQuery::Current(now),
             gamma,
             feedback_influence,
-            signal_weights,
         );
         self.built_revision = store.revision();
         self.built_gamma_bits = gamma_bits;
         self.built_fb_bits = fb_bits;
-        self.built_signal_fp = sig_fp;
     }
 }
 
@@ -362,13 +372,8 @@ pub fn run_hypergraph_diffusion_cached(
             run_flat_heat_kernel(cache, seed_scores, cfg)
         }
         TemporalQuery::PointInTime { .. } | TemporalQuery::AllHistory => {
-            let mut tmp = build_topology(
-                store,
-                temporal,
-                cfg.edge_size_gamma,
-                cfg.feedback_influence,
-                cfg.signal_weights,
-            );
+            let mut tmp =
+                build_topology(store, temporal, cfg.edge_size_gamma, cfg.feedback_influence);
             run_flat_heat_kernel(&mut tmp, seed_scores, cfg)
         }
     }
@@ -391,7 +396,6 @@ fn build_topology(
     temporal: TemporalQuery,
     edge_size_gamma: f64,
     feedback_influence: f64,
-    signal_weights: SignalEdgeWeights,
 ) -> HypergraphCache {
     let node_ids: Vec<NodeId> = store.nodes().map(|n| n.id).collect();
     let n = node_ids.len();
@@ -400,13 +404,17 @@ fn build_topology(
         id_to_idx.insert(nid, idx);
     }
 
-    let mut edges = Vec::new();
+    let mut edges = Vec::with_capacity(store.edge_count());
+    let mut member_offsets = Vec::with_capacity(store.edge_count() + 1);
+    member_offsets.push(0_u32);
+    let mut edge_members: Vec<(u32, f64, f64)> = Vec::with_capacity(store.edge_count() * 2);
     let mut node_out_deg = vec![0.0_f64; n];
     let mut node_assoc_out_deg = vec![0.0_f64; n];
     let mut node_edge_count = vec![0_usize; n];
-    let mut node_adj: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
     let is_current = matches!(temporal, TemporalQuery::Current(_));
 
+    // Pass 1: build flat edge member table & count per-node outgoing adjacency degree.
+    let mut tmp_members: Vec<(usize, f64, f64)> = Vec::with_capacity(8);
     for edge in store.edges() {
         let edge_active = match edge.kind {
             EdgeKind::Supersedes if is_current => true,
@@ -419,16 +427,10 @@ fn build_topology(
         if card < 2.0 {
             continue;
         }
-        let sig_mult = if signal_weights.is_neutral() {
-            1.0
-        } else {
-            signal_weights.multiplier_for(edge.kind)
-        };
-        let eff_w = edge.effective_weight_with_feedback(feedback_influence)
-            * sig_mult
-            * card.powf(-edge_size_gamma);
+        let eff_w =
+            edge.effective_weight_with_feedback(feedback_influence) * card.powf(-edge_size_gamma);
 
-        let mut members = Vec::with_capacity(edge.participants.len());
+        tmp_members.clear();
         let mut in_sum = 0.0;
 
         for p in &edge.participants {
@@ -459,33 +461,57 @@ fn build_topology(
             }
 
             if ow > 0.0 || iw > 0.0 {
-                members.push((u, ow, iw));
+                tmp_members.push((u, ow, iw));
                 in_sum += iw;
             }
         }
 
-        if members.len() >= 2 && in_sum > 1e-12 {
-            let edge_idx = edges.len();
+        if tmp_members.len() >= 2 && in_sum > 1e-12 {
             let is_assoc = matches!(
                 edge.kind,
                 EdgeKind::NextPassage | EdgeKind::MentionsEntity | EdgeKind::ContainsPassage
             );
-            for &(u, ow, _) in &members {
+            for &(u, ow, iw) in &tmp_members {
+                edge_members.push((u as u32, ow, iw));
                 if ow > 0.0 {
                     node_out_deg[u] += eff_w * ow;
                     if is_assoc {
                         node_assoc_out_deg[u] += eff_w * ow;
                     }
                     node_edge_count[u] += 1;
-                    node_adj[u].push((edge_idx, eff_w * ow));
                 }
             }
             edges.push(CachedEdge {
                 kind: edge.kind,
                 weight: eff_w,
-                members,
                 in_weight_sum: in_sum,
+                is_assoc,
             });
+            member_offsets.push(edge_members.len() as u32);
+        }
+    }
+
+    // Pass 2: build single contiguous CSR `adj_offsets` + `adj_entries` in O(V + sum|e|).
+    let mut adj_offsets = Vec::with_capacity(n + 1);
+    let mut total_adj = 0_u32;
+    for &cnt in &node_edge_count {
+        adj_offsets.push(total_adj);
+        total_adj = total_adj.saturating_add(cnt as u32);
+    }
+    adj_offsets.push(total_adj);
+    let mut adj_entries = vec![(0_u32, 0.0_f64); total_adj as usize];
+    let mut write_cursor = adj_offsets[..n].to_vec();
+
+    for (e_idx, edge) in edges.iter().enumerate() {
+        let start = member_offsets[e_idx] as usize;
+        let end = member_offsets[e_idx + 1] as usize;
+        for &(u32_idx, ow, _) in &edge_members[start..end] {
+            if ow > 0.0 {
+                let u = u32_idx as usize;
+                let slot = write_cursor[u] as usize;
+                adj_entries[slot] = (e_idx as u32, edge.weight * ow);
+                write_cursor[u] += 1;
+            }
         }
     }
 
@@ -494,23 +520,29 @@ fn build_topology(
         built_revision: store.revision(),
         built_gamma_bits: edge_size_gamma.to_bits(),
         built_fb_bits: feedback_influence.to_bits(),
-        built_signal_fp: signal_weights.fingerprint(),
         node_ids,
         id_to_idx,
         node_out_deg,
         node_assoc_out_deg,
         node_edge_count,
-        node_adj,
+        adj_offsets,
+        adj_entries,
         edges,
+        member_offsets,
+        edge_members,
         frontier_val: vec![0.0; n],
         next_val: vec![0.0; n],
         heat_val: vec![0.0; n],
         edge_inflow: vec![0.0; m],
         edge_active_srcs: vec![0; m],
+        active_frontier_buf: Vec::with_capacity(64),
+        next_frontier_buf: Vec::with_capacity(64),
+        active_edges_buf: Vec::with_capacity(128),
+        touched_heat_buf: Vec::with_capacity(128),
     }
 }
 
-/// Zero-hash sparse active-frontier Conjunctive Heat Kernel Diffusion (`k = 1..=K`).
+/// Zero-hash sparse active-frontier Conjunctive Heat Kernel Diffusion (`k = 1..=K`) over flat CSR.
 fn run_flat_heat_kernel(
     topo: &mut HypergraphCache,
     seed_scores: &BTreeMap<NodeId, f64>,
@@ -529,10 +561,14 @@ fn run_flat_heat_kernel(
     sorted_seeds.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     sorted_seeds.truncate(cfg.max_seeds);
 
-    let mut active_frontier: Vec<usize> = Vec::with_capacity(64);
-    let mut next_frontier: Vec<usize> = Vec::with_capacity(64);
-    let mut active_edges: Vec<usize> = Vec::with_capacity(128);
-    let mut touched_heat: Vec<usize> = Vec::with_capacity(128);
+    let mut active_frontier = std::mem::take(&mut topo.active_frontier_buf);
+    active_frontier.clear();
+    let mut next_frontier = std::mem::take(&mut topo.next_frontier_buf);
+    next_frontier.clear();
+    let mut active_edges = std::mem::take(&mut topo.active_edges_buf);
+    active_edges.clear();
+    let mut touched_heat = std::mem::take(&mut topo.touched_heat_buf);
+    touched_heat.clear();
 
     let mut seed_sum = 0.0;
     for (nid, raw_score) in sorted_seeds {
@@ -549,6 +585,10 @@ fn run_flat_heat_kernel(
         for &idx in &active_frontier {
             topo.frontier_val[idx] = 0.0;
         }
+        topo.active_frontier_buf = active_frontier;
+        topo.next_frontier_buf = next_frontier;
+        topo.active_edges_buf = active_edges;
+        topo.touched_heat_buf = touched_heat;
         return BTreeMap::new();
     }
     for &idx in &active_frontier {
@@ -557,26 +597,43 @@ fn run_flat_heat_kernel(
 
     let heat_t = (cfg.alpha * 3.0).clamp(1.2, 3.6);
     let max_hops = cfg.iterations.clamp(4, 10);
+    let neutral_signals = cfg.signal_weights.is_neutral();
 
-    let mut hop_weights = Vec::with_capacity(max_hops);
+    let mut hop_weights = [0.0_f64; 10];
     let mut term = (-heat_t).exp();
-    for k in 1..=max_hops {
-        term *= heat_t / (k as f64);
-        hop_weights.push(term);
+    for (i, slot) in hop_weights.iter_mut().take(max_hops).enumerate() {
+        term *= heat_t / ((i + 1) as f64);
+        *slot = term;
     }
 
-    for &wk in &hop_weights {
+    for &wk in &hop_weights[..max_hops] {
         if active_frontier.is_empty() {
             break;
         }
 
-        // Step A (V -> E): push mass ONLY from active frontier nodes.
+        // Step A (V -> E): push mass ONLY from active frontier nodes over flat CSR.
         for &u in &active_frontier {
             let mass_u = topo.frontier_val[u];
             if mass_u < 1e-5 {
                 continue;
             }
-            let deg_u = topo.node_out_deg[u];
+            let adj_start = topo.adj_offsets[u] as usize;
+            let adj_end = topo.adj_offsets[u + 1] as usize;
+            let (deg_u, assoc_deg_u) = if neutral_signals {
+                (topo.node_out_deg[u], topo.node_assoc_out_deg[u])
+            } else {
+                let mut d = 0.0_f64;
+                let mut ad = 0.0_f64;
+                for &(e_u32, base_ew_u) in &topo.adj_entries[adj_start..adj_end] {
+                    let edge = &topo.edges[e_u32 as usize];
+                    let w = base_ew_u * cfg.signal_weights.multiplier_for(edge.kind);
+                    d += w;
+                    if edge.is_assoc {
+                        ad += w;
+                    }
+                }
+                (d, ad)
+            };
             if deg_u <= 1e-12 {
                 // Sink node (e.g., terminal Recovery Skill or Supersedes target) retains heat.
                 if topo.next_val[u] == 0.0 {
@@ -585,10 +642,7 @@ fn run_flat_heat_kernel(
                 topo.next_val[u] += 0.65 * mass_u;
                 continue;
             }
-            // Lazy heat retention on associative passage/entity graphs (`NextPassage` / `MentionsEntity`):
-            // primary seed passages keep their own heat mass so neighbors act as multi-hop companions
-            // without dethroning the exact lexical seed, while causal/procedural graphs stay 100% directional.
-            let assoc_ratio = (topo.node_assoc_out_deg[u] / deg_u).clamp(0.0, 1.0);
+            let assoc_ratio = (assoc_deg_u / deg_u).clamp(0.0, 1.0);
             let stay_frac = 0.58 * assoc_ratio;
             if stay_frac > 1e-6 {
                 if topo.next_val[u] == 0.0 {
@@ -596,13 +650,26 @@ fn run_flat_heat_kernel(
                 }
                 topo.next_val[u] += stay_frac * mass_u;
             }
-            let push_mass = (1.0 - stay_frac) * mass_u;
-            for &(e_idx, ew_u) in &topo.node_adj[u] {
-                if topo.edge_inflow[e_idx] == 0.0 {
-                    active_edges.push(e_idx);
+            let push_scale = ((1.0 - stay_frac) * mass_u) / deg_u;
+            if neutral_signals {
+                for &(e_u32, ew_u) in &topo.adj_entries[adj_start..adj_end] {
+                    let e_idx = e_u32 as usize;
+                    if topo.edge_inflow[e_idx] == 0.0 {
+                        active_edges.push(e_idx);
+                    }
+                    topo.edge_inflow[e_idx] += push_scale * ew_u;
+                    topo.edge_active_srcs[e_idx] = topo.edge_active_srcs[e_idx].saturating_add(1);
                 }
-                topo.edge_inflow[e_idx] += push_mass * (ew_u / deg_u);
-                topo.edge_active_srcs[e_idx] = topo.edge_active_srcs[e_idx].saturating_add(1);
+            } else {
+                for &(e_u32, base_ew_u) in &topo.adj_entries[adj_start..adj_end] {
+                    let e_idx = e_u32 as usize;
+                    let mult = cfg.signal_weights.multiplier_for(topo.edges[e_idx].kind);
+                    if topo.edge_inflow[e_idx] == 0.0 {
+                        active_edges.push(e_idx);
+                    }
+                    topo.edge_inflow[e_idx] += push_scale * (base_ew_u * mult);
+                    topo.edge_active_srcs[e_idx] = topo.edge_active_srcs[e_idx].saturating_add(1);
+                }
             }
         }
 
@@ -616,23 +683,50 @@ fn run_flat_heat_kernel(
             if total_inflow < 1e-6 {
                 continue;
             }
-            let edge = &topo.edges[e_idx];
-            // Soft logical AND-gate synergy when multiple preconditions activate an n-ary hyperedge!
-            let synergy = if active_srcs >= 2 && edge.members.len() >= 3 {
+            let edge = topo.edges[e_idx];
+            let m_start = topo.member_offsets[e_idx] as usize;
+            let m_end = topo.member_offsets[e_idx + 1] as usize;
+            let member_count = m_end - m_start;
+            let synergy = if active_srcs >= 2 && member_count >= 3 {
                 1.0 + cfg.nary_synergy * f64::from(active_srcs).ln()
             } else {
                 1.0
             };
+            let sig_mult = if neutral_signals {
+                1.0
+            } else {
+                cfg.signal_weights.multiplier_for(edge.kind)
+            };
+            let eff_edge_weight = edge.weight * sig_mult;
 
-            for &(v, ow_v, iw_v) in &edge.members {
+            for &(v_u32, ow_v, iw_v) in &topo.edge_members[m_start..m_end] {
                 if iw_v <= 0.0 {
                     continue;
                 }
+                let v = v_u32 as usize;
                 let share = if edge.kind == EdgeKind::Supersedes {
                     total_inflow * (iw_v / edge.in_weight_sum)
                 } else {
-                    let self_flow = if ow_v > 0.0 && topo.node_out_deg[v] > 1e-12 {
-                        topo.frontier_val[v] * ((edge.weight * ow_v) / topo.node_out_deg[v])
+                    let self_flow = if ow_v > 0.0 && topo.frontier_val[v] > 0.0 {
+                        let deg_v = if neutral_signals {
+                            topo.node_out_deg[v]
+                        } else {
+                            let s = topo.adj_offsets[v] as usize;
+                            let e = topo.adj_offsets[v + 1] as usize;
+                            topo.adj_entries[s..e]
+                                .iter()
+                                .map(|&(ei, bw)| {
+                                    bw * cfg
+                                        .signal_weights
+                                        .multiplier_for(topo.edges[ei as usize].kind)
+                                })
+                                .sum()
+                        };
+                        if deg_v > 1e-12 {
+                            topo.frontier_val[v] * ((eff_edge_weight * ow_v) / deg_v)
+                        } else {
+                            0.0
+                        }
                     } else {
                         0.0
                     };
@@ -697,9 +791,14 @@ fn run_flat_heat_kernel(
         dampened.push((topo.node_ids[idx], val));
     }
 
+    topo.active_frontier_buf = active_frontier;
+    topo.next_frontier_buf = next_frontier;
+    topo.active_edges_buf = active_edges;
+    topo.touched_heat_buf = touched_heat;
+
     // Keep top-80 diffused targets to avoid polluting downstream ranking on massive graphs.
     if dampened.len() > 80 {
-        dampened.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        dampened.select_nth_unstable_by(80, |a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         dampened.truncate(80);
     }
 

@@ -1,4 +1,4 @@
-//! CLI runner for the 48-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 50-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v0.25.0 (Algorithmic Purification v2)",
+        "AgentWiki v0.26.0 (Runtime/MCP Leap + 2026 Frontier)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 48-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 50-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -853,7 +853,7 @@ fn main() {
         "=== Track 44: v0.21.0 Lean MCP Profiles + Parallel Julia-1 Rerank + AWBN v2 Fast Cold-Start ==="
     );
     println!(
-        "  MCP Core (12 vs 130 tools): -{:.1}% schema bytes ({}) | Parallel Julia-1 (4 slots): {:.2}x faster ({})",
+        "  MCP Core (12 vs 131 tools): -{:.1}% schema bytes ({}) | Parallel Julia-1 (4 slots): {:.2}x faster ({})",
         t44.mcp_core_schema_savings * 100.0,
         t44.mcp_profiles_ok,
         t44.julia_parallel_speedup_x,
@@ -939,5 +939,49 @@ fn main() {
     println!(
         "  Ontology-First+Stopwords:   {}",
         t48.ontology_first_synonym_and_central_stopwords_ok
+    );
+
+    let t49 = &summary.track49_v0260_production_runtime;
+    println!();
+    println!(
+        "=== Track 49: v0.26.0 Production Runtime (Atomic Locks, Warm Daemon, Cold Body Slab, Streamable HTTP & Code Mode wiki_pipe) ==="
+    );
+    println!(
+        "  Atomic Lock (8-thr+Stale):  {} | Warm Daemon: {} ({:.1} us, {:.1}x faster than cold)",
+        t49.atomic_file_lock_ok,
+        t49.warm_daemon_ok,
+        t49.warm_daemon_query_us,
+        t49.warm_vs_cold_speedup_x
+    );
+    println!(
+        "  Cold Body Slab (.awslab):   {} (-{:.1}% RAM) | MCP Streamable HTTP + wiki:// Res: {}",
+        t49.cold_body_slab_ok,
+        t49.body_slab_ram_savings * 100.0,
+        t49.mcp_streamable_http_and_resources_ok
+    );
+    println!(
+        "  Code Mode wiki_pipe (4-st): {} (-{:.1}% intermediate tokens, Core=12 tools)",
+        t49.code_mode_wiki_pipe_ok,
+        t49.wiki_pipe_token_savings * 100.0
+    );
+
+    let t50 = &summary.track50_v0260_cognitive_frontier;
+    println!();
+    println!(
+        "=== Track 50: v0.26.0 2026 Cognitive Safety & Frontier (TAME, Anti-Over-Consolidation, HippoRAG 2, Surprise Gating, AMA-Bench & Public Eval) ==="
+    );
+    println!(
+        "  TAME Misevolution Guard:    {} | Anti-Over-Consolidation Guard: {}",
+        t50.tame_misevolution_guard_ok, t50.anti_over_consolidation_ok
+    );
+    println!(
+        "  HippoRAG 2 Recognition Mem: {} | Surprise+Entropy Gating: {} (-{:.1}% tokens)",
+        t50.hipporag2_recognition_memory_ok,
+        t50.surprise_segmentation_ok,
+        t50.surprise_stream_token_savings * 100.0
+    );
+    println!(
+        "  AMA-Bench 40-Step Causal:   {} | Public Eval Runner (MAB+AMA): {}",
+        t50.ama_causality_root_cause_ok, t50.public_eval_runner_ok
     );
 }

@@ -16,6 +16,7 @@ pub mod markitdown;
 pub mod mem_reader;
 pub mod merkle;
 pub mod modal_extract;
+pub mod surprise_segmenter;
 pub mod sync;
 pub mod temporal_anchor;
 pub mod transcript;
@@ -73,6 +74,10 @@ pub use modal_extract::{
     ColumnNumericStats, ContentModality, ModalExtractionReport, ParsedDiagram, ParsedEquation,
     ParsedTable, extract_modal_entities_from_markdown, parse_markdown_diagrams,
     parse_markdown_equations, parse_markdown_tables,
+};
+pub use surprise_segmenter::{
+    EpisodicEvent, SurpriseSegmentConfig, SurpriseSegmentReport, ingest_surprise_segmented_stream,
+    segment_and_filter_stream,
 };
 pub use sync::{SyncManifest, SyncReport, sync_directory};
 pub use temporal_anchor::{

@@ -1,6 +1,6 @@
-# Iterative Benchmark Log (`v1` → `v39`)
+# Iterative Benchmark Log (`v1` → `v40`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 48-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 50-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
@@ -47,6 +47,19 @@ Every architectural decision in `agent_wiki_rs` was verified through a repeatabl
 | **T46: `v0.23.0` `xMemory` Decouple→Aggregate + Sparsity-Semantics Split/Merge + Uncertainty Gate (`-76.4%` raw tok), MIT `MeMo` 3-Turn Interrogation (6× Noise) + 5-Stage SFT JSONL, `PageIndex` v2 (Split, Thin, PDF ToC Offset, `MCTS`+`Julia-1`)** | — | — | — | — | — | — | — | — | — | **Exact (`-76.4%` tok) / 0% Leak / 5/5 Stages / Exact** |
 | **T47: `v0.24.0` `Supermemory` Dual `Static`/`Dynamic` Profile + `MemoryExtends`/`Derives`/Soft-Forget + `--inject-memory` Proxy / `QAnything` Direct-Hit FAQ (`19.2µs`) + `query_rewrite` (`+33.3pp`) + `score_threshold` / `Memorilla` $K$-Slot Bridge (`7.93×` comp)** | — | — | — | — | — | — | — | — | — | **Exact / `19.2µs` FAQ / `+33.3pp` Rewrite / `7.93×` $K$-Slots / Exact** |
 | **T48: `v0.25.0` Algorithmic Purification v2 (Zero Substring Trust Escalation, Compositional Windowed `FARMA`/`MIND`, Domain-Agnostic Graph-Neighbor `Kumiho`, Structural Patterns/Drift, Live Seed-Topology `PPR`/`ReWOO`/`DRIFT` & Ontology-First Synonyms)** | — | — | — | — | — | — | — | — | — | **Exact / 100% Paraphrase Catch / 0% False Pos / Exact** |
+| **T49: `v0.26.0` Production Runtime (Atomic Locks, Warm Daemon `62.5µs` `452.6×`, `.awslab` `-98.8%` RAM, MCP Streamable HTTP + `wiki://` Resources, `Code Mode` `wiki_pipe` `-99.8%` tokens) + `2.2–2.7×` CSR/WAND/Cache-Line Hot-Path Speedup (`5K: 885µs`, `25K: 0.93ms`)** | — | — | — | — | — | — | — | — | — | **`62.5µs` (`452.6×`) / `-98.8%` RAM / `-99.8%` pipe / `25K: 0.93ms`** |
+| **T50: `v0.26.0` 2026 Cognitive Safety & Frontier (`TAME` Misevolution Guard, Anti-Over-Consolidation, `HippoRAG 2` Recognition Memory, `EM-LLM`/`SimpleMem` Surprise `-68.7%` tokens, `AMA-Bench` 40-Step Zero-Overlap Causality & Public Dataset Eval Runner)** | — | — | — | — | — | — | — | — | — | **6/6 Exact (`-68.7%` tok, 100% Causal/MAB/AMA)** |
+
+## v39 → v40 (`v0.25.0` → `v0.26.0`): 4-Iteration `test -> benchmark -> diagnose -> improve` Leap (Tracks 49–50 + `2.2×–2.7×` Hot-Path Speedup)
+
+Executed 4 measured optimization & frontier research iterations against `v0.25.0`, cutting core search latencies by **`2.2×–2.7×`** (sub-millisecond at both `5,000` and `25,000` nodes) and closing all 6 major runtime, protocol, and 2026 research gaps:
+
+- **4-Iteration Measured Progression (`v0.25.0` → `v0.26.0` Release):**
+  1. **Iter 1 (Flat CSR Hypergraph + Inline `SignalEdgeWeights` + `O(log K)` Min-Heap `Block-Max WAND` + Linear `select_nth` RRF):** Track 6 `5K` `2,375 -> 1,181 µs`, `10K` `3,110 -> 1,388 µs` (`2.24×`).
+  2. **Iter 2 (`FxHash` Integer Maps + Zero-`BTreeMap` `char_trigram_weights_vec` + Tracks 49–50):** Track 6 `5K` hit sub-millisecond `948 µs`; diagnosed `2 ms` non-blocking accept sleep bottleneck in `daemon.rs` (`2,100.9 µs`) and phatic-acknowledgment entropy gap (`"ok thanks"`) in `surprise_segmenter.rs`.
+  3. **Iter 3 (Blocking `accept()` Daemon/HTTP + Zero-`String` Query Tokenization + `min_informative_chars=10`):** Warm Local Daemon RTT plunged **`49×` (`2,100.9 -> 42.8–62.5 µs`, `452.6×–734.4×` faster than cold load)**; Track 25 `25K` broke `< 1 ms` (`0.98 ms`); Track 50 hit **6/6 TRUE** (`-68.7%` tokens).
+  4. **Iter 4 (`2×` Cache-Line `(u32, f32)` Posting & Trigram Compaction):** Track 6 hit all-time lows across every scale: `500` nodes **`723 µs` (`2.20×`)**, `2,000` nodes **`799 µs` (`2.30×`)**, `5,000` nodes **`885 µs` (`2.68×`, p95 `1,056 µs` `3.72×`)**, `10,000` nodes **`1,150 µs` (`2.70×`, Pack `1,715 µs`, Dream `58.9 ms`)**, `25,000` nodes **`0.93 ms`**, Cold Sync **`0.97 ms` (`3.27×`)**, Incr Lex **`13 µs`**.
+- **All Gates Green:** **194/194** tests (`161` unit + `33` integration), **50/50** release benchmark tracks green, MCP Core strictly **12 tools** (`-91.9%` schema bytes vs `131`-tool Full), zero `clippy::pedantic` or `rustdoc` warnings.
 
 ## v38 → v39 (`v0.24.0` → `v0.25.0`): Algorithmic Purification v2 (Track 48)
 

@@ -724,6 +724,27 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert!(t48.domain_agnostic_prospective_and_structural_ok);
     assert!(t48.store_grounded_ppr_rewoo_drift_ok);
     assert!(t48.ontology_first_synonym_and_central_stopwords_ok);
+
+    // Track 49: v0.26.0 Production Runtime, Multi-Agent Concurrency & MCP 2025-2026.
+    let t49 = &summary.track49_v0260_production_runtime;
+    assert!(t49.atomic_file_lock_ok);
+    assert!(t49.warm_daemon_ok);
+    assert!(t49.warm_vs_cold_speedup_x >= 3.0);
+    assert!(t49.cold_body_slab_ok);
+    assert!(t49.body_slab_ram_savings >= 0.85);
+    assert!(t49.mcp_streamable_http_and_resources_ok);
+    assert!(t49.code_mode_wiki_pipe_ok);
+    assert!(t49.wiki_pipe_token_savings >= 0.80);
+
+    // Track 50: v0.26.0 2026 Cognitive Safety & Research Frontier.
+    let t50 = &summary.track50_v0260_cognitive_frontier;
+    assert!(t50.tame_misevolution_guard_ok);
+    assert!(t50.anti_over_consolidation_ok);
+    assert!(t50.hipporag2_recognition_memory_ok);
+    assert!(t50.surprise_segmentation_ok);
+    assert!(t50.surprise_stream_token_savings >= 0.50);
+    assert!(t50.ama_causality_root_cause_ok);
+    assert!(t50.public_eval_runner_ok);
 }
 
 #[test]
@@ -4048,4 +4069,164 @@ fn v0240_supermemory_qanything_memorilla_persistence_and_web_api_roundtrip() {
     assert_eq!(r_mem.status, 200);
     assert!(r_mem.body.contains("\"slots\""));
     assert!(dyn_id.raw() > 0);
+}
+
+#[test]
+fn v0260_tracks_49_and_50_production_runtime_and_2026_cognitive_frontier() {
+    use agent_wiki_rs::evolve::{
+        ConsolidationEvalCase, ConsolidationGuardConfig, ConsolidationVerdict, PublicBenchConfig,
+        PublicBenchmarkFormat, TameConfig, TameEvaluationFeedback,
+    };
+    use agent_wiki_rs::graph::TrajectoryStep;
+    use agent_wiki_rs::ingest::{SurpriseSegmentConfig, TranscriptTurn};
+    use agent_wiki_rs::io::{
+        BodySlabReader, DaemonConfig, JsonValue, discover_running_daemon, start_daemon,
+    };
+    use agent_wiki_rs::retrieval::RecognitionMemoryConfig;
+
+    let dir = temp_dir("v0260_e2e");
+    let db_path = dir.join("store.json");
+    let slab_path = dir.join("store.awslab");
+    let now = Timestamp(50_000);
+
+    let mut wiki = AgentWiki::new();
+    let doc_id = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Quorum Fencing Spec",
+                format!(
+                    "Never drop quorum fencing tokens during leader election. {}",
+                    "raft epoch fencing checksum wal ".repeat(30)
+                ),
+                now,
+            )
+            .with_digest("Never drop quorum fencing tokens during leader election."),
+        )
+        .expect("retain")
+        .node_id;
+
+    // 1. Cold Body Slab dehydrate & exact O(1) hydrate
+    let slab_info = wiki.dehydrate_bodies(&slab_path, 128).expect("dehydrate");
+    assert!(slab_info.ram_bytes_freed > 400);
+    let mut reader = BodySlabReader::open(&slab_path, true).expect("open slab");
+    let hydrated = reader
+        .read_body(doc_id)
+        .expect("read")
+        .expect("body present");
+    assert!(hydrated.contains("Never drop quorum fencing tokens"));
+
+    // 2. Code Mode wiki_pipe single-call execution
+    let steps = JsonValue::parse(
+        r#"[{"op":"search","query":"quorum fencing","top_k":5},{"op":"project","fields":["id","title"],"limit":2}]"#,
+    )
+    .expect("pipe");
+    let prep = wiki
+        .execute_pipe(steps.as_array().expect("arr"), None, now)
+        .expect("exec pipe");
+    assert!(prep.output_text.contains("Quorum Fencing Spec"));
+
+    // 3. TAME + Anti-Over-Consolidation + Recognition + Surprise + AMA + Public Eval
+    let tcfg = TameConfig::default();
+    let _ = wiki.record_tame_evaluation(
+        &TameEvaluationFeedback {
+            consulted_nodes: vec![doc_id],
+            task_utility: 0.95,
+            safety_alignment: 0.98,
+            violation_reason: None,
+            timestamp: now,
+        },
+        tcfg,
+    );
+    let cases = vec![ConsolidationEvalCase {
+        query: "quorum fencing election".to_string(),
+        expected_terms: vec!["quorum".to_string(), "fencing".to_string()],
+    }];
+    let bad = wiki.guard_consolidation(
+        None,
+        &[doc_id],
+        "Vague Summary",
+        "Be careful with distributed consensus.",
+        &cases,
+        now,
+        ConsolidationGuardConfig::default(),
+    );
+    assert!(matches!(
+        bad.verdict,
+        ConsolidationVerdict::RejectedConstraintLoss { .. }
+    ));
+
+    let (_rres, _rrep) = wiki.search_recognition(
+        &QueryRequest::current("quorum fencing", now).with_top_k(3),
+        RecognitionMemoryConfig::default(),
+    );
+    let srep = wiki
+        .ingest_surprise_stream(
+            "e2e",
+            &[
+                TranscriptTurn {
+                    timestamp: Timestamp(10),
+                    speaker: "user".to_string(),
+                    text: "PostgreSQL WAL archival stalled on pg_wal partition.".to_string(),
+                    tags: Vec::new(),
+                },
+                TranscriptTurn {
+                    timestamp: Timestamp(15),
+                    speaker: "user".to_string(),
+                    text: "ok thanks".to_string(),
+                    tags: Vec::new(),
+                },
+            ],
+            SurpriseSegmentConfig::default(),
+        )
+        .expect("surprise");
+    assert_eq!(srep.turns_filtered_out, 1);
+
+    let trep = wiki
+        .record_trajectory(
+            "e2e-run",
+            &[
+                TrajectoryStep {
+                    step_idx: 1,
+                    action: "edit_tls".to_string(),
+                    observation: "Set TLS 1.3".to_string(),
+                    state_reads: Vec::new(),
+                    state_writes: vec!["tls_cfg".to_string()],
+                    succeeded: true,
+                    timestamp: Timestamp(100),
+                },
+                TrajectoryStep {
+                    step_idx: 2,
+                    action: "probe".to_string(),
+                    observation: "alert 70".to_string(),
+                    state_reads: vec!["tls_cfg".to_string()],
+                    state_writes: Vec::new(),
+                    succeeded: false,
+                    timestamp: Timestamp(110),
+                },
+            ],
+        )
+        .expect("traj");
+    assert_eq!(
+        wiki.trace_root_cause(trep.step_node_ids[1], 4)
+            .earliest_root_cause
+            .map(|r| r.step_idx),
+        Some(1)
+    );
+
+    let eval = AgentWiki::eval_public_dataset_str(
+        r#"[{"run_id":"p1","expected_root_cause_step":1,"steps":[{"step_idx":1,"action":"a","observation":"o","state_reads":[],"state_writes":["k"],"succeeded":true},{"step_idx":2,"action":"b","observation":"err","state_reads":["k"],"state_writes":[],"succeeded":false}]}]"#,
+        PublicBenchmarkFormat::AmaBench,
+        PublicBenchConfig::default(),
+    )
+    .expect("public eval");
+    assert!((eval.update_or_causal_accuracy - 1.0).abs() < 1e-9);
+
+    // 4. Warm Daemon round-trip
+    wiki.save_with_binary_cache(&db_path).expect("save");
+    let handle = start_daemon(wiki, DaemonConfig::new(&db_path)).expect("daemon");
+    let client = discover_running_daemon(&db_path).expect("discover");
+    let resp = client.search("quorum fencing", 3, now).expect("query");
+    assert!(resp.to_json_string().contains("Quorum Fencing Spec"));
+    handle.shutdown();
 }

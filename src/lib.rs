@@ -30,7 +30,8 @@ use std::path::Path;
 use crate::error::Result;
 use crate::evolve::{
     AbEvalConfig, AbEvalReport, AgentGoalReport, AspectCriticSpec, AspectCriticVerdict,
-    AutoTuneConfig, AutoTuneReport, CrossPageCompileReport, CurationReport, DecisionCausalTrace,
+    AutoTuneConfig, AutoTuneReport, ConsolidationEvalCase, ConsolidationGuardConfig,
+    ConsolidationGuardReport, CrossPageCompileReport, CurationReport, DecisionCausalTrace,
     DecisionDraft, DecisionOutcome, DecisionRecord, DialecticSyncReport, DispositionProfile,
     DreamConfig, DreamReport, DriftConfig, DriftReport, EdgeFeedbackReport,
     EnvelopeVerificationReport, EpisodeFeedback, EvalCase, EvalSuiteReport, EvolutionEvalCase,
@@ -43,19 +44,22 @@ use crate::evolve::{
     LiveAbReport, LiveAbTask, MemSkillEvalCase, MemSkillEvolutionReport, MemTaskScheduler,
     MentalModel, MentalModelReadResult, MetaTuneReport, MindConfig, MindScreenReport,
     MultiTurnSample, NudgeConfig, PairedObservation, PlaybookDelta, PrecedentHit,
-    PreferenceOutcome, PrefetchPlan, PrivacyConfig, ProspectiveIndexReport, RagasEvalInput,
-    RagasEvalReport, ReplayCase, RubricScale, RubricScoreReport, SanitizedText, ScheduledTaskKind,
-    SchedulerConfig, ShapeValidationReport, ShieldReport, SkillEvalCase, SkillFactoryConfig,
-    SkillFactoryReport, SkillLifecycleReport, SkillOptConfig, SkillOptReport, SkillPatch,
-    SkillPublicationEnvelope, SleepCycleConfig, SleepCycleReport, StatePropagationReport,
-    StaticDynamicProfile, StaticDynamicProfileConfig, TaskDispatchReport, TaskPriority,
-    TestsetGenConfig, TurnObservation, TurnReviewReport, apply_edge_feedback_weights,
-    apply_prospective_indexing, approve_pending_mutation, attach_drift_edges,
-    attach_receipt_to_node, audit_forged_reasoning, auto_tune_corpus, build_static_dynamic_profile,
-    compile_mental_model, compile_source_into_wiki, curate_node_playbook,
-    decay_and_prune_instincts, detect_doc_code_drift, enforce_shield_quarantine,
-    evaluate_agent_goal_accuracy, evaluate_aspect_critic, evaluate_external_qa, evaluate_paired_ab,
-    evaluate_ragas, evaluate_rubrics_score, evolve_instincts_to_skills, evolve_memory_policy,
+    PreferenceOutcome, PrefetchPlan, PrivacyConfig, ProspectiveIndexReport, PublicBenchConfig,
+    PublicBenchReport, PublicBenchmarkFormat, RagasEvalInput, RagasEvalReport, ReplayCase,
+    RubricScale, RubricScoreReport, SanitizedText, ScheduledTaskKind, SchedulerConfig,
+    ShapeValidationReport, ShieldReport, SkillEvalCase, SkillFactoryConfig, SkillFactoryReport,
+    SkillLifecycleReport, SkillOptConfig, SkillOptReport, SkillPatch, SkillPublicationEnvelope,
+    SleepCycleConfig, SleepCycleReport, StatePropagationReport, StaticDynamicProfile,
+    StaticDynamicProfileConfig, TameConfig, TameEvaluationFeedback, TameRetrievalReport,
+    TameTrustLedger, TaskDispatchReport, TaskPriority, TestsetGenConfig, TurnObservation,
+    TurnReviewReport, apply_edge_feedback_weights, apply_prospective_indexing,
+    approve_pending_mutation, attach_drift_edges, attach_receipt_to_node, audit_forged_reasoning,
+    auto_tune_corpus, build_static_dynamic_profile, compile_mental_model, compile_source_into_wiki,
+    curate_node_playbook, decay_and_prune_instincts, detect_doc_code_drift,
+    enforce_shield_quarantine, evaluate_agent_goal_accuracy, evaluate_aspect_critic,
+    evaluate_consolidation_candidate, evaluate_external_qa, evaluate_paired_ab,
+    evaluate_public_dataset_file, evaluate_public_dataset_str, evaluate_ragas,
+    evaluate_rubrics_score, evolve_instincts_to_skills, evolve_memory_policy,
     evolve_skill_from_traces, evolve_target_gepa, faithfulness_critic, file_back_synthesis,
     generate_eval_testset, ingest_locomo_json, ingest_longmemeval_jsonl, issue_execution_receipt,
     jit_retrieve_or_fallback, meta_tune_weights, mine_eval_cases_from_episodes, observe_instinct,
@@ -70,51 +74,55 @@ use crate::evolve::{
 };
 use crate::graph::{
     AnswerabilityReport, ArchitectureTopology, BranchDiffReport, BranchInfo, BranchMergeReport,
-    BusinessTerm, CausalAnalysisReport, CausalChainConfig, CertifiedMetric, ChartAskResult,
-    CherryPickReport, CoAccessConfig, CoAccessPromoteReport, CommunityConfig, CommunityHierarchy,
-    CondensationReport, ConsolidationDrainReport, DEFAULT_COMPLEXITY_THRESHOLD, DataPointDraft,
-    DatalogEvalReport, DatalogFact, DominatorTree, EntityResolutionConfig, EntityResolutionReport,
-    EpisodeOutcome, HypergraphStore, ImpactReport, JoinPathPlan, MemAction, MemUpsertOutcome,
-    MemifyConfig, MemifyReport, MemoryDeriveOutcome, MemoryExtendOutcome, MemoryHistoryReport,
-    MergeStrategy, MotifPattern, MotifSearchReport, NavChart, NodeSetSummary, PathExplanation,
-    RetainOutcome, SemanticIngestReport, SpofReport, StackGraphIndex, SymbolicAnchor,
-    add_to_node_sets, analyze_impact, analyze_topology, build_attributed_community_hierarchy,
-    chart_codebase_discovery, checkout_branch, cherry_pick_nodes, compute_dominators,
-    condensation_and_cycle_breakers, delete_branch, derive_memory, diff_branches,
-    drain_consolidation_queue, enqueue_consolidation_candidates, evaluate_datalog, extend_memory,
-    find_motif_matches, find_spof, find_symbolic_anchors, fork_branch, git_changed_files,
-    list_branches, list_node_sets, mem_upsert, memory_history, merge_branch, nodes_in_set,
-    parse_datalog_rules, promote_co_accessed_edges, resolve_duplicate_entities,
+    BusinessTerm, CausalAnalysisReport, CausalChainConfig, CausalTrajectoryReport, CertifiedMetric,
+    ChartAskResult, CherryPickReport, CoAccessConfig, CoAccessPromoteReport, CommunityConfig,
+    CommunityHierarchy, CondensationReport, ConsolidationDrainReport, DEFAULT_COMPLEXITY_THRESHOLD,
+    DataPointDraft, DatalogEvalReport, DatalogFact, DominatorTree, EntityResolutionConfig,
+    EntityResolutionReport, EpisodeOutcome, FailureRootCauseReport, HypergraphStore, ImpactReport,
+    JoinPathPlan, MemAction, MemUpsertOutcome, MemifyConfig, MemifyReport, MemoryDeriveOutcome,
+    MemoryExtendOutcome, MemoryHistoryReport, MergeStrategy, MotifPattern, MotifSearchReport,
+    NavChart, NodeSetSummary, PathExplanation, RetainOutcome, SemanticIngestReport, SpofReport,
+    StackGraphIndex, SymbolicAnchor, TrajectoryStep, add_to_node_sets, analyze_impact,
+    analyze_topology, build_attributed_community_hierarchy, chart_codebase_discovery,
+    checkout_branch, cherry_pick_nodes, compute_dominators, condensation_and_cycle_breakers,
+    delete_branch, derive_memory, diff_branches, drain_consolidation_queue,
+    enqueue_consolidation_candidates, evaluate_datalog, extend_memory, find_motif_matches,
+    find_spof, find_symbolic_anchors, fork_branch, git_changed_files, list_branches,
+    list_node_sets, mem_upsert, memory_history, merge_branch, nodes_in_set, parse_datalog_rules,
+    promote_co_accessed_edges, record_causal_trajectory, resolve_duplicate_entities,
     restore_expired_node, retain_data_point, retain_node, run_memify_enrichment,
-    set_node_immutable, trace_causal_chains, why_connected,
+    set_node_immutable, trace_causal_chains, trace_failure_root_cause, why_connected,
 };
 use crate::ingest::{
     AstMatch, ChunkIngestReport, ChunkerConfig, CstKind, DocumentConverterResult,
     DomainExtractionReport, DomainTemplate, GraphStanza, MarkItDown, MemReadConfig, MemReadReport,
     MerkleTree, ModalExtractionReport, NodeLineageTrace, SourceLineageImpact,
-    SplitRecursivelyConfig, StanzaApplyReport, StreamInfo, SyncManifest, SyncReport, SyntaxChunk,
-    TranscriptIngestReport, TranscriptTurn, apply_stanzas_to_store,
-    extract_modal_entities_from_markdown, extract_with_template, find_builtin_template,
-    ingest_document_graph_rag, ingest_transcript_text, ingest_transcript_turns,
+    SplitRecursivelyConfig, StanzaApplyReport, StreamInfo, SurpriseSegmentConfig,
+    SurpriseSegmentReport, SyncManifest, SyncReport, SyntaxChunk, TranscriptIngestReport,
+    TranscriptTurn, apply_stanzas_to_store, extract_modal_entities_from_markdown,
+    extract_with_template, find_builtin_template, ingest_document_graph_rag,
+    ingest_surprise_segmented_stream, ingest_transcript_text, ingest_transcript_turns,
     parse_domain_templates_yaml, read_and_ingest_file, read_and_ingest_text,
     search_directory_ast_pattern, split_recursively, sync_directory,
 };
 use crate::io::{
     AdoptReport, AgentFileConfig, AgentFileExport, AgentFileImportReport, AgentFileInspection,
-    AttestedComputationReceipt, BinarySnapshotInfo, CompileWikiReport, DoxCompileReport,
-    DoxComplianceReport, DoxResolution, Ed25519Keypair, EmbeddingModelPreset, ExtractReport,
-    HarvestReport, InlineReport, JuliaClient, LocalModelEmbedder, MemCubeExportConfig,
-    MemCubeExportReport, MemCubeMetadata, MemCubeMountReport, MemFsConfig, MemFsPullReport,
-    MemFsPushReport, MemoryEventBus, MemoryEventKind, NormalizeReport, OkfExportReport,
-    OkfImportReport, OkfTrustAuditEntry, OkfTrustTier, OkfValidationReport, ProxyStats,
-    RollbackReport, SessionCommitReport, SessionTurnInput, SkillPackageConfig, SkillPackageReport,
-    SquashConfig, SquashReport, StagedFile, StagedProposalManifest, StaticSiteReport,
-    WalCompactionReport, WalOp, WalReplayReport, WalStatus, WatchConfig, WatchState,
-    WatchTickReport, WikiVerbosity, apply_okf_agent_edit_downgrade, attest_node_computation,
-    audit_okf_trust, commit_session, export_agent_file, export_graph_dot,
+    AttestedComputationReceipt, BinarySnapshotInfo, BodySlabInfo, CompileWikiReport,
+    DoxCompileReport, DoxComplianceReport, DoxResolution, Ed25519Keypair, EmbeddingModelPreset,
+    ExtractReport, HarvestReport, InlineReport, JsonValue, JuliaClient, LocalModelEmbedder,
+    MemCubeExportConfig, MemCubeExportReport, MemCubeMetadata, MemCubeMountReport, MemFsConfig,
+    MemFsPullReport, MemFsPushReport, MemoryEventBus, MemoryEventKind, NormalizeReport,
+    OkfExportReport, OkfImportReport, OkfTrustAuditEntry, OkfTrustTier, OkfValidationReport,
+    PipeExecutionReport, ProxyStats, RollbackReport, SessionCommitReport, SessionTurnInput,
+    SkillPackageConfig, SkillPackageReport, SquashConfig, SquashReport, StagedFile,
+    StagedProposalManifest, StaticSiteReport, WalCompactionReport, WalOp, WalReplayReport,
+    WalStatus, WatchConfig, WatchState, WatchTickReport, WikiVerbosity,
+    apply_okf_agent_edit_downgrade, attest_node_computation, audit_okf_trust, commit_session,
+    dehydrate_store_bodies, execute_wiki_pipeline, export_agent_file, export_graph_dot,
     export_okf_bundle_with_viz, extract_section_to_file, import_agent_file, inline_markdown_link,
     inspect_agent_file, load_binary_snapshot, memfs_pull, memfs_push, normalize_markdown_workspace,
     render_memfs_system_prompt, save_binary_snapshot, squash_node_graph, write_agent_file,
+    write_body_slab,
 };
 use crate::model::{
     AllenRelation, BiTemporal, BlockEditOp, BlockEditOutcome, CoreMemoryBlock, EdgeId, EdgeKind,
@@ -133,8 +141,9 @@ use crate::retrieval::{
     MemoInterrogationReport, MemorillaConfig, MemorillaExportReport, MemorillaSlotPacket,
     MemorillaVerificationSample, MetadataFilter, PackerConfig, PageIndexBuildStats,
     PageIndexConfig, PageIndexForest, PageIndexReasonedResult, PageIndexTree, PlannedQueryResult,
-    PseudoHydeExpansion, PyramidDrillDown, QueryRequest, QueryRewriteResult, RetrievalEngine,
-    RetrievalResult, RetrievalWeights, RewooExecutionReport, RewooPlan, ScrollCursor, ScrollPage,
+    PseudoHydeExpansion, PyramidDrillDown, QueryRequest, QueryRewriteResult,
+    RecognitionMemoryConfig, RecognitionMemoryReport, RetrievalEngine, RetrievalResult,
+    RetrievalWeights, RewooExecutionReport, RewooPlan, ScoredNode, ScrollCursor, ScrollPage,
     SemanticCacheStats, SessionContextWindow, SessionHit, SessionSearchConfig,
     StructuredExportSchema, SubgraphConfig, SubgraphExtraction, TimelineWindow, TurboQuantConfig,
     TurboQuantIndex, TurboQuantStats, TurboSyncReport, VfsEntry, VfsGrepHit, VfsSearchConfig,
@@ -147,8 +156,9 @@ use crate::retrieval::{
     harvest_faqs_from_episodes, hydrate_nodes, local_dense_embed, memo_interrogate,
     pack_context_dedup, plan_rewoo_for_query, render_mindmap_markdown, rewrite_followup_query,
     run_deep_research, run_graph_rag, run_graph_rag_cached, run_memr3, run_memr3_with_embedder,
-    run_planned_ask, run_rograg, scroll_search_page, synthesize_pseudo_hyde_expansion,
-    verify_and_align_citations, vfs_cat, vfs_grep, vfs_ls, vfs_recursive_search, vfs_tree,
+    run_planned_ask, run_rograg, scroll_search_page, search_with_recognition_memory,
+    synthesize_pseudo_hyde_expansion, verify_and_align_citations, vfs_cat, vfs_grep, vfs_ls,
+    vfs_recursive_search, vfs_tree,
 };
 
 /// High-level facade combining the bi-temporal hypergraph store, sync manifest, CCR cache,
@@ -171,6 +181,8 @@ pub struct AgentWiki {
     pub proxy_stats: ProxyStats,
     /// Active symbolic Mermaid short-term working canvases keyed by `session_id` (`TencentDB`-inspired).
     pub working_canvases: std::collections::BTreeMap<String, WorkingCanvas>,
+    /// Endogenous `TAME` (`arXiv:2602.03224`) Executor–Evaluator dual-objective trust ledger.
+    pub tame_ledger: TameTrustLedger,
 }
 
 impl AgentWiki {
@@ -192,6 +204,7 @@ impl AgentWiki {
             task_scheduler: MemTaskScheduler::new(),
             proxy_stats: ProxyStats::default(),
             working_canvases: std::collections::BTreeMap::new(),
+            tame_ledger: TameTrustLedger::new(),
         }
     }
 
@@ -724,6 +737,7 @@ impl AgentWiki {
                 task_scheduler: MemTaskScheduler::new(),
                 proxy_stats: ProxyStats::default(),
                 working_canvases: std::collections::BTreeMap::new(),
+                tame_ledger: TameTrustLedger::new(),
             },
             replay,
         ))
@@ -2693,6 +2707,7 @@ impl AgentWiki {
             task_scheduler: MemTaskScheduler::new(),
             proxy_stats: ProxyStats::default(),
             working_canvases,
+            tame_ledger: TameTrustLedger::new(),
         })
     }
 
@@ -3535,6 +3550,134 @@ impl AgentWiki {
         project_scope: Option<&str>,
     ) -> MemorillaExportReport {
         export_memorilla_corpus_jsonl(&self.store, samples, now, project_scope)
+    }
+
+    /// Executes a bounded `Code Mode` in-process multi-step pipeline (`wiki_pipe`) returning only
+    /// the final distilled output without intermediate JSON context bloat.
+    pub fn execute_pipe(
+        &mut self,
+        steps: &[JsonValue],
+        agent_id: Option<&str>,
+        now: Timestamp,
+    ) -> Result<PipeExecutionReport> {
+        execute_wiki_pipeline(&self.store, &mut self.engine, steps, agent_id, now)
+    }
+
+    /// Writes full `L2` bodies to an indexed, SHA-256-verified `.awslab` cold body slab.
+    pub fn write_body_slab(&self, path: impl AsRef<Path>) -> Result<BodySlabInfo> {
+        write_body_slab(&self.store, path)
+    }
+
+    /// Writes full `L2` bodies to `.awslab` and dehydrates bodies larger than `min_body_bytes`
+    /// down to compact `L1` digests in RAM (cutting large-corpus RAM footprint `5–10×`).
+    pub fn dehydrate_bodies(
+        &mut self,
+        path: impl AsRef<Path>,
+        min_body_bytes: usize,
+    ) -> Result<BodySlabInfo> {
+        dehydrate_store_bodies(&mut self.store, path, min_body_bytes)
+    }
+
+    /// Runs `HippoRAG 2` Recognition-Memory-gated search pruning noisy distractor seeds before PPR.
+    #[must_use]
+    pub fn search_recognition(
+        &mut self,
+        req: &QueryRequest,
+        cfg: RecognitionMemoryConfig,
+    ) -> (RetrievalResult, RecognitionMemoryReport) {
+        search_with_recognition_memory(&self.store, &mut self.engine, req, cfg)
+    }
+
+    /// Runs `SimpleMem` entropy filtering + `EM-LLM`/`Titans` Bayesian-surprise episodic segmentation.
+    pub fn ingest_surprise_stream(
+        &mut self,
+        session_label: &str,
+        turns: &[TranscriptTurn],
+        cfg: SurpriseSegmentConfig,
+    ) -> Result<SurpriseSegmentReport> {
+        ingest_surprise_segmented_stream(&mut self.store, session_label, turns, cfg)
+    }
+
+    /// Records an `AMA-Bench` `(Action, StateReads, StateWrites, Observation)` causal trajectory.
+    pub fn record_trajectory(
+        &mut self,
+        run_id: &str,
+        steps: &[TrajectoryStep],
+    ) -> Result<CausalTrajectoryReport> {
+        record_causal_trajectory(&mut self.store, run_id, steps)
+    }
+
+    /// Traces backward along `AMA-Bench` write->read state dataflow edges from a failed step.
+    #[must_use]
+    pub fn trace_root_cause(
+        &self,
+        failed_node_id: NodeId,
+        max_depth: usize,
+    ) -> FailureRootCauseReport {
+        trace_failure_root_cause(&self.store, failed_node_id, max_depth)
+    }
+
+    /// Records dual `(utility, safety)` feedback into the `TAME` Executor–Evaluator trust ledger.
+    pub fn record_tame_evaluation(
+        &mut self,
+        fb: &TameEvaluationFeedback,
+        cfg: TameConfig,
+    ) -> Vec<NodeId> {
+        self.tame_ledger.record_evaluation(fb, cfg)
+    }
+
+    /// Screens ranked Executor retrieval candidates through `TAME` misevolution filtering.
+    #[must_use]
+    pub fn filter_tame_retrieval(
+        &self,
+        ranked: &[ScoredNode],
+        cfg: TameConfig,
+    ) -> TameRetrievalReport {
+        self.tame_ledger.filter_retrieval(ranked, cfg)
+    }
+
+    /// Gates a proposed memory consolidation rewrite against rewrite-depth drift, constraint loss,
+    /// and raw episodic-baseline regression (Zhang et al., 2026).
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn guard_consolidation(
+        &self,
+        target_node_id: Option<NodeId>,
+        raw_source_ids: &[NodeId],
+        proposed_title: &str,
+        proposed_body: &str,
+        eval_cases: &[ConsolidationEvalCase],
+        now: Timestamp,
+        cfg: ConsolidationGuardConfig,
+    ) -> ConsolidationGuardReport {
+        evaluate_consolidation_candidate(
+            &self.store,
+            target_node_id,
+            raw_source_ids,
+            proposed_title,
+            proposed_body,
+            eval_cases,
+            now,
+            cfg,
+        )
+    }
+
+    /// Evaluates a public benchmark dataset file (`LoCoMo`, `LongMemEval`, `MemoryAgentBench`, `AMA-Bench`).
+    pub fn eval_public_dataset_file(
+        path: impl AsRef<Path>,
+        format: PublicBenchmarkFormat,
+        cfg: PublicBenchConfig,
+    ) -> Result<PublicBenchReport> {
+        evaluate_public_dataset_file(path, format, cfg)
+    }
+
+    /// Evaluates raw public benchmark JSON/JSONL content.
+    pub fn eval_public_dataset_str(
+        raw: &str,
+        format: PublicBenchmarkFormat,
+        cfg: PublicBenchConfig,
+    ) -> Result<PublicBenchReport> {
+        evaluate_public_dataset_str(raw, format, cfg)
     }
 }
 

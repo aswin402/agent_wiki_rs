@@ -325,6 +325,299 @@ pub fn run_mcp_stdio(
     )
 }
 
+/// Mutable per-session runtime state shared by stdio and Streamable HTTP MCP transports.
+#[derive(Debug, Default)]
+pub struct McpRuntimeState {
+    /// Reversible Compression & Context Recovery cache.
+    pub ccr: CcrCache,
+    /// Reactive memory lifecycle event bus.
+    pub events: MemoryEventBus,
+    /// Latency-budgeted 4-priority background task scheduler.
+    pub task_scheduler: MemTaskScheduler,
+    /// Live proxy/alignment telemetry.
+    pub proxy_stats: ProxyStats,
+    /// Cross-turn deduplication windows keyed by session ID.
+    pub dedup_windows: BTreeMap<String, SessionContextWindow>,
+    /// Symbolic Mermaid working canvases keyed by session ID.
+    pub working_canvases: BTreeMap<String, WorkingCanvas>,
+}
+
+/// Processes a single JSON-RPC 2.0 MCP message (`initialize`, `tools/*`, `resources/*`),
+/// returning `None` for notifications that expect no reply.
+#[allow(clippy::too_many_arguments)]
+pub fn handle_mcp_jsonrpc(
+    store: &mut HypergraphStore,
+    engine: &mut RetrievalEngine,
+    manifest: &mut SyncManifest,
+    runtime: &mut McpRuntimeState,
+    snapshot_path: Option<&Path>,
+    profile: McpToolProfile,
+    req: &JsonValue,
+) -> Option<JsonValue> {
+    let id = req.field("id").cloned().unwrap_or(JsonValue::Null);
+    let method = req
+        .field("method")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("");
+
+    // Notifications without an id do not expect a response.
+    if method.starts_with("notifications/") {
+        return None;
+    }
+
+    let response = match method {
+        "initialize" => rpc_result(
+            id,
+            JsonValue::object(vec![
+                (
+                    "protocolVersion",
+                    JsonValue::String("2025-03-26".to_string()),
+                ),
+                (
+                    "capabilities",
+                    JsonValue::object(vec![
+                        ("tools", JsonValue::object(vec![])),
+                        (
+                            "resources",
+                            JsonValue::object(vec![
+                                ("subscribe", JsonValue::Bool(false)),
+                                ("listChanged", JsonValue::Bool(false)),
+                            ]),
+                        ),
+                    ]),
+                ),
+                (
+                    "serverInfo",
+                    JsonValue::object(vec![
+                        ("name", JsonValue::String("agent-wiki-rs".to_string())),
+                        (
+                            "version",
+                            JsonValue::String(env!("CARGO_PKG_VERSION").to_string()),
+                        ),
+                    ]),
+                ),
+            ]),
+        ),
+        "ping" => rpc_result(id, JsonValue::object(vec![])),
+        "tools/list" => rpc_result(id, tool_manifest_for_profile(store, profile)),
+        "resources/list" => rpc_result(id, list_mcp_resources(store)),
+        "resources/templates/list" => rpc_result(id, list_mcp_resource_templates()),
+        "resources/read" => {
+            let uri = req
+                .field("params")
+                .and_then(|p| p.field("uri"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            match read_mcp_resource(store, uri) {
+                Ok(val) => rpc_result(id, val),
+                Err(msg) => rpc_error(id, -32602, &msg),
+            }
+        }
+        "tools/call" => {
+            let params = req.field("params");
+            let tool = params
+                .and_then(|p| p.field("name"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let args = params.and_then(|p| p.field("arguments"));
+            let resp = handle_tool_call(
+                store,
+                engine,
+                manifest,
+                &mut runtime.ccr,
+                &mut runtime.events,
+                &mut runtime.task_scheduler,
+                &mut runtime.proxy_stats,
+                &mut runtime.dedup_windows,
+                &mut runtime.working_canvases,
+                snapshot_path,
+                tool,
+                args,
+            );
+            rpc_result(id, resp)
+        }
+        _ => rpc_error(id, -32601, "method not found"),
+    };
+    Some(response)
+}
+
+fn list_mcp_resources(store: &HypergraphStore) -> JsonValue {
+    let mut resources = vec![
+        JsonValue::object(vec![
+            ("uri", JsonValue::String("wiki://core/blocks".to_string())),
+            ("name", JsonValue::String("Core Memory Blocks".to_string())),
+            (
+                "description",
+                JsonValue::String("Pinned Letta-style Core Memory Blocks.".to_string()),
+            ),
+            (
+                "mimeType",
+                JsonValue::String("application/json".to_string()),
+            ),
+        ]),
+        JsonValue::object(vec![
+            ("uri", JsonValue::String("wiki://user/profile".to_string())),
+            (
+                "name",
+                JsonValue::String("Static & Dynamic Profile".to_string()),
+            ),
+            (
+                "description",
+                JsonValue::String(
+                    "Supermemory dual static/dynamic user & repo profile.".to_string(),
+                ),
+            ),
+            ("mimeType", JsonValue::String("text/markdown".to_string())),
+        ]),
+        JsonValue::object(vec![
+            ("uri", JsonValue::String("wiki://mental-models".to_string())),
+            (
+                "name",
+                JsonValue::String("Compiled Mental Models".to_string()),
+            ),
+            (
+                "description",
+                JsonValue::String("O(1) standing compiled mental models.".to_string()),
+            ),
+            (
+                "mimeType",
+                JsonValue::String("application/json".to_string()),
+            ),
+        ]),
+        JsonValue::object(vec![
+            ("uri", JsonValue::String("wiki://faqs".to_string())),
+            (
+                "name",
+                JsonValue::String("Verified FAQ Registry".to_string()),
+            ),
+            (
+                "description",
+                JsonValue::String("Direct-hit verified Q&A entries.".to_string()),
+            ),
+            (
+                "mimeType",
+                JsonValue::String("application/json".to_string()),
+            ),
+        ]),
+    ];
+    for node in store.nodes().take(8) {
+        if node.access.can_read(None) && node.status == crate::model::NodeStatus::Active {
+            resources.push(JsonValue::object(vec![
+                (
+                    "uri",
+                    JsonValue::String(format!("wiki://node/{}", node.id.raw())),
+                ),
+                ("name", JsonValue::String(node.title.clone())),
+                (
+                    "description",
+                    JsonValue::String(node.content.digest.clone()),
+                ),
+                ("mimeType", JsonValue::String("text/markdown".to_string())),
+            ]));
+        }
+    }
+    JsonValue::object(vec![("resources", JsonValue::Array(resources))])
+}
+
+fn list_mcp_resource_templates() -> JsonValue {
+    JsonValue::object(vec![(
+        "resourceTemplates",
+        JsonValue::Array(vec![
+            JsonValue::object(vec![
+                (
+                    "uriTemplate",
+                    JsonValue::String("wiki://node/{id}".to_string()),
+                ),
+                (
+                    "name",
+                    JsonValue::String("Knowledge Node by ID".to_string()),
+                ),
+                ("mimeType", JsonValue::String("text/markdown".to_string())),
+            ]),
+            JsonValue::object(vec![
+                (
+                    "uriTemplate",
+                    JsonValue::String("wiki://vfs/{path}".to_string()),
+                ),
+                (
+                    "name",
+                    JsonValue::String("VFS Path Listing/Read".to_string()),
+                ),
+                ("mimeType", JsonValue::String("text/markdown".to_string())),
+            ]),
+        ]),
+    )])
+}
+
+fn read_mcp_resource(store: &HypergraphStore, uri: &str) -> std::result::Result<JsonValue, String> {
+    let now = current_timestamp();
+    let (mime, text) = match uri {
+        "wiki://core/blocks" => {
+            let arr: Vec<JsonValue> = store
+                .core_blocks()
+                .values()
+                .filter(|b| b.can_read(None))
+                .map(|b| {
+                    JsonValue::object(vec![
+                        ("label", JsonValue::String(b.label.clone())),
+                        ("version", JsonValue::Number(b.version as f64)),
+                        ("pinned", JsonValue::Bool(b.pinned)),
+                        ("value", JsonValue::String(b.value.clone())),
+                    ])
+                })
+                .collect();
+            ("application/json", JsonValue::Array(arr).to_json_string())
+        }
+        "wiki://user/profile" => {
+            let prof =
+                build_static_dynamic_profile(store, now, &StaticDynamicProfileConfig::default());
+            ("text/markdown", prof.render_combined())
+        }
+        "wiki://mental-models" => (
+            "application/json",
+            store.mental_models().to_json().to_json_string(),
+        ),
+        "wiki://faqs" => ("application/json", store.faqs().to_json().to_json_string()),
+        _ if uri.starts_with("wiki://node/") => {
+            let raw_id = uri.trim_start_matches("wiki://node/");
+            let nid = raw_id
+                .parse::<u64>()
+                .map(crate::model::NodeId)
+                .map_err(|_| format!("invalid node resource URI '{uri}'"))?;
+            let node = store
+                .node(nid)
+                .filter(|n| n.access.can_read(None))
+                .ok_or_else(|| format!("node resource '{uri}' not found or private"))?;
+            (
+                "text/markdown",
+                format!("# {}\n\n{}", node.title, node.content.full),
+            )
+        }
+        _ if uri.starts_with("wiki://vfs/") => {
+            let sub = format!("wiki://{}", uri.trim_start_matches("wiki://vfs/"));
+            let out = vfs_cat(store, &sub, ResolutionTier::L1, None, now).unwrap_or_else(|_| {
+                vfs_ls(store, &sub, None, now).map_or_default(|entries| {
+                    entries
+                        .into_iter()
+                        .map(|e| e.uri)
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+            });
+            ("text/markdown", out)
+        }
+        _ => return Err(format!("unknown resource URI '{uri}'")),
+    };
+    Ok(JsonValue::object(vec![(
+        "contents",
+        JsonValue::Array(vec![JsonValue::object(vec![
+            ("uri", JsonValue::String(uri.to_string())),
+            ("mimeType", JsonValue::String(mime.to_string())),
+            ("text", JsonValue::String(text)),
+        ])]),
+    )]))
+}
+
 /// Runs a line-delimited JSON-RPC 2.0 MCP server over `stdin`/`stdout` with an explicit [`McpToolProfile`].
 pub fn run_mcp_stdio_with_profile(
     store: &mut HypergraphStore,
@@ -435,12 +728,7 @@ pub fn run_mcp_stdio_with_profile(
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();
-    let mut ccr = CcrCache::new();
-    let mut events = MemoryEventBus::new();
-    let mut task_scheduler = MemTaskScheduler::new();
-    let mut proxy_stats = ProxyStats::default();
-    let mut dedup_windows: BTreeMap<String, SessionContextWindow> = BTreeMap::new();
-    let mut working_canvases: BTreeMap<String, WorkingCanvas> = BTreeMap::new();
+    let mut runtime = McpRuntimeState::default();
 
     for line_res in stdin.lock().lines() {
         let line = line_res?;
@@ -454,71 +742,18 @@ pub fn run_mcp_stdio_with_profile(
             out.flush()?;
             continue;
         };
-
-        let id = req.field("id").cloned().unwrap_or(JsonValue::Null);
-        let method = req
-            .field("method")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("");
-
-        // Notifications without an id do not expect a response.
-        if method.starts_with("notifications/") {
-            continue;
+        if let Some(response) = handle_mcp_jsonrpc(
+            store,
+            engine,
+            manifest,
+            &mut runtime,
+            snapshot_path,
+            profile,
+            &req,
+        ) {
+            writeln!(out, "{}", response.to_json_string())?;
+            out.flush()?;
         }
-
-        let response = match method {
-            "initialize" => rpc_result(
-                id,
-                JsonValue::object(vec![
-                    (
-                        "protocolVersion",
-                        JsonValue::String("2024-11-05".to_string()),
-                    ),
-                    (
-                        "capabilities",
-                        JsonValue::object(vec![("tools", JsonValue::object(vec![]))]),
-                    ),
-                    (
-                        "serverInfo",
-                        JsonValue::object(vec![
-                            ("name", JsonValue::String("agent-wiki-rs".to_string())),
-                            (
-                                "version",
-                                JsonValue::String(env!("CARGO_PKG_VERSION").to_string()),
-                            ),
-                        ]),
-                    ),
-                ]),
-            ),
-            "tools/list" => rpc_result(id, tool_manifest_for_profile(store, profile)),
-            "tools/call" => {
-                let params = req.field("params");
-                let tool = params
-                    .and_then(|p| p.field("name"))
-                    .and_then(JsonValue::as_str)
-                    .unwrap_or("");
-                let args = params.and_then(|p| p.field("arguments"));
-                let resp = handle_tool_call(
-                    store,
-                    engine,
-                    manifest,
-                    &mut ccr,
-                    &mut events,
-                    &mut task_scheduler,
-                    &mut proxy_stats,
-                    &mut dedup_windows,
-                    &mut working_canvases,
-                    snapshot_path,
-                    tool,
-                    args,
-                );
-                rpc_result(id, resp)
-            }
-            _ => rpc_error(id, -32601, "method not found"),
-        };
-
-        writeln!(out, "{}", response.to_json_string())?;
-        out.flush()?;
     }
 
     Ok(())
@@ -1443,6 +1678,7 @@ fn handle_tool_call(
                 task_scheduler: std::mem::take(task_scheduler),
                 proxy_stats: std::mem::take(proxy_stats),
                 working_canvases: BTreeMap::new(),
+                tame_ledger: crate::evolve::TameTrustLedger::new(),
             };
             let res = watch_once(&mut tmp_wiki, dir, &mut state, &cfg, now);
             *store = tmp_wiki.store;
@@ -1721,6 +1957,7 @@ fn handle_tool_call(
                 task_scheduler: std::mem::take(task_scheduler),
                 proxy_stats: std::mem::take(proxy_stats),
                 working_canvases: BTreeMap::new(),
+                tame_ledger: crate::evolve::TameTrustLedger::new(),
             };
             let res = auto_ask(&mut tmp_wiki, query, agent, project, budget, now);
             *store = tmp_wiki.store;
@@ -2524,6 +2761,7 @@ fn handle_tool_call(
                 task_scheduler: std::mem::take(task_scheduler),
                 proxy_stats: std::mem::take(proxy_stats),
                 working_canvases: BTreeMap::new(),
+                tame_ledger: crate::evolve::TameTrustLedger::new(),
             };
             let res = run_planned_ask(&mut tmp_wiki, query, agent, project, budget, now);
             *store = tmp_wiki.store;
@@ -2645,6 +2883,7 @@ fn handle_tool_call(
                 task_scheduler: std::mem::take(task_scheduler),
                 proxy_stats: std::mem::take(proxy_stats),
                 working_canvases: BTreeMap::new(),
+                tame_ledger: crate::evolve::TameTrustLedger::new(),
             };
             let res = run_rograg(&mut tmp_wiki, query, None, agent, project, budget, now);
             *store = tmp_wiki.store;
@@ -8197,6 +8436,23 @@ fn handle_tool_call(
                     .to_json_string()
             }
         }
+        "wiki_pipe" => {
+            let steps = args
+                .and_then(|a| a.field("steps"))
+                .and_then(JsonValue::as_array)
+                .unwrap_or(&[]);
+            let agent = args
+                .and_then(|a| a.field("agent_id"))
+                .and_then(JsonValue::as_str);
+            match crate::io::mcp_pipe::execute_wiki_pipeline(store, engine, steps, agent, now) {
+                Ok(rep) => rep.to_json().to_json_string(),
+                Err(e) => JsonValue::object(vec![
+                    ("ok", JsonValue::Bool(false)),
+                    ("error", JsonValue::String(e.to_string())),
+                ])
+                .to_json_string(),
+            }
+        }
         "wiki_dispatch" => {
             let action = args
                 .and_then(|a| a.field("action"))
@@ -8895,6 +9151,10 @@ fn all_tool_specs() -> &'static [(&'static str, &'static str)] {
             "Memorilla-inspired (arXiv:2610.21375) 2-stage query-conditioned K-slot orthogonal cross-attention semantic bottleneck compressor (mode='slots') and active node embedding JSONL exporter (mode='export').",
         ),
         (
+            "wiki_pipe",
+            "Code-Mode deterministic multi-step in-process query pipeline (search -> filter -> expand_neighbors -> causal -> pack|project) executing up to 12 stages in 1 MCP call without intermediate JSON context bloat.",
+        ),
+        (
             "wiki_dispatch",
             "Lazy meta-router for all specialized tools in lean Core/Dev MCP profiles: pass action='search' with query to discover tools, action='list' to browse, or tool='<name>' with arguments={...} to execute any specialized tool on demand.",
         ),
@@ -8977,7 +9237,7 @@ mod tests {
             .field("tools")
             .and_then(JsonValue::as_array)
             .expect("tools array");
-        assert_eq!(tools_arr.len(), 130);
+        assert_eq!(tools_arr.len(), 131);
 
         let core_val = tool_manifest_for_profile(&store, McpToolProfile::Core);
         let core_arr = core_val

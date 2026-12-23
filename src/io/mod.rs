@@ -3,18 +3,23 @@
 
 pub mod agent_file;
 pub mod binary_store;
+pub mod body_slab;
 pub mod compile_wiki;
 pub mod crypto_log;
+pub mod daemon;
 pub mod dox;
 pub mod events;
 pub mod hooks;
 pub mod http;
 pub mod json;
 pub mod local_models;
+pub mod lock;
 pub mod lsp;
 pub mod markdown;
 pub mod markdown_refactor;
 pub mod mcp;
+pub mod mcp_http;
+pub mod mcp_pipe;
 pub mod memcube;
 pub mod memfs;
 pub mod mermaid;
@@ -39,6 +44,10 @@ pub use binary_store::{
     encode_binary_snapshot, load_binary_snapshot, save_binary_snapshot,
     save_companion_binary_cache, try_load_fresh_companion_binary,
 };
+pub use body_slab::{
+    AWSLAB_MAGIC, AWSLAB_VERSION, BodySlabInfo, BodySlabReader, SlabEntry, companion_slab_path,
+    dehydrate_store_bodies, write_body_slab,
+};
 pub use compile_wiki::{CompileWikiReport, WikiVerbosity, compile_wiki_tree};
 pub use crypto_log::{
     Bytes64, Ed25519Keypair, Hash32, LogCheckpoint, MerkleConsistencyProof, MerkleInclusionProof,
@@ -47,6 +56,10 @@ pub use crypto_log::{
     hmac_sha256_hex, jcs_canonicalize, rfc6962_leaf_hash, rfc6962_node_hash, sha256, sha256_hex,
     sha512, sign_checkpoint, verify_checkpoint_sig, verify_consistency_proof, verify_ed25519_hex,
     verify_hmac_sha256_hex, verify_inclusion_proof,
+};
+pub use daemon::{
+    DaemonClient, DaemonConfig, DaemonEndpoint, DaemonHandle, DaemonStats, MAX_DAEMON_LINE_BYTES,
+    daemon_endpoint_file, discover_running_daemon, start_daemon,
 };
 pub use dox::{
     DoxCompileReport, DoxComplianceReport, DoxContract, DoxResolution, DoxViolation,
@@ -68,6 +81,7 @@ pub use local_models::{
     EmbedApiKind, EmbeddingModelPreset, EmbeddingPresetSpec, HttpQueryRewriter, HttpReranker,
     JuliaClient, JuliaDecisionAnswer, JuliaDecisionResponse, JuliaQuestion, LocalModelEmbedder,
 };
+pub use lock::{FileLockConfig, FileLockGuard, LockAcquireStats, with_store_lock};
 pub use lsp::{LspSession, read_lsp_message, run_lsp_stdio, write_lsp_message};
 pub use markdown::export_markdown_wiki;
 pub use markdown_refactor::{
@@ -76,9 +90,15 @@ pub use markdown_refactor::{
     normalize_markdown_workspace, shift_markdown_headings, squash_node_graph,
 };
 pub use mcp::{
-    McpToolProfile, maybe_spill_to_sidechannel, resolve_confined_workspace_path, run_mcp_stdio,
-    run_mcp_stdio_with_profile, tool_manifest_for_profile,
+    McpRuntimeState, McpToolProfile, handle_mcp_jsonrpc, maybe_spill_to_sidechannel,
+    resolve_confined_workspace_path, run_mcp_stdio, run_mcp_stdio_with_profile,
+    tool_manifest_for_profile,
 };
+pub use mcp_http::{
+    MAX_MCP_HTTP_BODY_BYTES, MAX_MCP_HTTP_HEADERS, McpHttpConfig, McpHttpHandle,
+    serve_mcp_streamable_http_blocking, start_mcp_streamable_http,
+};
+pub use mcp_pipe::{MAX_PIPE_STEPS, PipeExecutionReport, execute_wiki_pipeline};
 pub use memcube::{
     MemCubeExportConfig, MemCubeExportReport, MemCubeMetadata, MemCubeMountReport, export_memcube,
     inspect_memcube, mount_memcube,

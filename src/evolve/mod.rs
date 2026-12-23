@@ -25,6 +25,7 @@ pub mod nudge;
 pub mod poison_guard;
 pub mod privacy;
 pub mod profile;
+pub mod public_bench;
 pub mod ragas_metrics;
 pub mod scheduler;
 pub mod shield;
@@ -32,6 +33,7 @@ pub mod skill_factory;
 pub mod skill_opt;
 pub mod sleep_cycle;
 pub mod stats;
+pub mod tame;
 pub mod testset_gen;
 pub mod user_model;
 pub mod workflow_miner;
@@ -132,6 +134,10 @@ pub use profile::{
     STATIC_PROFILE_BLOCK_LABEL, StaticDynamicProfile, StaticDynamicProfileConfig,
     build_static_dynamic_profile, sync_static_dynamic_blocks,
 };
+pub use public_bench::{
+    PublicBenchConfig, PublicBenchReport, PublicBenchmarkFormat, evaluate_public_dataset_file,
+    evaluate_public_dataset_str, normalized_token_f1,
+};
 pub use ragas_metrics::{
     AgentGoalReport, AspectCriticSpec, AspectCriticVerdict, ClaimVerification,
     FactualCorrectnessReport, FaithfulnessReport, FaithfulnessVerdict, MultiTurnMessage,
@@ -162,6 +168,13 @@ pub use sleep_cycle::{SleepCycleConfig, SleepCycleReport, SleepEvolutionJob, run
 pub use stats::{
     AbEvalConfig, AbEvalReport, BootstrapCi, McNemarResult, PairedObservation, evaluate_paired_ab,
     exact_mcnemar, paired_bootstrap_ci, parse_paired_observations_json,
+};
+pub use tame::{
+    ConsolidationEvalCase, ConsolidationGuardConfig, ConsolidationGuardReport,
+    ConsolidationVerdict, EPISODIC_PROVENANCE_KEY, REWRITE_DEPTH_KEY, TameConfig,
+    TameEvaluationFeedback, TameNodeTrust, TameRetrievalReport, TameScreeningVerdict,
+    TameTrustLedger, evaluate_consolidation_candidate, node_rewrite_depth,
+    stamp_consolidation_provenance,
 };
 pub use testset_gen::{
     GeneratedTestset, OverlapBridge, SyntheticEvalCase, SyntheticQueryKind, TestsetGenConfig,

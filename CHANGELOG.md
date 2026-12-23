@@ -6,6 +6,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.26.0] - 2026-12-23
+
+**Production Runtime / Concurrency / MCP 2025–2026 Leap + 2026 Cognitive Safety & Empirical Research Frontier** — iterative `test -> benchmark -> diagnose -> improve` optimization loop delivering **`2.2×–2.7×` faster hot-path search** (sub-millisecond at `5,000` nodes `885 µs` AND `25,000` nodes `0.93 ms`!), a **`450×+` faster warm local daemon (`62.5 µs`)**, cross-process atomic file locking, **`-98.8%` RAM cold body slabs**, MCP Streamable HTTP + `wiki://` Resources + `Code Mode` `wiki_pipe` (`-99.8%` intermediate tokens while keeping Core strictly **12 tools**), and 5 breakthrough 2026 research architectures (**194/194** tests, **50/50** benchmark tracks green, `AgentShield PASS 0 findings`).
+
+### ⚡ Hot-Path IR & CSR Speedups (`2.2×–2.7×` Faster)
+
+- **Flat Single-Allocation CSR Hypergraph + Dynamic Inline `SignalEdgeWeights` (`src/retrieval/hypergraph_ppr.rs`):** Flattened `node_adj` (`Vec<Vec<_>>`) and `edge.members` into contiguous single-allocation CSR arrays, reused active-frontier scratch buffers, and applied dynamic `SignalEdgeWeights` inline at diffusion time (eliminating $O(V+E)$ topology rebuilds across adaptive queries).
+- **`O(log K)` Min-Heap `Block-Max WAND`, Zero-`String` Query Tokenization, `FxHash`, Partial Top-K RRF & 2× Cache-Line `(u32, f32)` Posting Compaction (`src/retrieval/lexical.rs`, `src/retrieval/tokenizer.rs`):** Replaced per-insert `O(K log K)` vector sorts in WAND with a `BinaryHeap` min-heap, replaced full RRF sorts with linear `select_nth_unstable_by`, streamed query tokens via `for_each_token` with zero `String` allocations, swapped SipHash for pure-`std` `FxHash` on integer maps, and compacted postings/trigrams to 8-byte `(u32, f32)` pairs (halving inverted-index RAM).
+- **Measured Latency Gains vs `v0.25.0`:** Track 6 `500` nodes `1,591 -> 723 µs` (**`2.20×`**), `2,000` nodes `1,836 -> 799 µs` (**`2.30×`**), `5,000` nodes `2,375 -> 885 µs` (**`2.68×`**, sub-millisecond!), `10,000` nodes `3,110 -> 1,150 µs` (**`2.70×`**, Pack `4,333 -> 1,715 µs`, Dream `125.4 -> 58.9 ms`), Track 25 `25,000` nodes **`0.93 ms`** (**sub-millisecond at 25K!**), Track 8 Cold Sync `3.17 -> 0.97 ms` (**`3.27×`**), Track 40 Incremental Lex Sync **`13 µs`**.
+
+### 🚀 Production Runtime, Multi-Agent Concurrency & MCP 2025–2026 (Track 49)
+
+- **Cross-Process Atomic File Locking (`src/io/lock.rs`, wired into `persistence.rs`/`wal.rs`/`binary_store.rs`):** Pure-`std` `O_CREAT | O_EXCL` lockfiles with exponential backoff, owner-token drop verification, and stale/dead-PID recovery (`8`-thread stress test: `64/64` updates, `0` overlaps).
+- **Warm Local Daemon (`src/io/daemon.rs`, CLI `daemon start|status|query|stop`):** Pure-`std` blocking `UnixListener` (with loopback TCP fallback) keeping hot RAM indexes + `SemanticQueryCache` resident behind a serialized writer queue — serving warm queries in **`62.5 µs` (`452.6×` faster than cold load)** with auth-token enforcement and zero concurrent write races.
+- **Random-Access Cold Body Slab (`.awslab`, `src/io/body_slab.rs`, CLI `body-slab`):** Pure-`std` (`File` + `Seek`, zero `unsafe`) SHA-256-verified cold `L2` body slab achieving **`-98.8%` RAM reduction** with `O(1)` byte-exact on-demand hydration and tamper rejection.
+- **MCP 2025–2026 Streamable HTTP + Native `wiki://` Resources + `Code Mode` `wiki_pipe` (`src/io/mcp_http.rs`, `src/io/mcp_pipe.rs`, `src/io/mcp.rs`, CLI `mcp-http`/`pipe`):** Added spec-compliant `POST`/`DELETE /mcp` with `Mcp-Session-Id`, `text/event-stream` SSE framing, loopback `Host`/`Origin` CSRF `403` guards, native `resources/list` + `resources/templates/list` + `resources/read` (`wiki://core/blocks`, `wiki://user/profile`, `wiki://node/{id}`, `wiki://vfs/{path}`), and single-call 12-stage `wiki_pipe` (`-99.8%` intermediate context tokens while keeping `--profile core` strictly **12 tools**, `-91.9%` schema bytes vs `131`-tool Full).
+
+### 🧠 2026 Cognitive Safety & Empirical Research Frontier (Track 50)
+
+- **`TAME` Trustworthy Test-Time Evolution (`arXiv:2602.03224`, `src/evolve/tame.rs`):** Endogenous Executor–Evaluator dual `(utility_ema, safety_ema)` trust ledger detecting **Agent Memory Misevolution** (high-utility / eroding-safety toxic shortcuts) and filtering/annotating candidates before execution.
+- **Anti-Over-Consolidation Guard (*"Useful Memories Become Faulty"*, Zhang et al. 2026, `src/evolve/tame.rs`):** Enforces `rewrite_depth` ceilings, preserves immutable raw episodic provenance, blocks lossy normative/negation constraint drops, and rejects any distilled memory that regresses below the raw episodic-only baseline.
+- **`HippoRAG 2` Recognition Memory (`arXiv:2502.14802`, `src/retrieval/recognition.rs`, CLI `recognition-search`):** Sub-millisecond pre-PPR seed pruning (IDF anchor focus + passage-entity dual balance + optional `Julia-1` System-1 verification) eliminating distractor-hub bleed while rescuing zero-keyword multi-hop bridges into Top-2.
+- **`EM-LLM` / `Titans` / `SimpleMem` Surprise-Gated Episodic Segmentation (`arXiv:2601.02553`, `src/ingest/surprise_segmenter.rs`):** Online Bayesian surprise + Jensen-Shannon divergence event segmentation paired with entropy-aware write filtering (`-68.7%` tokens on noisy polling/chatter streams).
+- **`AMA-Bench` Action–Observation Causality Graph (`arXiv:2602.22769`, `src/graph/trajectory_causal.rs`) & Reproducible Public Dataset Eval Runner (`src/evolve/public_bench.rs`, CLI `eval-public`):** Objective write→read state dataflow edges recovering zero-overlap root-cause steps across `40+` distractor tool calls (`100%` causal recall) + official Token-F1 / Recall@K / Abstention / Conflict / Causal evaluation across `LoCoMo`, `LongMemEval`, `MemoryAgentBench`, and `AMA-Bench`.
+
+---
+
 ## [0.25.0] - 2026-12-23
 
 **Algorithmic Purification v2** — full-codebase audit (`162K+` LOC, `0` regexes) eliminating every remaining substring `if/else` bug, dev-only hardcoded trigger bucket, exact-phrase security list, and duplicated stopword table in favor of whole-token compositional logic, live hypergraph topology signals, and corpus-adaptive ontology/IDF weighting (**182/182** tests, **48/48** benchmark tracks green, `AgentShield PASS 0 findings`).

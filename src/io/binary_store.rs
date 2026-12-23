@@ -316,8 +316,11 @@ pub fn save_binary_snapshot(
     canvases: &BTreeMap<String, WorkingCanvas>,
     path: impl AsRef<Path>,
 ) -> Result<BinarySnapshotInfo> {
+    let target = path.as_ref();
     let (buf, info) = encode_binary_snapshot(store, manifest, canvases);
-    atomic_write_bytes(path.as_ref(), &buf)?;
+    crate::io::lock::with_store_lock(target, crate::io::lock::FileLockConfig::default(), || {
+        atomic_write_bytes(target, &buf)
+    })?;
     Ok(info)
 }
 

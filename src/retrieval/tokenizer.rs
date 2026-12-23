@@ -237,30 +237,50 @@ pub fn term_frequencies(text: &str) -> BTreeMap<String, usize> {
     tf
 }
 
+/// Extracts L2-normalized sorted `(trigram_id, weight)` pairs into a caller-owned `Vec`
+/// using zero per-token `String` or `BTreeMap` allocations.
+pub fn char_trigram_weights_vec(text: &str, out: &mut Vec<(u32, f64)>) {
+    out.clear();
+    for_each_token(text, |tok| {
+        let bytes = tok.as_bytes();
+        if bytes.len() < 3 {
+            out.push((hash_trigram(bytes), 1.0));
+            return;
+        }
+        for win in bytes.windows(3) {
+            out.push((hash_trigram(win), 1.0));
+        }
+    });
+    if out.is_empty() {
+        return;
+    }
+    out.sort_unstable_by_key(|&(h, _)| h);
+    let mut write = 0_usize;
+    for read in 0..out.len() {
+        let (h, w) = out[read];
+        if write > 0 && out[write - 1].0 == h {
+            out[write - 1].1 += w;
+        } else {
+            out[write] = (h, w);
+            write += 1;
+        }
+    }
+    out.truncate(write);
+    let norm = out.iter().map(|&(_, v)| v * v).sum::<f64>().sqrt();
+    if norm > 1e-12 {
+        let inv = 1.0 / norm;
+        for (_, v) in out.iter_mut() {
+            *v *= inv;
+        }
+    }
+}
+
 /// Extracts character trigrams from normalized tokens for subword/morphological matching.
 #[must_use]
 pub fn char_trigram_weights(text: &str) -> BTreeMap<u32, f64> {
-    let mut counts: BTreeMap<u32, f64> = BTreeMap::new();
-    for tok in tokenize(text) {
-        let bytes = tok.as_bytes();
-        if bytes.len() < 3 {
-            let h = hash_trigram(bytes);
-            *counts.entry(h).or_insert(0.0) += 1.0;
-            continue;
-        }
-        for win in bytes.windows(3) {
-            let h = hash_trigram(win);
-            *counts.entry(h).or_insert(0.0) += 1.0;
-        }
-    }
-    // L2 normalize for fast dot-product cosine similarity.
-    let norm = counts.values().map(|v| v * v).sum::<f64>().sqrt();
-    if norm > 1e-12 {
-        for v in counts.values_mut() {
-            *v /= norm;
-        }
-    }
-    counts
+    let mut vec = Vec::with_capacity(64);
+    char_trigram_weights_vec(text, &mut vec);
+    vec.into_iter().collect()
 }
 
 /// Computes cosine similarity between two L2-normalized sparse trigram maps.
