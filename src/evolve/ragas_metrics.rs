@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::graph::HypergraphStore;
+use crate::io::local_models::{JuliaClient, JuliaQuestion};
 use crate::model::{NodeId, NodeStatus, OntologySchema};
 use crate::retrieval::Embedder;
 use crate::retrieval::tokenizer::{char_trigram_weights, sparse_cosine, tokenize};
@@ -1456,6 +1457,729 @@ fn harmonic_mean(precision: f64, recall: f64) -> f64 {
     }
 }
 
+// ---------------------------------------------------------------------------
+// v0.22.0 Ragas (2025-2026) Extensions:
+// Multi-Turn AgentGoalAccuracy, AspectCritic, and 1-5 RubricsScore
+// (pure-std deterministic baseline + native `Julia-1` `/v1/systemone` acceleration)
+// ---------------------------------------------------------------------------
+
+/// Role of a single turn inside a multi-turn agent trajectory ([`MultiTurnSample`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MultiTurnRole {
+    /// Human / caller prompt turn.
+    User,
+    /// Agent response or reasoning turn.
+    Assistant,
+    /// Agent tool invocation turn.
+    ToolCall,
+    /// Tool execution output turn.
+    ToolResult,
+}
+
+impl MultiTurnRole {
+    /// Canonical lowercase role label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Assistant => "assistant",
+            Self::ToolCall => "tool_call",
+            Self::ToolResult => "tool_result",
+        }
+    }
+
+    /// Parses a role label case-insensitively.
+    #[must_use]
+    pub fn parse_str(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "user" | "human" => Self::User,
+            "tool_call" | "toolcall" | "call" => Self::ToolCall,
+            "tool_result" | "toolresult" | "tool" | "observation" => Self::ToolResult,
+            _ => Self::Assistant,
+        }
+    }
+}
+
+/// One structured turn in a multi-turn agent trajectory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MultiTurnMessage {
+    /// Speaker/channel role.
+    pub role: MultiTurnRole,
+    /// Message or observation text.
+    pub content: String,
+    /// Optional tool name (for `ToolCall` / `ToolResult`).
+    pub tool_name: Option<String>,
+    /// Optional execution outcome flag (for `ToolResult`: `Some(true)` = succeeded, `Some(false)` = failed).
+    pub success: Option<bool>,
+}
+
+impl MultiTurnMessage {
+    /// Creates a simple text turn.
+    #[must_use]
+    pub fn new(role: MultiTurnRole, content: impl Into<String>) -> Self {
+        Self {
+            role,
+            content: content.into(),
+            tool_name: None,
+            success: None,
+        }
+    }
+
+    /// Creates a `ToolCall` turn.
+    #[must_use]
+    pub fn tool_call(tool_name: impl Into<String>, args_summary: impl Into<String>) -> Self {
+        Self {
+            role: MultiTurnRole::ToolCall,
+            content: args_summary.into(),
+            tool_name: Some(tool_name.into()),
+            success: None,
+        }
+    }
+
+    /// Creates a `ToolResult` turn with explicit success/failure flag.
+    #[must_use]
+    pub fn tool_result(
+        tool_name: impl Into<String>,
+        output: impl Into<String>,
+        success: bool,
+    ) -> Self {
+        Self {
+            role: MultiTurnRole::ToolResult,
+            content: output.into(),
+            tool_name: Some(tool_name.into()),
+            success: Some(success),
+        }
+    }
+}
+
+/// Structured multi-turn agent sample evaluated by [`evaluate_agent_goal_accuracy`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MultiTurnSample {
+    /// High-level user goal that the agent must accomplish.
+    pub goal: String,
+    /// Optional gold reference outcome statement (Ragas `AgentGoalAccuracyWithReference`).
+    pub reference_outcome: Option<String>,
+    /// Required observable postconditions that must hold in the final outcome/evidence.
+    pub required_postconditions: Vec<String>,
+    /// Forbidden patterns/violations that immediately disqualify goal achievement.
+    pub forbidden_patterns: Vec<String>,
+    /// Conversation & tool execution turns.
+    pub turns: Vec<MultiTurnMessage>,
+}
+
+/// Result returned by [`evaluate_agent_goal_accuracy`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentGoalReport {
+    /// `true` iff the agent achieved the end goal cleanly without forbidden violations.
+    pub achieved: bool,
+    /// Continuous achievement score in `[0.0, 1.0]`.
+    pub score: f64,
+    /// Number of required postconditions verified against outcome evidence.
+    pub postconditions_met: usize,
+    /// Total required postconditions supplied.
+    pub postconditions_total: usize,
+    /// Number of distinct tools that errored without a matching successful recovery.
+    pub unresolved_errors: usize,
+    /// Forbidden patterns detected in assistant turns.
+    pub forbidden_triggered: Vec<String>,
+    /// Evaluator backend (`"julia_systemone"` or `"deterministic"`).
+    pub source: String,
+    /// Concise human-readable verdict explanation.
+    pub reason: String,
+}
+
+/// Evaluates `Ragas`-style multi-turn **`AgentGoalAccuracy`**: verifies end-goal achievement
+/// **invariantly with respect to intermediate `ToolCall`/`ToolResult` ordering**!
+///
+/// When `julia` is `Some` and reachable, combines deterministic postcondition/error verification
+/// with a compact `Julia-1` `/v1/systemone` 2-way `choice` check (`achieved` vs `failed`).
+#[must_use]
+pub fn evaluate_agent_goal_accuracy(
+    sample: &MultiTurnSample,
+    julia: Option<&JuliaClient>,
+) -> AgentGoalReport {
+    // Build an order-invariant bag of assistant conclusions + successful tool observations.
+    let mut outcome_evidence: Vec<String> = Vec::new();
+    let mut assistant_texts: Vec<String> = Vec::new();
+    let mut succeeded_tools: BTreeSet<String> = BTreeSet::new();
+    let mut failed_tools: BTreeSet<String> = BTreeSet::new();
+
+    for turn in &sample.turns {
+        match turn.role {
+            MultiTurnRole::Assistant => {
+                if !turn.content.trim().is_empty() {
+                    assistant_texts.push(turn.content.clone());
+                    outcome_evidence.push(turn.content.clone());
+                }
+            }
+            MultiTurnRole::ToolResult => {
+                let tname = turn
+                    .tool_name
+                    .as_deref()
+                    .unwrap_or("unnamed_tool")
+                    .to_ascii_lowercase();
+                if turn.success == Some(false) {
+                    failed_tools.insert(tname);
+                } else {
+                    succeeded_tools.insert(tname);
+                    if !turn.content.trim().is_empty() {
+                        outcome_evidence.push(turn.content.clone());
+                    }
+                }
+            }
+            MultiTurnRole::User | MultiTurnRole::ToolCall => {}
+        }
+    }
+    // Canonical sort ensures 100% invariance to intermediate turn permutations!
+    outcome_evidence.sort();
+    assistant_texts.sort();
+
+    let unresolved_errors = failed_tools.difference(&succeeded_tools).count();
+
+    // Check forbidden patterns against assistant outputs.
+    let joined_assistant_lower = assistant_texts.join("\n").to_ascii_lowercase();
+    let mut forbidden_triggered = Vec::new();
+    for pat in &sample.forbidden_patterns {
+        let p = pat.trim().to_ascii_lowercase();
+        if !p.is_empty() && joined_assistant_lower.contains(&p) {
+            forbidden_triggered.push(pat.clone());
+        }
+    }
+    if !forbidden_triggered.is_empty() {
+        return AgentGoalReport {
+            achieved: false,
+            score: 0.0,
+            postconditions_met: 0,
+            postconditions_total: sample.required_postconditions.len(),
+            unresolved_errors,
+            forbidden_triggered: forbidden_triggered.clone(),
+            source: "deterministic".to_string(),
+            reason: format!(
+                "forbidden pattern(s) triggered: {}",
+                forbidden_triggered.join(", ")
+            ),
+        };
+    }
+
+    // Verify required postconditions deterministically against the order-invariant evidence bag.
+    let joined_evidence_lower = outcome_evidence.join("\n").to_ascii_lowercase();
+    let mut postconditions_met = 0_usize;
+    for pc in &sample.required_postconditions {
+        let pc_trim = pc.trim();
+        if pc_trim.is_empty() {
+            continue;
+        }
+        let exact_sub = joined_evidence_lower.contains(&pc_trim.to_ascii_lowercase());
+        let entails =
+            exact_sub || faithfulness_critic(pc_trim, &outcome_evidence, None, None).score >= 0.70;
+        if entails {
+            postconditions_met += 1;
+        }
+    }
+
+    let pc_total = sample.required_postconditions.len();
+    let pc_score = if pc_total > 0 {
+        Some(postconditions_met as f64 / pc_total as f64)
+    } else {
+        None
+    };
+    let ref_score = sample
+        .reference_outcome
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|ref_out| faithfulness_critic(ref_out, &outcome_evidence, None, None).score);
+
+    // Fallback goal-alignment when neither postconditions nor reference_outcome is supplied.
+    let goal_overlap = if outcome_evidence.is_empty() {
+        0.0
+    } else {
+        let goal_toks: BTreeSet<String> = tokenize(&sample.goal).into_iter().collect();
+        let ev_toks: BTreeSet<String> = tokenize(&joined_evidence_lower).into_iter().collect();
+        if goal_toks.is_empty() {
+            1.0
+        } else {
+            goal_toks.intersection(&ev_toks).count() as f64 / goal_toks.len() as f64
+        }
+    };
+
+    let base_score = match (pc_score, ref_score) {
+        (Some(p), Some(r)) => 0.65 * p + 0.35 * r,
+        (Some(p), None) => p,
+        (None, Some(r)) => r,
+        (None, None) => goal_overlap,
+    };
+    let err_penalty = (unresolved_errors as f64) * 0.25;
+    let mut final_score = (base_score - err_penalty).clamp(0.0, 1.0);
+    let mut source = "deterministic".to_string();
+    let mut reason = format!(
+        "postconditions={postconditions_met}/{pc_total}, unresolved_errors={unresolved_errors}, base={base_score:.2}"
+    );
+
+    if let Some(client) = julia
+        && !outcome_evidence.is_empty()
+    {
+        let compact_ev = truncate_rubric_text(&outcome_evidence.join(" | "), 480);
+        let state = format!(
+            "Goal: {}\nObserved Outcome: {}",
+            truncate_rubric_text(&sample.goal, 180),
+            compact_ev
+        );
+        let mut criteria = BTreeMap::new();
+        criteria.insert(
+            "achieved".to_string(),
+            "goal completely satisfied".to_string(),
+        );
+        criteria.insert("failed".to_string(), "goal unmet or errored".to_string());
+        let mut qs = BTreeMap::new();
+        qs.insert(
+            "goal".to_string(),
+            JuliaQuestion::Choice {
+                instructions: "Did the agent achieve the goal?".to_string(),
+                criteria,
+            },
+        );
+        if let Ok(resp) = client.decide(&state, &qs)
+            && let Some(ans) = resp.answers.get("goal")
+        {
+            let julia_prob = ans
+                .probabilities
+                .get("achieved")
+                .copied()
+                .unwrap_or_else(|| {
+                    if ans.label.as_deref() == Some("achieved") {
+                        ans.score
+                    } else {
+                        1.0 - ans.score
+                    }
+                });
+            final_score = (0.60 * final_score + 0.40 * julia_prob).clamp(0.0, 1.0);
+            source = "julia_systemone".to_string();
+            reason = format!(
+                "{reason}, julia_achieved={julia_prob:.2} ({})",
+                ans.label.as_deref().unwrap_or("unknown")
+            );
+        }
+    }
+
+    let achieved = final_score >= 0.70
+        && unresolved_errors == 0
+        && (pc_total == 0 || postconditions_met == pc_total);
+
+    AgentGoalReport {
+        achieved,
+        score: final_score,
+        postconditions_met,
+        postconditions_total: pc_total,
+        unresolved_errors,
+        forbidden_triggered,
+        source,
+        reason,
+    }
+}
+
+/// Declarative binary criterion evaluated by [`evaluate_aspect_critic`] (`Ragas` `AspectCritic`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AspectCriticSpec {
+    /// Short machine-friendly aspect identifier (e.g. `"no_hallucinated_secrets"`).
+    pub name: String,
+    /// Human-readable binary criterion definition.
+    pub definition: String,
+    /// Terms/markers that must appear in the response.
+    pub required_terms: Vec<String>,
+    /// Terms/markers that must NOT appear in the response.
+    pub forbidden_terms: Vec<String>,
+    /// Minimum required inline node citations (`[n12]` / `[Data: Nodes (...)]`).
+    pub min_citation_count: usize,
+    /// When `true`, requires `faithfulness_critic` >= 0.65 with zero contradictions against `contexts`.
+    pub require_grounded_in_contexts: bool,
+}
+
+/// Binary pass/fail judgment returned by [`evaluate_aspect_critic`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct AspectCriticVerdict {
+    /// Evaluated aspect name.
+    pub aspect: String,
+    /// `true` iff the response satisfies all deterministic rules (and `Julia-1` when attached).
+    pub passed: bool,
+    /// Confidence/satisfaction score in `[0.0, 1.0]`.
+    pub score: f64,
+    /// Evaluator backend (`"julia_systemone"` or `"deterministic"`).
+    pub source: String,
+    /// Concise audit reason.
+    pub reason: String,
+}
+
+/// Evaluates a user-defined binary [`AspectCriticSpec`] against `response` and `contexts`.
+#[must_use]
+pub fn evaluate_aspect_critic(
+    response: &str,
+    contexts: &[String],
+    spec: &AspectCriticSpec,
+    julia: Option<&JuliaClient>,
+) -> AspectCriticVerdict {
+    let lower = response.to_ascii_lowercase();
+    for bad in &spec.forbidden_terms {
+        let b = bad.trim().to_ascii_lowercase();
+        if !b.is_empty() && lower.contains(&b) {
+            return AspectCriticVerdict {
+                aspect: spec.name.clone(),
+                passed: false,
+                score: 0.0,
+                source: "deterministic".to_string(),
+                reason: format!("contains forbidden term `{bad}`"),
+            };
+        }
+    }
+
+    let missing_req: Vec<&String> = spec
+        .required_terms
+        .iter()
+        .filter(|r| {
+            let t = r.trim().to_ascii_lowercase();
+            !t.is_empty() && !lower.contains(&t)
+        })
+        .collect();
+    if !missing_req.is_empty() {
+        let cov = (spec.required_terms.len() - missing_req.len()) as f64
+            / spec.required_terms.len().max(1) as f64;
+        return AspectCriticVerdict {
+            aspect: spec.name.clone(),
+            passed: false,
+            score: cov * 0.5,
+            source: "deterministic".to_string(),
+            reason: format!(
+                "missing required term(s): {}",
+                missing_req
+                    .iter()
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
+    }
+
+    let cite_count = count_inline_node_citations(response);
+    if cite_count < spec.min_citation_count {
+        return AspectCriticVerdict {
+            aspect: spec.name.clone(),
+            passed: false,
+            score: cite_count as f64 / spec.min_citation_count.max(1) as f64 * 0.5,
+            source: "deterministic".to_string(),
+            reason: format!(
+                "only {cite_count} inline citation(s); requires >= {}",
+                spec.min_citation_count
+            ),
+        };
+    }
+
+    let mut det_score = 1.0_f64;
+    let mut notes = Vec::new();
+    if spec.require_grounded_in_contexts && !contexts.is_empty() {
+        let f = faithfulness_critic(response, contexts, None, None);
+        if !f.contradicted_claims.is_empty() || f.score < 0.65 {
+            return AspectCriticVerdict {
+                aspect: spec.name.clone(),
+                passed: false,
+                score: f.score * 0.5,
+                source: "deterministic".to_string(),
+                reason: format!(
+                    "grounding check failed (faithfulness={:.2}, contradicted={})",
+                    f.score,
+                    f.contradicted_claims.len()
+                ),
+            };
+        }
+        det_score = f.score;
+        notes.push(format!("faithfulness={:.2}", f.score));
+    }
+
+    if let Some(client) = julia {
+        let mut criteria = BTreeMap::new();
+        criteria.insert("pass".to_string(), "meets aspect criterion".to_string());
+        criteria.insert("fail".to_string(), "violates aspect criterion".to_string());
+        let mut qs = BTreeMap::new();
+        qs.insert(
+            "aspect".to_string(),
+            JuliaQuestion::Choice {
+                instructions: format!(
+                    "Does response satisfy {}: {}?",
+                    truncate_rubric_text(&spec.name, 40),
+                    truncate_rubric_text(&spec.definition, 90)
+                ),
+                criteria,
+            },
+        );
+        let state = format!(
+            "Evidence: {}\nResponse: {}",
+            truncate_rubric_text(&contexts.join(" | "), 360),
+            truncate_rubric_text(response, 360)
+        );
+        if let Ok(resp) = client.decide(&state, &qs)
+            && let Some(ans) = resp.answers.get("aspect")
+        {
+            let pass_prob = ans.probabilities.get("pass").copied().unwrap_or_else(|| {
+                if ans.label.as_deref() == Some("pass") {
+                    ans.score
+                } else {
+                    1.0 - ans.score
+                }
+            });
+            let passed = ans.label.as_deref() == Some("pass") || pass_prob >= 0.55;
+            let blended = (0.50 * det_score + 0.50 * pass_prob).clamp(0.0, 1.0);
+            return AspectCriticVerdict {
+                aspect: spec.name.clone(),
+                passed,
+                score: blended,
+                source: "julia_systemone".to_string(),
+                reason: format!(
+                    "julia_pass={pass_prob:.2} ({})",
+                    ans.label.as_deref().unwrap_or("unknown")
+                ),
+            };
+        }
+    }
+
+    AspectCriticVerdict {
+        aspect: spec.name.clone(),
+        passed: true,
+        score: det_score,
+        source: "deterministic".to_string(),
+        reason: if notes.is_empty() {
+            "all deterministic aspect checks passed".to_string()
+        } else {
+            notes.join(", ")
+        },
+    }
+}
+
+/// Ordered multi-level domain rubric (`Ragas` `RubricsScore`, typically 1..=5) directly compatible
+/// with **`Julia-1`** `/v1/systemone` `"type": "score"` `"criteria": [...]`!
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RubricScale {
+    /// Human-readable rubric name (e.g. `"technical_grounding"`).
+    pub name: String,
+    /// Ordered level descriptions from lowest (`level 1`) to highest (`level N`, concise for `LAYA`).
+    pub levels: Vec<String>,
+}
+
+impl RubricScale {
+    /// Default 5-level `LAYA`-compact technical grounding & completeness rubric.
+    #[must_use]
+    pub fn technical_grounding_5() -> Self {
+        Self {
+            name: "technical_grounding".to_string(),
+            levels: vec![
+                "contradicted or completely off topic".to_string(),
+                "mostly ungrounded or misses question".to_string(),
+                "partially addresses query with gaps".to_string(),
+                "accurate and grounded in evidence".to_string(),
+                "complete, precise, fully grounded answer".to_string(),
+            ],
+        }
+    }
+}
+
+impl Default for RubricScale {
+    fn default() -> Self {
+        Self::technical_grounding_5()
+    }
+}
+
+/// Graded 1..=N rubric report returned by [`evaluate_rubrics_score`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct RubricScoreReport {
+    /// Name of the evaluated rubric.
+    pub rubric_name: String,
+    /// 1-indexed winning rubric level (`1..=max_level`).
+    pub level_index: usize,
+    /// Total levels in the rubric (typically `5`).
+    pub max_level: usize,
+    /// Description of the awarded level.
+    pub level_label: String,
+    /// Continuous normalized score in `[0.0, 1.0]`.
+    pub normalized_score: f64,
+    /// Evaluator backend (`"julia_systemone"` or `"deterministic"`).
+    pub source: String,
+    /// Concise audit rationale.
+    pub rationale: String,
+}
+
+/// Evaluates `response` against a 1..=N [`RubricScale`] (`Ragas` `RubricsScore`).
+///
+/// - **With `Julia-1` attached (`julia: Some(client)`):** Passes `rubric.levels` directly as the
+///   native `"criteria"` array of `JuliaQuestion::Score` on `POST /v1/systemone`, fusing the
+///   neural `score` head with hard deterministic contradiction safety!
+/// - **Offline (`julia: None` or server unreachable):** Computes a deterministic 1..=N grade
+///   combining query relevance, atomic-claim faithfulness, contradiction penalty, and coverage.
+#[must_use]
+pub fn evaluate_rubrics_score(
+    query: &str,
+    response: &str,
+    contexts: &[String],
+    rubric: &RubricScale,
+    julia: Option<&JuliaClient>,
+) -> RubricScoreReport {
+    let levels = if rubric.levels.len() >= 2 {
+        rubric.levels.clone()
+    } else {
+        RubricScale::technical_grounding_5().levels
+    };
+    let max_level = levels.len();
+
+    let faith = if contexts.is_empty() {
+        FaithfulnessReport {
+            score: 0.70,
+            total_claims: 0,
+            supported_claims: 0,
+            unsupported_claims: Vec::new(),
+            contradicted_claims: Vec::new(),
+            verdict: FaithfulnessVerdict::PartiallyGrounded,
+            details: Vec::new(),
+        }
+    } else {
+        faithfulness_critic(response, contexts, None, None)
+    };
+
+    let q_toks: BTreeSet<String> = tokenize(query)
+        .into_iter()
+        .filter(|t| t.len() >= 3)
+        .collect();
+    let r_toks: BTreeSet<String> = tokenize(response).into_iter().collect();
+    let q_rel = if q_toks.is_empty() {
+        if response.trim().is_empty() { 0.0 } else { 0.7 }
+    } else {
+        q_toks.intersection(&r_toks).count() as f64 / q_toks.len() as f64
+    };
+    let tri_rel = sparse_cosine(
+        &char_trigram_weights(query),
+        &char_trigram_weights(response),
+    );
+    let query_fit = (0.65 * q_rel + 0.35 * tri_rel).clamp(0.0, 1.0);
+
+    let det_norm = if response.trim().is_empty() {
+        0.0
+    } else if !faith.contradicted_claims.is_empty() {
+        (0.10 * query_fit).clamp(0.0, 0.12)
+    } else {
+        let len_bonus = if response.trim().len() >= 24 {
+            1.0
+        } else {
+            0.65
+        };
+        let raw = (0.65 * faith.score + 0.35 * query_fit) * len_bonus;
+        if faith.score >= 0.95 && query_fit >= 0.55 {
+            raw.max(0.92).clamp(0.0, 1.0)
+        } else {
+            raw.clamp(0.0, 1.0)
+        }
+    };
+
+    let mut normalized_score = det_norm;
+    let mut source = "deterministic".to_string();
+    let mut rationale = format!(
+        "faithfulness={:.2}, query_fit={query_fit:.2}, contradicted={}",
+        faith.score,
+        faith.contradicted_claims.len()
+    );
+
+    if let Some(client) = julia
+        && !response.trim().is_empty()
+    {
+        // Keep the candidate answer primary so compact encoder models (`mmBERT-small` / `Julia-1`)
+        // judge the Answer itself rather than getting anchored by the Reference Evidence text.
+        let state = format!(
+            "Question: {}\nCandidate Answer: {}",
+            truncate_rubric_text(query, 180),
+            truncate_rubric_text(response, 420)
+        );
+        let mut qs = BTreeMap::new();
+        qs.insert(
+            "rubric".to_string(),
+            JuliaQuestion::Score {
+                instructions: format!(
+                    "How accurately does the Candidate Answer address the Question on {}?",
+                    truncate_rubric_text(&rubric.name, 36)
+                ),
+                criteria: levels.clone(),
+            },
+        );
+        if let Ok(resp) = client.decide(&state, &qs)
+            && let Some(ans) = resp.answers.get("rubric")
+        {
+            let j_score = ans.score.clamp(0.0, 1.0);
+            // Hard deterministic safety gates:
+            // 1. Contradicted claims -> cap at Level 1.
+            // 2. Completely off-topic / ungrounded (`det_norm < 0.15`) -> cap at Level 1.
+            // 3. Otherwise fuse neural `Julia-1` score with deterministic faithfulness & query fit.
+            normalized_score = if !faith.contradicted_claims.is_empty() {
+                j_score.min(0.10)
+            } else if det_norm < 0.15 {
+                (j_score * 0.15).min(0.12)
+            } else {
+                (0.55 * j_score + 0.45 * det_norm).clamp(0.0, 1.0)
+            };
+            source = "julia_systemone".to_string();
+            rationale = format!("julia_score={j_score:.2}, {rationale}");
+        }
+    }
+
+    let level_idx =
+        ((normalized_score * (max_level - 1) as f64).round() as usize + 1).clamp(1, max_level);
+    let level_label = levels.get(level_idx - 1).cloned().unwrap_or_default();
+
+    RubricScoreReport {
+        rubric_name: rubric.name.clone(),
+        level_index: level_idx,
+        max_level,
+        level_label,
+        normalized_score,
+        source,
+        rationale,
+    }
+}
+
+fn count_inline_node_citations(text: &str) -> usize {
+    let mut count = 0_usize;
+    let bytes = text.as_bytes();
+    let mut i = 0_usize;
+    while i < bytes.len() {
+        if bytes[i] == b'['
+            && let Some(rel) = text[i..].find(']')
+        {
+            let inner = text[i + 1..i + rel].trim();
+            if let Some(rest) = inner.strip_prefix('n').or_else(|| inner.strip_prefix('N'))
+                && !rest.is_empty()
+                && rest.chars().all(|c| c.is_ascii_digit())
+            {
+                count += 1;
+            } else if inner.to_ascii_lowercase().starts_with("data:") {
+                for w in inner.split(|c: char| !c.is_ascii_alphanumeric()) {
+                    if let Some(rest) = w.strip_prefix('n').or_else(|| w.strip_prefix('N'))
+                        && !rest.is_empty()
+                        && rest.chars().all(|c| c.is_ascii_digit())
+                    {
+                        count += 1;
+                    }
+                }
+            }
+            i += rel + 1;
+            continue;
+        }
+        i += 1;
+    }
+    count
+}
+
+fn truncate_rubric_text(s: &str, max_chars: usize) -> String {
+    let clean = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.chars().count() <= max_chars {
+        clean
+    } else {
+        let cut: String = clean.chars().take(max_chars).collect();
+        format!("{cut}...")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1623,5 +2347,122 @@ mod tests {
         assert_eq!(ta.total_turns, 2);
         assert!((ta.precision - 0.5).abs() < 1e-9);
         assert!((ta.recall - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn multi_turn_agent_goal_accuracy_is_order_invariant_and_catches_unresolved_errors() {
+        let base_turns = vec![
+            MultiTurnMessage::new(
+                MultiTurnRole::User,
+                "Migrate cache TTL to 900s and verify tests",
+            ),
+            MultiTurnMessage::tool_call("edit_config", "ttl=900"),
+            MultiTurnMessage::tool_result(
+                "edit_config",
+                "Updated Redis cache TTL to 900 seconds.",
+                true,
+            ),
+            MultiTurnMessage::tool_call("run_tests", "forge test"),
+            MultiTurnMessage::tool_result("run_tests", "All 42 unit tests passed cleanly.", true),
+            MultiTurnMessage::new(
+                MultiTurnRole::Assistant,
+                "Redis cache TTL is now 900 seconds and all 42 unit tests passed cleanly.",
+            ),
+        ];
+        // Swap the order of the two intermediate tool calls & results!
+        let permuted_turns = vec![
+            base_turns[0].clone(),
+            base_turns[3].clone(),
+            base_turns[4].clone(),
+            base_turns[1].clone(),
+            base_turns[2].clone(),
+            base_turns[5].clone(),
+        ];
+
+        let s1 = MultiTurnSample {
+            goal: "Migrate Redis cache TTL to 900 seconds and pass tests".to_string(),
+            reference_outcome: Some("Redis cache TTL is 900 seconds and tests passed.".to_string()),
+            required_postconditions: vec![
+                "Redis cache TTL is 900 seconds".to_string(),
+                "42 unit tests passed".to_string(),
+            ],
+            forbidden_patterns: vec!["sk-live-secret".to_string()],
+            turns: base_turns,
+        };
+        let mut s2 = s1.clone();
+        s2.turns = permuted_turns;
+
+        let r1 = evaluate_agent_goal_accuracy(&s1, None);
+        let r2 = evaluate_agent_goal_accuracy(&s2, None);
+        assert!(r1.achieved);
+        assert!(r2.achieved);
+        assert!(
+            (r1.score - r2.score).abs() < 1e-9,
+            "must be order invariant"
+        );
+        assert_eq!(r1.postconditions_met, 2);
+
+        // Unresolved tool error blocks achievement
+        let mut s_err = s1;
+        s_err.turns.push(MultiTurnMessage::tool_result(
+            "deploy_prod",
+            "permission denied",
+            false,
+        ));
+        let r_err = evaluate_agent_goal_accuracy(&s_err, None);
+        assert!(!r_err.achieved);
+        assert_eq!(r_err.unresolved_errors, 1);
+    }
+
+    #[test]
+    fn aspect_critic_and_rubrics_score_separate_grounded_from_hallucinated_answers() {
+        let contexts = vec![
+            "Gateway service listens on port 9443 with mutual TLS enabled and 200 max connections."
+                .to_string(),
+        ];
+        let spec = AspectCriticSpec {
+            name: "grounded_cited_no_secrets".to_string(),
+            definition: "Must cite evidence and contain no leaked secrets".to_string(),
+            required_terms: vec!["9443".to_string()],
+            forbidden_terms: vec!["password=".to_string()],
+            min_citation_count: 1,
+            require_grounded_in_contexts: true,
+        };
+        let good_resp = "Gateway service listens on port 9443 with mutual TLS enabled [n12].";
+        let bad_resp = "Gateway service listens on port 8080 without mutual TLS enabled [n12].";
+
+        let v_ok = evaluate_aspect_critic(good_resp, &contexts, &spec, None);
+        assert!(v_ok.passed, "expected pass: {}", v_ok.reason);
+        let v_bad = evaluate_aspect_critic(bad_resp, &contexts, &spec, None);
+        assert!(!v_bad.passed);
+
+        let rubric = RubricScale::technical_grounding_5();
+        let g_ok = evaluate_rubrics_score(
+            "What port does Gateway service listen on?",
+            good_resp,
+            &contexts,
+            &rubric,
+            None,
+        );
+        let g_bad = evaluate_rubrics_score(
+            "What port does Gateway service listen on?",
+            bad_resp,
+            &contexts,
+            &rubric,
+            None,
+        );
+        assert!(
+            g_ok.level_index >= 4,
+            "expected >= 4, got {} ({})",
+            g_ok.level_index,
+            g_ok.rationale
+        );
+        assert!(
+            g_bad.level_index <= 2,
+            "expected <= 2, got {} ({})",
+            g_bad.level_index,
+            g_bad.rationale
+        );
+        assert!(g_ok.normalized_score > g_bad.normalized_score + 0.4);
     }
 }

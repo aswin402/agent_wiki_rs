@@ -1,4 +1,4 @@
-//! CLI runner for the 44-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 45-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v0.21.0 (LeanMCP+ParallelJulia+AWBNv2)",
+        "AgentWiki v0.22.0 (Modal+ReWOO+Citations+Rubrics)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 44-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 45-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -853,7 +853,7 @@ fn main() {
         "=== Track 44: v0.21.0 Lean MCP Profiles + Parallel Julia-1 Rerank + AWBN v2 Fast Cold-Start ==="
     );
     println!(
-        "  MCP Core (12 vs 118 tools): -{:.1}% schema bytes ({}) | Parallel Julia-1 (4 slots): {:.2}x faster ({})",
+        "  MCP Core (12 vs 122 tools): -{:.1}% schema bytes ({}) | Parallel Julia-1 (4 slots): {:.2}x faster ({})",
         t44.mcp_core_schema_savings * 100.0,
         t44.mcp_profiles_ok,
         t44.julia_parallel_speedup_x,
@@ -864,5 +864,23 @@ fn main() {
         t44.awbin_v2_load_speedup_x,
         t44.awbin_v2_vs_json_size_ratio,
         t44.awbin_v2_direct_and_companion_cache_ok
+    );
+
+    let t45 = &summary.track45_v0220_rag_anything_kotaemon_r2r_ragas;
+    println!();
+    println!(
+        "=== Track 45: v0.22.0 RAG-Anything Modal + Kotaemon ReWOO/MindMap + Citation Guard + Pseudo-HyDE + Ragas Rubrics ==="
+    );
+    println!(
+        "  RAG-Anything Modal+Filter:  {} | Kotaemon ReWOO DAG+MindMap: {} | Citation Span+Ghost Guard: {}",
+        t45.rag_anything_modal_extract_and_filter_ok,
+        t45.kotaemon_rewoo_dag_and_mindmap_ok,
+        t45.citation_align_and_ghost_strip_ok
+    );
+    println!(
+        "  Zero-LLM Pseudo-HyDE:       {} | Ragas MultiTurn/Rubric/J1:  {} (Level Separation: +{} / 4)",
+        t45.pseudo_hyde_expansion_ok,
+        t45.ragas_multiturn_aspect_and_rubrics_ok,
+        t45.rubric_level_separation
     );
 }

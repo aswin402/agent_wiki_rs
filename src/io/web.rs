@@ -16,8 +16,8 @@ use crate::AgentWiki;
 use crate::error::Result;
 use crate::evolve::{
     AutoTuneConfig, DispositionProfile, DriftConfig, GraphShapePolicy, JitRetrieveConfig,
-    LifecycleConfig, LintConfig, MemSkillEvalCase, MindConfig, PrivacyConfig, SkillFactoryConfig,
-    TestsetGenConfig,
+    LifecycleConfig, LintConfig, MemSkillEvalCase, MindConfig, PrivacyConfig, RubricScale,
+    SkillFactoryConfig, TestsetGenConfig,
 };
 use crate::graph::{CausalChainConfig, CommunityConfig, MemifyConfig, StackGraphIndex};
 use crate::ingest::{CstKind, MemReadConfig, builtin_domain_templates};
@@ -32,10 +32,10 @@ use crate::io::wal::inspect_wal;
 use crate::io::{AgentFileConfig, EmbeddingModelPreset, SquashConfig};
 use crate::model::{NodeId, NodeKind, NodeStatus, ResolutionTier, Timestamp};
 use crate::retrieval::{
-    DeepResearchConfig, ExactDistanceMetric, FacetField, GraphRagConfig, GraphRagMode,
-    LeannSearchConfig, MemR3Config, MetadataFilter, PageIndexTree, QueryRequest, ScrollCursor,
-    SearchRecipe, SessionSearchConfig, StructuredExportField, StructuredExportSchema,
-    TurboBitWidth, TurboQuantConfig, vfs_ls,
+    CitationSpan, DeepResearchConfig, ExactDistanceMetric, FacetField, GraphRagConfig,
+    GraphRagMode, LeannSearchConfig, MemR3Config, MetadataFilter, PageIndexTree, QueryRequest,
+    ScrollCursor, SearchRecipe, SessionSearchConfig, StructuredExportField, StructuredExportSchema,
+    TurboBitWidth, TurboQuantConfig, render_highlighted_source_html, vfs_ls,
 };
 
 /// Pure HTTP response produced by [`handle_http_request`], enabling deterministic testing without sockets.
@@ -2623,6 +2623,127 @@ fn handle_http_request_inner(wiki: &mut AgentWiki, raw_path: &str, now: Timestam
                 ("presets", JsonValue::Array(presets)),
             ]))
         }
+        "/api/rewoo" => {
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let agent = query_param(query_str, "agent");
+            let hyde = wiki.pseudo_hyde_expand(&q, 4);
+            let plan = wiki.plan_rewoo(&q);
+            match wiki.execute_rewoo(&plan, agent.as_deref(), now) {
+                Ok(rep) => HttpResponse::json(&JsonValue::object(vec![
+                    ("goal", JsonValue::String(rep.goal)),
+                    (
+                        "layers",
+                        JsonValue::Number(rep.execution_layers.len() as f64),
+                    ),
+                    ("steps", JsonValue::Number(rep.step_outputs.len() as f64)),
+                    (
+                        "evidence_nodes",
+                        JsonValue::Array(
+                            rep.evidence_nodes
+                                .into_iter()
+                                .map(|id| JsonValue::String(id.to_string()))
+                                .collect(),
+                        ),
+                    ),
+                    ("synthesis", JsonValue::String(rep.synthesis)),
+                    ("mindmap", JsonValue::String(rep.mindmap_markdown)),
+                    ("pseudo_hyde", JsonValue::String(hyde.expanded_query)),
+                ])),
+                Err(e) => HttpResponse::json(&JsonValue::object(vec![(
+                    "error",
+                    JsonValue::String(e.to_string()),
+                )])),
+            }
+        }
+        "/api/verify-citations" => {
+            let response = query_param(query_str, "response").unwrap_or_default();
+            let agent = query_param(query_str, "agent");
+            let rep = wiki.verify_citations(&response, None, agent.as_deref(), now);
+            HttpResponse::json(&JsonValue::object(vec![
+                (
+                    "total_citations",
+                    JsonValue::Number(rep.total_citations as f64),
+                ),
+                (
+                    "verified_citations",
+                    JsonValue::Number(rep.verified_citations as f64),
+                ),
+                (
+                    "ghost_citations",
+                    JsonValue::Number(rep.ghost_citations.len() as f64),
+                ),
+                (
+                    "citation_precision",
+                    JsonValue::Number(rep.citation_precision),
+                ),
+                (
+                    "sentence_grounding_coverage",
+                    JsonValue::Number(rep.sentence_grounding_coverage),
+                ),
+                (
+                    "sanitized_response",
+                    JsonValue::String(rep.sanitized_response),
+                ),
+                (
+                    "aligned_spans",
+                    JsonValue::Array(
+                        rep.aligned_spans
+                            .into_iter()
+                            .map(|s| {
+                                JsonValue::object(vec![
+                                    ("node_id", JsonValue::String(s.node_id.to_string())),
+                                    ("line_number", JsonValue::Number(s.line_number as f64)),
+                                    ("excerpt", JsonValue::String(s.excerpt)),
+                                    ("overlap_score", JsonValue::Number(s.overlap_score)),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+            ]))
+        }
+        "/api/mindmap" => {
+            let q = query_param(query_str, "q").unwrap_or_else(|| "Knowledge Map".to_string());
+            let limit = query_param(query_str, "limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(12)
+                .clamp(1, 32);
+            let mut req = QueryRequest::current(&q, now);
+            req.top_k = limit;
+            let res = wiki.search_cached(&req);
+            let ids: Vec<NodeId> = res.ranked.into_iter().map(|h| h.node_id).collect();
+            let mm = wiki.render_mindmap(&q, &ids, limit);
+            HttpResponse::json(&JsonValue::object(vec![
+                ("topic", JsonValue::String(q)),
+                ("node_count", JsonValue::Number(ids.len() as f64)),
+                ("mindmap", JsonValue::String(mm)),
+            ]))
+        }
+        "/api/rubric-eval" => {
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let response = query_param(query_str, "response").unwrap_or_default();
+            let ctx = query_param(query_str, "context").unwrap_or_default();
+            let contexts = if ctx.trim().is_empty() {
+                Vec::new()
+            } else {
+                vec![ctx]
+            };
+            let rep = wiki.evaluate_rubrics_score(
+                &q,
+                &response,
+                &contexts,
+                &RubricScale::technical_grounding_5(),
+            );
+            HttpResponse::json(&JsonValue::object(vec![
+                ("rubric_name", JsonValue::String(rep.rubric_name)),
+                ("level_index", JsonValue::Number(rep.level_index as f64)),
+                ("max_level", JsonValue::Number(rep.max_level as f64)),
+                ("level_label", JsonValue::String(rep.level_label)),
+                ("normalized_score", JsonValue::Number(rep.normalized_score)),
+                ("source", JsonValue::String(rep.source)),
+                ("rationale", JsonValue::String(rep.rationale)),
+            ]))
+        }
         "/api/graph" => {
             let mermaid = render_architecture_mermaid(&wiki.store, 32);
             let c4 = render_c4_architecture_mermaid(&wiki.store, 10);
@@ -2636,11 +2757,19 @@ fn handle_http_request_inner(wiki: &mut AgentWiki, raw_path: &str, now: Timestam
             ]))
         }
         p if p.starts_with("/node/") => {
-            let raw_id = p.trim_start_matches("/node/").trim_start_matches('N');
+            let raw_id = p
+                .trim_start_matches("/node/")
+                .trim_start_matches(['n', 'N']);
             if let Ok(num) = raw_id.parse::<u64>() {
                 let nid = NodeId(num);
                 if wiki.store.node(nid).is_some() {
-                    return HttpResponse::html(render_node_page_html(wiki, nid, now));
+                    let highlight = query_param(query_str, "highlight");
+                    return HttpResponse::html(render_node_page_html(
+                        wiki,
+                        nid,
+                        highlight.as_deref(),
+                        now,
+                    ));
                 }
             }
             HttpResponse::not_found("Node not found")
@@ -2948,7 +3077,12 @@ async function runQuery(mode) {
     wrap_layout("Dashboard", &body)
 }
 
-fn render_node_page_html(wiki: &AgentWiki, nid: NodeId, now: Timestamp) -> String {
+fn render_node_page_html(
+    wiki: &AgentWiki,
+    nid: NodeId,
+    highlight_query: Option<&str>,
+    now: Timestamp,
+) -> String {
     let Some(node) = wiki.store.node(nid) else {
         return wrap_layout("Not Found", "<p>Node not found.</p>");
     };
@@ -2981,6 +3115,35 @@ fn render_node_page_html(wiki: &AgentWiki, nid: NodeId, now: Timestamp) -> Strin
         render_workflow_mermaid(node)
     } else {
         render_subgraph_mermaid(&wiki.store, &focus, 20)
+    };
+
+    let full_text = node.content.text(ResolutionTier::L2);
+    let rendered_full_html = if let Some(hl) = highlight_query.filter(|s| !s.trim().is_empty()) {
+        let needle = hl.trim();
+        let lower_full = full_text.to_ascii_lowercase();
+        let lower_needle = needle.to_ascii_lowercase();
+        if let Some(start) = lower_full.find(&lower_needle) {
+            let end = (start + needle.len()).min(full_text.len());
+            if full_text.is_char_boundary(start) && full_text.is_char_boundary(end) {
+                let span = CitationSpan {
+                    sentence_index: 0,
+                    sentence_text: needle.to_string(),
+                    node_id: nid,
+                    start_char: start,
+                    end_char: end,
+                    line_number: full_text[..start].lines().count().max(1),
+                    excerpt: full_text[start..end].to_string(),
+                    overlap_score: 1.0,
+                };
+                render_highlighted_source_html(full_text, &[span])
+            } else {
+                escape_html(full_text)
+            }
+        } else {
+            escape_html(full_text)
+        }
+    } else {
+        escape_html(full_text)
     };
 
     let body = format!(
@@ -3016,7 +3179,7 @@ fn render_node_page_html(wiki: &AgentWiki, nid: NodeId, now: Timestamp) -> Strin
         node.actr.normalized_activation(now),
         escape_html(node.source_loc.as_deref().unwrap_or("none")),
         escape_html(node.content.text(ResolutionTier::L1)),
-        escape_html(node.content.text(ResolutionTier::L2)),
+        rendered_full_html,
         escape_html(&diagram),
         neighbors_html
     );
@@ -3098,6 +3261,7 @@ fn wrap_layout(title: &str, body: &str) -> String {
   button {{ padding:10px 14px; border-radius:8px; border:1px solid var(--border); background:#21262d; color:var(--fg); cursor:pointer; font-weight:600; }}
   button.accent {{ background:#1f6feb; border-color:#388bfd; }}
   .output, pre.mermaid {{ background:#090d12; border:1px solid var(--border); border-radius:8px; padding:14px; overflow:auto; white-space:pre-wrap; font-size:13px; }}
+  mark.cite-hit {{ background:#f2cc60; color:#0d1117; padding:1px 3px; border-radius:3px; font-weight:600; }}
   .list {{ display:flex; flex-direction:column; gap:8px; }}
   .item {{ display:block; padding:12px; border:1px solid var(--border); border-radius:8px; color:var(--fg); text-decoration:none; background:#0f141b; }}
   .item:hover {{ border-color:var(--accent); }}

@@ -15,6 +15,7 @@ pub mod markdown_parser;
 pub mod markitdown;
 pub mod mem_reader;
 pub mod merkle;
+pub mod modal_extract;
 pub mod sync;
 pub mod temporal_anchor;
 pub mod transcript;
@@ -68,6 +69,11 @@ pub use mem_reader::{
     read_and_ingest_text,
 };
 pub use merkle::{MerkleDiff, MerkleDirNode, MerkleFileLeaf, MerkleTree};
+pub use modal_extract::{
+    ColumnNumericStats, ContentModality, ModalExtractionReport, ParsedDiagram, ParsedEquation,
+    ParsedTable, extract_modal_entities_from_markdown, parse_markdown_diagrams,
+    parse_markdown_equations, parse_markdown_tables,
+};
 pub use sync::{SyncManifest, SyncReport, sync_directory};
 pub use temporal_anchor::{
     CalendarDate, extract_session_date, format_temporal_anchor_suffix, resolve_relative_dates,

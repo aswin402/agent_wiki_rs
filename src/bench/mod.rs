@@ -1,4 +1,4 @@
-//! Forty-four-track comparative benchmark suite evaluating baselines vs `AgentWiki`.
+//! Forty-five-track comparative benchmark suite evaluating baselines vs `AgentWiki`.
 
 pub mod baselines;
 pub mod datasets;
@@ -15,9 +15,9 @@ pub use runner::{
     LiveAbExternalBenchSummary, LlamaCppAsymmetricEmbedAndJuliaV0200Summary,
     Mem0SedimentAxonioV0130Summary, OntologyRouterCubeSchedulerSummary,
     OpenVikingGraphRagV060Summary, OpsSideChannelEvalSummary, ProductionFrontierV050Summary,
-    RagasGraphRagRsV080Summary, SecuritySpeedFrontierV0170Summary,
-    SemanticaLlamaPgGraphitiV0180Summary, SignetDistillPrivacyTimelineV0110Summary,
-    SignetPersistenceEd25519LiveDistillV0120Summary, SkillOptTextEvalSummary,
-    SkillSeekersDriftPackSummary, TopologyImpactSummary,
+    RagAnythingKotaemonR2rRagasV0220Summary, RagasGraphRagRsV080Summary,
+    SecuritySpeedFrontierV0170Summary, SemanticaLlamaPgGraphitiV0180Summary,
+    SignetDistillPrivacyTimelineV0110Summary, SignetPersistenceEd25519LiveDistillV0120Summary,
+    SkillOptTextEvalSummary, SkillSeekersDriftPackSummary, TopologyImpactSummary,
     TurboQuantPetgraphAstGrepStackGraphV010Summary, WalWatchScaleSummary, run_all_benchmarks,
 };

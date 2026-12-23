@@ -127,11 +127,13 @@ pub use poison_guard::{
 };
 pub use privacy::{PrivacyConfig, SanitizedText, sanitize_for_memory, sanitize_node_draft};
 pub use ragas_metrics::{
-    ClaimVerification, FactualCorrectnessReport, FaithfulnessReport, FaithfulnessVerdict,
-    NoiseSensitivityReport, RagasEvalInput, RagasEvalReport, ToolCallEvalReport, ToolCallSpec,
-    TopicAdherenceReport, context_precision, context_recall, evaluate_ragas, extract_atomic_claims,
-    factual_correctness, faithfulness_critic, noise_sensitivity, tool_call_accuracy,
-    topic_adherence,
+    AgentGoalReport, AspectCriticSpec, AspectCriticVerdict, ClaimVerification,
+    FactualCorrectnessReport, FaithfulnessReport, FaithfulnessVerdict, MultiTurnMessage,
+    MultiTurnRole, MultiTurnSample, NoiseSensitivityReport, RagasEvalInput, RagasEvalReport,
+    RubricScale, RubricScoreReport, ToolCallEvalReport, ToolCallSpec, TopicAdherenceReport,
+    context_precision, context_recall, evaluate_agent_goal_accuracy, evaluate_aspect_critic,
+    evaluate_ragas, evaluate_rubrics_score, extract_atomic_claims, factual_correctness,
+    faithfulness_critic, noise_sensitivity, tool_call_accuracy, topic_adherence,
 };
 pub use scheduler::{
     MemTaskScheduler, PrefetchCandidate, PrefetchPlan, ScheduledTask, ScheduledTaskKind,

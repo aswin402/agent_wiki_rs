@@ -8,11 +8,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use agent_wiki_rs::AgentWiki;
 use agent_wiki_rs::evolve::{
-    AbEvalConfig, AutoTuneConfig, CheckKind, DecisionDraft, DecisionOutcome, DispositionProfile,
-    DistillConfig, DreamConfig, DriftConfig, FileBackRequest, GraphShapePolicy, InstinctConfig,
-    JitRetrieveConfig, LifecycleConfig, LintConfig, LiveAbConfig, MemSkillEvalCase, MindConfig,
-    PrivacyConfig, RagasEvalInput, ReferenceSession, SchedulerConfig, SkillEvalCase,
-    SkillFactoryConfig, SkillOptConfig, SleepCycleConfig, SubprocessDistillConfig,
+    AbEvalConfig, AspectCriticSpec, AutoTuneConfig, CheckKind, DecisionDraft, DecisionOutcome,
+    DispositionProfile, DistillConfig, DreamConfig, DriftConfig, FileBackRequest, GraphShapePolicy,
+    InstinctConfig, JitRetrieveConfig, LifecycleConfig, LintConfig, LiveAbConfig, MemSkillEvalCase,
+    MindConfig, PrivacyConfig, RagasEvalInput, ReferenceSession, RubricScale, SchedulerConfig,
+    SkillEvalCase, SkillFactoryConfig, SkillOptConfig, SleepCycleConfig, SubprocessDistillConfig,
     TestsetGenConfig, TraceStep, VerificationCheck, accept_distilled_skill,
     active_instincts_for_project, check_answer_leakage, draft_skill_from_reference,
     extract_reference_from_episode, extract_reference_from_jsonl, filter_self_validating_checks,
@@ -5307,6 +5307,165 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 }
             }
         }
+        "modal-extract" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki modal-extract <markdown_file> [--title <t>] [--parent <node_id>]"
+                );
+                process::exit(2);
+            }
+            let md_path = PathBuf::from(&args[1]);
+            let markdown = fs::read_to_string(&md_path)?;
+            let title = flag_value(&args[2..], "--title").map_or_else(
+                || {
+                    md_path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Document")
+                        .to_string()
+                },
+                ToString::to_string,
+            );
+            let parent = flag_value(&args[2..], "--parent")
+                .and_then(|s| s.trim_start_matches(['n', 'N']).parse::<u64>().ok())
+                .map(NodeId);
+            let mut wiki = load_or_new(&db_path)?;
+            let rep = wiki.extract_modal_document(parent, &title, &markdown, now_ts());
+            let _ = wiki.compact_wal(&db_path)?;
+            println!(
+                "Extracted structural modalities from '{}': parent={}, tables={}, equations={}, diagrams={}, figures={}, nodes_created={}, edges_created={}",
+                title,
+                rep.parent_node,
+                rep.table_nodes.len(),
+                rep.equation_nodes.len(),
+                rep.diagram_count(),
+                rep.figure_count(),
+                rep.created_nodes().len(),
+                rep.cross_modal_edges_wired
+            );
+        }
+        "rewoo" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki rewoo <query> [--agent <id>] [--pseudo-hyde] [--mindmap]"
+                );
+                process::exit(2);
+            }
+            let query = &args[1];
+            let agent = flag_value(&args[2..], "--agent");
+            let show_hyde = args.iter().any(|a| a == "--pseudo-hyde");
+            let show_mm = args.iter().any(|a| a == "--mindmap");
+            let mut wiki = load_with_local_model(&db_path)?;
+            if show_hyde {
+                let exp = wiki.pseudo_hyde_expand(query, 4);
+                println!("Pseudo-HyDE Expanded Query:\n  {}\n", exp.expanded_query);
+            }
+            let plan = wiki.plan_rewoo(query);
+            let rep = wiki.execute_rewoo(&plan, agent, now_ts())?;
+            println!("{}", rep.synthesis);
+            if show_mm {
+                println!("{}", rep.mindmap_markdown);
+            }
+        }
+        "verify-citations" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki verify-citations <response_or_file> [--agent <id>]");
+                process::exit(2);
+            }
+            let raw = if PathBuf::from(&args[1]).exists() {
+                fs::read_to_string(&args[1])?
+            } else {
+                args[1].clone()
+            };
+            let agent = flag_value(&args[2..], "--agent");
+            let wiki = load_or_new(&db_path)?;
+            let rep = wiki.verify_citations(&raw, None, agent, now_ts());
+            println!(
+                "Citation Verification: verified={}/{} (precision={:.1}%, coverage={:.1}%, ghosts={})",
+                rep.verified_citations,
+                rep.total_citations,
+                rep.citation_precision * 100.0,
+                rep.sentence_grounding_coverage * 100.0,
+                rep.ghost_citations.len()
+            );
+            for g in &rep.ghost_citations {
+                println!("  [GHOST] {} -> {}", g.raw_token, g.reason);
+            }
+            for s in &rep.aligned_spans {
+                println!(
+                    "  [SPAN] {} L{} (overlap={:.2}): {}",
+                    s.node_id, s.line_number, s.overlap_score, s.excerpt
+                );
+            }
+            println!("\nSanitized Response:\n{}", rep.sanitized_response);
+        }
+        "mindmap" => {
+            let topic = args
+                .get(1)
+                .filter(|a| !a.starts_with("--"))
+                .map_or("Knowledge Map", String::as_str);
+            let limit = flag_value(&args[1..], "--limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(12);
+            let mut wiki = load_or_new(&db_path)?;
+            let mut req = QueryRequest::current(topic, now_ts());
+            req.top_k = limit.max(1);
+            let res = wiki.search_cached(&req);
+            let ids: Vec<NodeId> = res.ranked.into_iter().map(|h| h.node_id).collect();
+            println!("{}", wiki.render_mindmap(topic, &ids, limit));
+        }
+        "rubric-eval" => {
+            if args.len() < 3 {
+                eprintln!(
+                    "Usage: agent-wiki rubric-eval <query> <response> [--context <c>...] [--aspect <name>] [--julia <url>]"
+                );
+                process::exit(2);
+            }
+            let query = &args[1];
+            let response = &args[2];
+            let contexts: Vec<String> = args[3..]
+                .windows(2)
+                .filter(|w| w[0] == "--context")
+                .map(|w| w[1].clone())
+                .collect();
+            let mut wiki = AgentWiki::new();
+            if let Some(j_url) = flag_value(&args[3..], "--julia")
+                .map(ToString::to_string)
+                .or_else(|| env::var("AGENT_WIKI_JULIA_URL").ok())
+            {
+                wiki.attach_julia_client(JuliaClient::new(j_url));
+            }
+            if let Some(aspect_name) = flag_value(&args[3..], "--aspect") {
+                let spec = AspectCriticSpec {
+                    name: aspect_name.to_string(),
+                    definition: query.clone(),
+                    require_grounded_in_contexts: !contexts.is_empty(),
+                    ..AspectCriticSpec::default()
+                };
+                let v = wiki.evaluate_aspect_critic(response, &contexts, &spec);
+                println!(
+                    "AspectCritic '{}' [{}]: passed={} score={:.3} — {}",
+                    v.aspect, v.source, v.passed, v.score, v.reason
+                );
+            } else {
+                let rep = wiki.evaluate_rubrics_score(
+                    query,
+                    response,
+                    &contexts,
+                    &RubricScale::technical_grounding_5(),
+                );
+                println!(
+                    "RubricsScore '{}' [{}]: {}/{} ({}) [norm={:.3}] — {}",
+                    rep.rubric_name,
+                    rep.source,
+                    rep.level_index,
+                    rep.max_level,
+                    rep.level_label,
+                    rep.normalized_score,
+                    rep.rationale
+                );
+            }
+        }
         "mcp" => {
             let profile = flag_value(&args[1..], "--profile")
                 .map_or_else(McpToolProfile::from_env, McpToolProfile::parse_str);
@@ -5473,6 +5632,11 @@ fn print_usage() {
            embed-index <url> [--preset <p>] [--dim N] [--batch N]    Batch-index store via asymmetric llama.cpp/Ollama server into .rq4 RaBitQ-4bit\n  \
            embed-search <query> --url <url> [--preset <p>] [--julia] Hybrid asymmetric dense + BM25+ + Hypergraph search with optional Julia-1 rerank\n  \
            julia-decide <intent|safety|sufficiency|rerank> <text>    Invoke SupersonicLabs/Julia-1 (/v1/systemone + /v1/rerank) System-1 sidecar\n  \
+           modal-extract <file.md> [--title <t>] [--parent <id>]     RAG-Anything structural table/LaTeX/diagram/figure modal extraction\n  \
+           rewoo <query> [--agent <a>] [--pseudo-hyde] [--mindmap]   Kotaemon ReWOO pre-planned DAG execution + Pseudo-HyDE + MindMap\n  \
+           verify-citations <text_or_file> [--agent <a>]             Kotaemon + R2R verbatim sentence-span citation aligner & ghost-citation guard\n  \
+           mindmap [topic] [--limit N]                               Render deterministic hierarchical Mermaid mindmap around topic\n  \
+           rubric-eval <query> <response> [--context <c>] [--julia]  Ragas 1..5 RubricsScore & AspectCritic (native Julia-1 /v1/systemone acceleration)\n  \
            okf-validate <bundle_dir>                                 Validate OKF v0.3 conformance (type, index.md, links, URIs)\n  \
            okf-import <bundle_dir>                                   Import OKF v0.3 bundle preserving resources & custom keys\n  \
            research <query> [--file-back] [budget]                   Run 3-pass DeepResearch with file:line citations & Mermaid\n  \
@@ -5500,7 +5664,7 @@ fn print_usage() {
            compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (drift, how-to guides, llms.txt, static HTML)\n  \
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp [--profile core|dev|full]                             Run stdio MCP JSON-RPC 2.0 server (12 Core / 24 Dev / 118 Full tools + lazy wiki_dispatch)\n\n\
-         Run `forge run --release --bin agent-wiki-bench` for the 44-track benchmark suite."
+           mcp [--profile core|dev|full]                             Run stdio MCP JSON-RPC 2.0 server (12 Core / 24 Dev / 122 Full tools + lazy wiki_dispatch)\n\n\
+         Run `forge run --release --bin agent-wiki-bench` for the 45-track benchmark suite."
     );
 }

@@ -10,26 +10,29 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::{Result, WikiError};
 use crate::evolve::{
-    AutoTuneConfig, CheckKind, DecisionDraft, DecisionOutcome, DispositionProfile, DreamConfig,
-    DriftConfig, EpisodeFeedback, EvolutionEvalCase, EvolutionTarget, FileBackRequest, GepaConfig,
-    GraphShapePolicy, InstinctConfig, JitRetrieveConfig, LifecycleConfig, LintConfig,
-    MemSkillEvalCase, MemTaskScheduler, MindConfig, NudgeConfig, PlaybookDelta, PrivacyConfig,
-    RagasEvalInput, ReferenceSession, ScheduledTaskKind, SchedulerConfig, SkillEvalCase,
-    SkillFactoryConfig, SkillOptConfig, SleepCycleConfig, StudentTrialTrace, TaskPriority,
-    TestsetGenConfig, ToolCallSpec, ToolCallTrace, TraceStep, TurnObservation, VerificationCheck,
-    active_instincts_for_project, apply_pitfall_patch, apply_prospective_indexing,
-    approve_pending_mutation, attach_drift_edges, attach_receipt_to_node, audit_forged_reasoning,
-    auto_tune_corpus, check_answer_leakage, compile_mental_model, compile_source_into_wiki,
-    curate_node_playbook, detect_doc_code_drift, draft_skill_from_reference,
-    enforce_shield_quarantine, evaluate_ragas, evolve_instincts_to_skills, evolve_memory_policy,
-    evolve_target_gepa, extract_reference_from_episode, extract_reference_from_jsonl,
-    faithfulness_critic, file_back_synthesis, filter_self_validating_checks, find_first_divergence,
-    generate_eval_testset, issue_execution_receipt, jit_retrieve_or_fallback, observe_instinct,
-    optimize_skill_text, predict_next_turn, prefetch_and_pin_hot_block,
-    read_or_refresh_mental_model, record_episode_feedback, refresh_stale_mental_models,
-    reject_pending_mutation, review_turn_and_nudge, rollback_mutation, run_dream_cycle,
-    run_memory_lifecycle, run_sleep_cycle, run_structural_lint, sanitize_for_memory,
-    sanitize_node_draft, scan_store_security, screen_retrieved_with_mind, synthesize_domain_skill,
+    AspectCriticSpec, AutoTuneConfig, CheckKind, DecisionDraft, DecisionOutcome,
+    DispositionProfile, DreamConfig, DriftConfig, EpisodeFeedback, EvolutionEvalCase,
+    EvolutionTarget, FileBackRequest, GepaConfig, GraphShapePolicy, InstinctConfig,
+    JitRetrieveConfig, LifecycleConfig, LintConfig, MemSkillEvalCase, MemTaskScheduler, MindConfig,
+    MultiTurnMessage, MultiTurnRole, MultiTurnSample, NudgeConfig, PlaybookDelta, PrivacyConfig,
+    RagasEvalInput, ReferenceSession, RubricScale, ScheduledTaskKind, SchedulerConfig,
+    SkillEvalCase, SkillFactoryConfig, SkillOptConfig, SleepCycleConfig, StudentTrialTrace,
+    TaskPriority, TestsetGenConfig, ToolCallSpec, ToolCallTrace, TraceStep, TurnObservation,
+    VerificationCheck, active_instincts_for_project, apply_pitfall_patch,
+    apply_prospective_indexing, approve_pending_mutation, attach_drift_edges,
+    attach_receipt_to_node, audit_forged_reasoning, auto_tune_corpus, check_answer_leakage,
+    compile_mental_model, compile_source_into_wiki, curate_node_playbook, detect_doc_code_drift,
+    draft_skill_from_reference, enforce_shield_quarantine, evaluate_agent_goal_accuracy,
+    evaluate_aspect_critic, evaluate_ragas, evaluate_rubrics_score, evolve_instincts_to_skills,
+    evolve_memory_policy, evolve_target_gepa, extract_reference_from_episode,
+    extract_reference_from_jsonl, faithfulness_critic, file_back_synthesis,
+    filter_self_validating_checks, find_first_divergence, generate_eval_testset,
+    issue_execution_receipt, jit_retrieve_or_fallback, observe_instinct, optimize_skill_text,
+    predict_next_turn, prefetch_and_pin_hot_block, read_or_refresh_mental_model,
+    record_episode_feedback, refresh_stale_mental_models, reject_pending_mutation,
+    review_turn_and_nudge, rollback_mutation, run_dream_cycle, run_memory_lifecycle,
+    run_sleep_cycle, run_structural_lint, sanitize_for_memory, sanitize_node_draft,
+    scan_store_security, screen_retrieved_with_mind, synthesize_domain_skill,
     verify_execution_receipt,
 };
 use crate::graph::{
@@ -47,10 +50,11 @@ use crate::graph::{
 use crate::ingest::{
     ChunkerConfig, CstKind, MarkItDown, MemReadConfig, MerkleFileLeaf, MerkleTree,
     SplitRecursivelyConfig, StreamInfo, SyncManifest, builtin_domain_templates,
-    extract_with_template, find_builtin_template, ingest_document_graph_rag,
-    ingest_transcript_text, parse_ast_rules_yaml, parse_domain_templates_yaml,
-    read_and_ingest_file, read_and_ingest_text, render_ast_matches_markdown,
-    scan_directory_ast_rules, search_directory_ast_pattern, split_recursively, sync_directory,
+    extract_modal_entities_from_markdown, extract_with_template, find_builtin_template,
+    ingest_document_graph_rag, ingest_transcript_text, parse_ast_rules_yaml,
+    parse_domain_templates_yaml, read_and_ingest_file, read_and_ingest_text,
+    render_ast_matches_markdown, scan_directory_ast_rules, search_directory_ast_pattern,
+    split_recursively, sync_directory,
 };
 use crate::io::agent_file::{
     AgentFileConfig, export_agent_file, import_agent_file, inspect_agent_file,
@@ -95,10 +99,12 @@ use crate::retrieval::{
     TurboQuantConfig, TurboQuantIndex, VfsSearchConfig, WorkingCanvas,
     align_and_compress_llm_request, auto_ask, auto_merge_parent_sections, build_timeline,
     classify_query_intent, compute_facets, drill_down_pyramid, equipped_nodes_for_agent,
-    expand_sentence_windows, export_structured_json, group_hits_by, hydrate_nodes,
-    local_dense_embed, pack_context_dedup, render_session_hits_markdown, run_deep_research,
-    run_graph_rag_cached, run_memr3, run_planned_ask, run_rograg, scroll_search_page, vfs_cat,
-    vfs_grep, vfs_ls, vfs_tree,
+    execute_rewoo_plan_parts, expand_sentence_windows, export_structured_json, group_hits_by,
+    hydrate_nodes, local_dense_embed, pack_context_dedup, plan_rewoo_for_query,
+    render_highlighted_source_html, render_session_hits_markdown, run_deep_research,
+    run_graph_rag_cached, run_memr3, run_planned_ask, run_rograg, scroll_search_page,
+    synthesize_pseudo_hyde_expansion, verify_and_align_citations, vfs_cat, vfs_grep, vfs_ls,
+    vfs_tree,
 };
 
 /// `CodeWiki v2.0`-inspired MCP file side-channel spillover: if `content` exceeds `max_inline_tokens`,
@@ -7188,6 +7194,417 @@ fn handle_tool_call(
                 }
             }
         }
+        "wiki_modal_extract" => {
+            let title = args
+                .and_then(|a| a.field("title"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("Document");
+            let parent_node = args
+                .and_then(|a| a.field("parent_node"))
+                .and_then(parse_node_id);
+            let markdown = if let Some(md) = args
+                .and_then(|a| a.field("markdown"))
+                .and_then(JsonValue::as_str)
+            {
+                md.to_string()
+            } else if let Some(raw_path) = args
+                .and_then(|a| a.field("path"))
+                .and_then(JsonValue::as_str)
+            {
+                let ws_root = snapshot_path
+                    .and_then(Path::parent)
+                    .and_then(Path::parent)
+                    .unwrap_or_else(|| Path::new("."));
+                match resolve_confined_workspace_path(ws_root, raw_path)
+                    .and_then(|p| fs::read_to_string(p).map_err(Into::into))
+                {
+                    Ok(s) => s,
+                    Err(e) => {
+                        return rpc_text_response(
+                            JsonValue::object(vec![
+                                ("ok", JsonValue::Bool(false)),
+                                ("error", JsonValue::String(e.to_string())),
+                            ])
+                            .to_json_string(),
+                        );
+                    }
+                }
+            } else {
+                String::new()
+            };
+            let parent = parent_node.unwrap_or_else(|| {
+                store.insert_raw_node(
+                    NodeDraft::new(crate::model::NodeKind::WikiPage, title, &markdown, now)
+                        .with_trust(SourceTrust::CuratedWiki, 0.90),
+                )
+            });
+            let rep = extract_modal_entities_from_markdown(store, parent, title, &markdown, now);
+            if let Some(p) = snapshot_path {
+                let _ = save_full_snapshot(store, manifest, p);
+            }
+            JsonValue::object(vec![
+                (
+                    "parent_node",
+                    JsonValue::String(rep.parent_node.to_string()),
+                ),
+                (
+                    "tables_extracted",
+                    JsonValue::Number(rep.table_nodes.len() as f64),
+                ),
+                (
+                    "equations_extracted",
+                    JsonValue::Number(rep.equation_nodes.len() as f64),
+                ),
+                (
+                    "diagrams_extracted",
+                    JsonValue::Number(rep.diagram_count() as f64),
+                ),
+                (
+                    "figures_extracted",
+                    JsonValue::Number(rep.figure_count() as f64),
+                ),
+                (
+                    "edges_created",
+                    JsonValue::Number(rep.cross_modal_edges_wired as f64),
+                ),
+                (
+                    "created_nodes",
+                    JsonValue::Array(
+                        rep.created_nodes()
+                            .into_iter()
+                            .map(|id| JsonValue::String(id.to_string()))
+                            .collect(),
+                    ),
+                ),
+            ])
+            .to_json_string()
+        }
+        "wiki_rewoo" => {
+            let query = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let agent_id = args
+                .and_then(|a| a.field("agent_id"))
+                .and_then(JsonValue::as_str);
+            let with_hyde = args
+                .and_then(|a| a.field("pseudo_hyde"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let hyde_val = if with_hyde {
+                let exp = synthesize_pseudo_hyde_expansion(store, query, 4);
+                JsonValue::object(vec![
+                    ("expanded_query", JsonValue::String(exp.expanded_query)),
+                    (
+                        "ontology_terms",
+                        JsonValue::Array(
+                            exp.ontology_terms
+                                .into_iter()
+                                .map(JsonValue::String)
+                                .collect(),
+                        ),
+                    ),
+                    (
+                        "matched_mental_models",
+                        JsonValue::Array(
+                            exp.matched_mental_models
+                                .into_iter()
+                                .map(JsonValue::String)
+                                .collect(),
+                        ),
+                    ),
+                    (
+                        "matched_entities",
+                        JsonValue::Array(
+                            exp.matched_entities
+                                .into_iter()
+                                .map(JsonValue::String)
+                                .collect(),
+                        ),
+                    ),
+                ])
+            } else {
+                JsonValue::Null
+            };
+            let plan = plan_rewoo_for_query(store, query);
+            match execute_rewoo_plan_parts(store, engine, &plan, agent_id, now) {
+                Ok(rep) => JsonValue::object(vec![
+                    ("goal", JsonValue::String(rep.goal)),
+                    (
+                        "layers",
+                        JsonValue::Number(rep.execution_layers.len() as f64),
+                    ),
+                    (
+                        "steps",
+                        JsonValue::Array(
+                            rep.step_outputs
+                                .into_iter()
+                                .map(|s| {
+                                    JsonValue::object(vec![
+                                        ("id", JsonValue::String(s.id)),
+                                        ("layer", JsonValue::Number(s.layer as f64)),
+                                        ("resolved_anchor", JsonValue::String(s.resolved_anchor)),
+                                        ("summary", JsonValue::String(s.summary)),
+                                    ])
+                                })
+                                .collect(),
+                        ),
+                    ),
+                    (
+                        "evidence_nodes",
+                        JsonValue::Array(
+                            rep.evidence_nodes
+                                .into_iter()
+                                .map(|id| JsonValue::String(id.to_string()))
+                                .collect(),
+                        ),
+                    ),
+                    ("synthesis", JsonValue::String(rep.synthesis)),
+                    ("mindmap_markdown", JsonValue::String(rep.mindmap_markdown)),
+                    ("pseudo_hyde", hyde_val),
+                ])
+                .to_json_string(),
+                Err(e) => JsonValue::object(vec![
+                    ("ok", JsonValue::Bool(false)),
+                    ("error", JsonValue::String(e.to_string())),
+                ])
+                .to_json_string(),
+            }
+        }
+        "wiki_verify_citations" => {
+            let response = args
+                .and_then(|a| a.field("response"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let agent_id = args
+                .and_then(|a| a.field("agent_id"))
+                .and_then(JsonValue::as_str);
+            let retrieved = args
+                .and_then(|a| a.field("retrieved_evidence"))
+                .map(|v| id_list(Some(v)));
+            let rep =
+                verify_and_align_citations(store, response, retrieved.as_deref(), agent_id, now);
+            let highlighted = args
+                .and_then(|a| a.field("highlight_node"))
+                .and_then(parse_node_id)
+                .and_then(|nid| {
+                    let src = &store.node(nid)?.content.full;
+                    let spans: Vec<_> = rep
+                        .aligned_spans
+                        .iter()
+                        .filter(|s| s.node_id == nid)
+                        .cloned()
+                        .collect();
+                    Some(render_highlighted_source_html(src, &spans))
+                });
+            JsonValue::object(vec![
+                (
+                    "total_citations",
+                    JsonValue::Number(rep.total_citations as f64),
+                ),
+                (
+                    "verified_citations",
+                    JsonValue::Number(rep.verified_citations as f64),
+                ),
+                (
+                    "citation_precision",
+                    JsonValue::Number(rep.citation_precision),
+                ),
+                (
+                    "sentence_grounding_coverage",
+                    JsonValue::Number(rep.sentence_grounding_coverage),
+                ),
+                (
+                    "sanitized_response",
+                    JsonValue::String(rep.sanitized_response),
+                ),
+                (
+                    "ghost_citations",
+                    JsonValue::Array(
+                        rep.ghost_citations
+                            .into_iter()
+                            .map(|g| {
+                                JsonValue::object(vec![
+                                    ("raw_token", JsonValue::String(g.raw_token)),
+                                    ("reason", JsonValue::String(g.reason)),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+                (
+                    "aligned_spans",
+                    JsonValue::Array(
+                        rep.aligned_spans
+                            .into_iter()
+                            .map(|s| {
+                                JsonValue::object(vec![
+                                    ("node_id", JsonValue::String(s.node_id.to_string())),
+                                    ("line_number", JsonValue::Number(s.line_number as f64)),
+                                    ("start_char", JsonValue::Number(s.start_char as f64)),
+                                    ("end_char", JsonValue::Number(s.end_char as f64)),
+                                    ("excerpt", JsonValue::String(s.excerpt)),
+                                    ("overlap_score", JsonValue::Number(s.overlap_score)),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+                (
+                    "highlighted_html",
+                    highlighted.map_or(JsonValue::Null, JsonValue::String),
+                ),
+            ])
+            .to_json_string()
+        }
+        "wiki_rubric_eval" => {
+            let mode = args
+                .and_then(|a| a.field("mode"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("rubric");
+            let julia = engine.julia_client.as_deref();
+            match mode {
+                "aspect" => {
+                    let response = args
+                        .and_then(|a| a.field("response"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let contexts = str_list(args.and_then(|a| a.field("contexts")));
+                    let spec = AspectCriticSpec {
+                        name: args
+                            .and_then(|a| a.field("name"))
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("custom_aspect")
+                            .to_string(),
+                        definition: args
+                            .and_then(|a| a.field("definition"))
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("grounded, accurate, policy-compliant answer")
+                            .to_string(),
+                        required_terms: str_list(args.and_then(|a| a.field("required_terms"))),
+                        forbidden_terms: str_list(args.and_then(|a| a.field("forbidden_terms"))),
+                        min_citation_count: args
+                            .and_then(|a| a.field("min_citation_count"))
+                            .and_then(JsonValue::as_u64)
+                            .unwrap_or(0) as usize,
+                        require_grounded_in_contexts: args
+                            .and_then(|a| a.field("require_grounded"))
+                            .and_then(JsonValue::as_bool)
+                            .unwrap_or(true),
+                    };
+                    let v = evaluate_aspect_critic(response, &contexts, &spec, julia);
+                    JsonValue::object(vec![
+                        ("aspect", JsonValue::String(v.aspect)),
+                        ("passed", JsonValue::Bool(v.passed)),
+                        ("score", JsonValue::Number(v.score)),
+                        ("source", JsonValue::String(v.source)),
+                        ("reason", JsonValue::String(v.reason)),
+                    ])
+                    .to_json_string()
+                }
+                "agent_goal" => {
+                    let goal = args
+                        .and_then(|a| a.field("goal"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let reference_outcome = args
+                        .and_then(|a| a.field("reference_outcome"))
+                        .and_then(JsonValue::as_str)
+                        .map(ToString::to_string);
+                    let required_postconditions =
+                        str_list(args.and_then(|a| a.field("required_postconditions")));
+                    let forbidden_patterns =
+                        str_list(args.and_then(|a| a.field("forbidden_patterns")));
+                    let turns: Vec<MultiTurnMessage> = args
+                        .and_then(|a| a.field("turns"))
+                        .and_then(JsonValue::as_array)
+                        .map_or_default(|arr| {
+                            arr.iter()
+                                .map(|item| MultiTurnMessage {
+                                    role: MultiTurnRole::parse_str(
+                                        item.field("role")
+                                            .and_then(JsonValue::as_str)
+                                            .unwrap_or("assistant"),
+                                    ),
+                                    content: item
+                                        .field("content")
+                                        .and_then(JsonValue::as_str)
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    tool_name: item
+                                        .field("tool_name")
+                                        .and_then(JsonValue::as_str)
+                                        .map(ToString::to_string),
+                                    success: item.field("success").and_then(JsonValue::as_bool),
+                                })
+                                .collect()
+                        });
+                    let sample = MultiTurnSample {
+                        goal,
+                        reference_outcome,
+                        required_postconditions,
+                        forbidden_patterns,
+                        turns,
+                    };
+                    let rep = evaluate_agent_goal_accuracy(&sample, julia);
+                    JsonValue::object(vec![
+                        ("achieved", JsonValue::Bool(rep.achieved)),
+                        ("score", JsonValue::Number(rep.score)),
+                        (
+                            "postconditions_met",
+                            JsonValue::Number(rep.postconditions_met as f64),
+                        ),
+                        (
+                            "postconditions_total",
+                            JsonValue::Number(rep.postconditions_total as f64),
+                        ),
+                        (
+                            "unresolved_errors",
+                            JsonValue::Number(rep.unresolved_errors as f64),
+                        ),
+                        ("source", JsonValue::String(rep.source)),
+                        ("reason", JsonValue::String(rep.reason)),
+                    ])
+                    .to_json_string()
+                }
+                _ => {
+                    let query = args
+                        .and_then(|a| a.field("query"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let response = args
+                        .and_then(|a| a.field("response"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let contexts = str_list(args.and_then(|a| a.field("contexts")));
+                    let levels = str_list(args.and_then(|a| a.field("levels")));
+                    let rubric = if levels.len() >= 2 {
+                        RubricScale {
+                            name: args
+                                .and_then(|a| a.field("rubric_name"))
+                                .and_then(JsonValue::as_str)
+                                .unwrap_or("custom_rubric")
+                                .to_string(),
+                            levels,
+                        }
+                    } else {
+                        RubricScale::technical_grounding_5()
+                    };
+                    let rep = evaluate_rubrics_score(query, response, &contexts, &rubric, julia);
+                    JsonValue::object(vec![
+                        ("rubric_name", JsonValue::String(rep.rubric_name)),
+                        ("level_index", JsonValue::Number(rep.level_index as f64)),
+                        ("max_level", JsonValue::Number(rep.max_level as f64)),
+                        ("level_label", JsonValue::String(rep.level_label)),
+                        ("normalized_score", JsonValue::Number(rep.normalized_score)),
+                        ("source", JsonValue::String(rep.source)),
+                        ("rationale", JsonValue::String(rep.rationale)),
+                    ])
+                    .to_json_string()
+                }
+            }
+        }
         "wiki_dispatch" => {
             let action = args
                 .and_then(|a| a.field("action"))
@@ -7838,6 +8255,22 @@ fn all_tool_specs() -> &'static [(&'static str, &'static str)] {
             "Invoke SupersonicLabs/Julia-1 (llama-server /v1/systemone + /v1/rerank) for System-1 intent routing, MIND neural safety screening, MemR3 evidence sufficiency, reranking, or custom choice/noul decisions with deterministic fallback.",
         ),
         (
+            "wiki_modal_extract",
+            "RAG-Anything-inspired structural modality extractor: parses Markdown tables (with numeric min/max/mean/sum stats), LaTeX equations, Mermaid/DOT/PlantUML diagrams, and figures with ±1 surrounding narrative context and belongs_to/cross_modal_mentions hyperedges.",
+        ),
+        (
+            "wiki_rewoo",
+            "Kotaemon-inspired ReWOO pre-planned dependency-DAG executor (#E1 -> #E2 topological layering, slot substitution, cycle rejection, grounded synthesis, hierarchical Mermaid mindmap, and optional zero-LLM Pseudo-HyDE query expansion).",
+        ),
+        (
+            "wiki_verify_citations",
+            "Kotaemon + R2R verbatim sentence-span citation aligner and ghost-citation guard: strips hallucinated, archived, expired, revoked, or RBAC-denied inline citations and aligns valid cited sentences to exact byte/line spans + <mark> HTML.",
+        ),
+        (
+            "wiki_rubric_eval",
+            "Ragas (2025-2026) multi-turn AgentGoalAccuracy (order-invariant), declarative AspectCritic, and 1..5 RubricsScore evaluator with native Julia-1 /v1/systemone score-head acceleration and deterministic offline fallback.",
+        ),
+        (
             "wiki_dispatch",
             "Lazy meta-router for all specialized tools in lean Core/Dev MCP profiles: pass action='search' with query to discover tools, action='list' to browse, or tool='<name>' with arguments={...} to execute any specialized tool on demand.",
         ),
@@ -7904,7 +8337,7 @@ mod tests {
     use crate::retrieval::RetrievalWeights;
 
     #[test]
-    fn mcp_manifest_has_118_tools_profiles_and_wiki_dispatch_execute_cleanly() {
+    fn mcp_manifest_has_122_tools_profiles_and_wiki_dispatch_execute_cleanly() {
         let mut store = HypergraphStore::new();
         let mut engine = RetrievalEngine::new(RetrievalWeights::default());
         let mut manifest = SyncManifest::default();
@@ -7920,7 +8353,7 @@ mod tests {
             .field("tools")
             .and_then(JsonValue::as_array)
             .expect("tools array");
-        assert_eq!(tools_arr.len(), 118);
+        assert_eq!(tools_arr.len(), 122);
 
         let core_val = tool_manifest_for_profile(&store, McpToolProfile::Core);
         let core_arr = core_val
@@ -8184,5 +8617,77 @@ mod tests {
             r#"{"tool":"wiki_dispatch","arguments":{}}"#,
         );
         assert!(ds_rec.contains("\"ok\":false"));
+
+        // 7. v0.22.0 tools invoked via wiki_dispatch (keeping Core profile strictly 12 tools!)
+        let mod_res = call(
+            &mut store,
+            &mut engine,
+            &mut manifest,
+            &mut ccr,
+            &mut events,
+            &mut sched,
+            &mut pstats,
+            &mut dedup,
+            &mut canvases,
+            "wiki_dispatch",
+            r#"{"tool":"wiki_modal_extract","arguments":{"title":"Perf Spec","markdown":"Latency table:\n| Engine | Latency |\n| --- | --- |\n| AW | 1.2 |\n| Base | 9.8 |\n\n$$\nscore = bm25 + ppr\n$$\n"}}"#,
+        );
+        assert!(mod_res.contains("\"tables_extracted\":1"));
+        assert!(mod_res.contains("\"equations_extracted\":1"));
+
+        let rew_res = call(
+            &mut store,
+            &mut engine,
+            &mut manifest,
+            &mut ccr,
+            &mut events,
+            &mut sched,
+            &mut pstats,
+            &mut dedup,
+            &mut canvases,
+            "wiki_dispatch",
+            r#"{"tool":"wiki_rewoo","arguments":{"query":"compare table latency","pseudo_hyde":true}}"#,
+        );
+        assert!(rew_res.contains("\"mindmap_markdown\""));
+        assert!(rew_res.contains("\"pseudo_hyde\""));
+
+        let cit_res = call(
+            &mut store,
+            &mut engine,
+            &mut manifest,
+            &mut ccr,
+            &mut events,
+            &mut sched,
+            &mut pstats,
+            &mut dedup,
+            &mut canvases,
+            "wiki_dispatch",
+            &format!(
+                r#"{{"tool":"wiki_verify_citations","arguments":{{"response":"Cause A happened [{a}] and ghost [n99999]."}}}}"#
+            ),
+        );
+        assert!(cit_res.contains("\"verified_citations\":1"));
+        let cit_json = JsonValue::parse(&cit_res).expect("cit json");
+        let sanitized = cit_json
+            .field("sanitized_response")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("");
+        assert!(!sanitized.contains("[n99999]"));
+        assert!(cit_res.contains("\"raw_token\":\"[n99999]\""));
+
+        let rub_res = call(
+            &mut store,
+            &mut engine,
+            &mut manifest,
+            &mut ccr,
+            &mut events,
+            &mut sched,
+            &mut pstats,
+            &mut dedup,
+            &mut canvases,
+            "wiki_dispatch",
+            r#"{"tool":"wiki_rubric_eval","arguments":{"mode":"rubric","query":"What port?","response":"Gateway uses port 9443 with mutual TLS.","contexts":["Gateway uses port 9443 with mutual TLS."]}}"#,
+        );
+        assert!(rub_res.contains("\"level_index\":5") || rub_res.contains("\"level_index\":4"));
     }
 }

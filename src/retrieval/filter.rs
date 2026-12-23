@@ -531,6 +531,12 @@ fn extract_string(node: &Node, field: &str) -> Option<String> {
         "ext" | "file_extension" => extract_extension(node),
         "okf_type" => node.okf_type.clone(),
         "resource_uri" => node.resource_uri.clone(),
+        "modality" => Some(
+            node.extra_frontmatter
+                .get("modality")
+                .cloned()
+                .unwrap_or_else(|| "text".to_string()),
+        ),
         "region" | "geo.region" => node.geo_location.as_ref().and_then(|g| g.region.clone()),
         "zone" | "geo.zone" => node.geo_location.as_ref().and_then(|g| g.zone.clone()),
         _ => {

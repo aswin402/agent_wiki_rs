@@ -688,6 +688,15 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert!(t44.julia_parallel_and_sticky_501_ok);
     assert!(t44.awbin_v2_load_speedup_x >= 1.5);
     assert!(t44.awbin_v2_direct_and_companion_cache_ok);
+
+    // Track 45: v0.22.0 RAG-Anything Modal + Kotaemon ReWOO/MindMap + Citation Guard + Pseudo-HyDE + Ragas Rubrics.
+    let t45 = &summary.track45_v0220_rag_anything_kotaemon_r2r_ragas;
+    assert!(t45.rag_anything_modal_extract_and_filter_ok);
+    assert!(t45.kotaemon_rewoo_dag_and_mindmap_ok);
+    assert!(t45.citation_align_and_ghost_strip_ok);
+    assert!(t45.pseudo_hyde_expansion_ok);
+    assert!(t45.ragas_multiturn_aspect_and_rubrics_ok);
+    assert!(t45.rubric_level_separation >= 3);
 }
 
 #[test]
@@ -3739,4 +3748,77 @@ fn v0200_embed_presets_http_endpoint_and_cache_isolation() {
     assert_eq!(emb.batch_size, 12);
     assert_eq!(emb.truncate_dim, Some(512));
     assert_ne!(emb.embedder_fingerprint(), 0);
+}
+
+#[test]
+fn v0220_modal_rewoo_citations_hyde_and_rubrics_http_e2e() {
+    let now = Timestamp(55_000);
+    let mut wiki = AgentWiki::new();
+    let fact_id = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Gateway TLS Port",
+                "Line one.\nGateway service listens on port 9443 with mutual TLS enabled.\nLine three.",
+                now,
+            )
+            .with_trust(SourceTrust::HumanSpec, 0.96),
+        )
+        .expect("fact")
+        .node_id;
+
+    let rep = wiki.extract_modal_document(
+        Some(fact_id),
+        "Gateway Spec",
+        "Metrics table:\n| Metric | Value |\n| --- | --- |\n| Port | 9443 |\n| MaxConn | 200 |\n",
+        now,
+    );
+    assert_eq!(rep.table_nodes.len(), 1);
+
+    // 1. /api/rewoo
+    let r_rew = handle_http_request(&mut wiki, "GET", "/api/rewoo?q=Gateway+TLS+Port", now);
+    assert_eq!(r_rew.status, 200);
+    assert!(r_rew.body.contains("\"mindmap\""));
+    assert!(r_rew.body.contains("\"pseudo_hyde\""));
+
+    // 2. /api/verify-citations
+    let r_cit = handle_http_request(
+        &mut wiki,
+        "GET",
+        &format!(
+            "/api/verify-citations?response=Gateway+listens+on+port+9443+%5B{fact_id}%5D+and+%5Bn99999%5D"
+        ),
+        now,
+    );
+    assert_eq!(r_cit.status, 200);
+    assert!(r_cit.body.contains("\"verified_citations\":1"));
+    assert!(r_cit.body.contains("\"ghost_citations\":1"));
+
+    // 3. /api/mindmap
+    let r_mm = handle_http_request(&mut wiki, "GET", "/api/mindmap?q=Gateway&limit=5", now);
+    assert_eq!(r_mm.status, 200);
+    assert!(r_mm.body.contains("mindmap"));
+
+    // 4. /api/rubric-eval
+    let r_rub = handle_http_request(
+        &mut wiki,
+        "GET",
+        "/api/rubric-eval?q=What+port+does+Gateway+use&response=Gateway+service+listens+on+port+9443+with+mutual+TLS&context=Gateway+service+listens+on+port+9443+with+mutual+TLS",
+        now,
+    );
+    assert_eq!(r_rub.status, 200);
+    assert!(r_rub.body.contains("\"level_index\":5") || r_rub.body.contains("\"level_index\":4"));
+
+    // 5. /node/<id>?highlight=... verbatim `<mark class="cite-hit">` HTML rendering!
+    let r_hl = handle_http_request(
+        &mut wiki,
+        "GET",
+        &format!("/node/{}?highlight=port+9443", fact_id.raw()),
+        now,
+    );
+    assert_eq!(r_hl.status, 200);
+    assert!(
+        r_hl.body
+            .contains("<mark class=\"cite-hit\">port 9443</mark>")
+    );
 }

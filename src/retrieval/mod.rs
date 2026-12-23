@@ -18,6 +18,7 @@ pub mod packer;
 pub mod pageindex;
 pub mod postprocess;
 pub mod query_cache;
+pub mod rewoo;
 pub mod semantic;
 pub mod session_search;
 pub mod subgraph;
@@ -78,6 +79,12 @@ pub use postprocess::{
     scroll_search_page,
 };
 pub use query_cache::{QueryCacheScope, SemanticCacheStats, SemanticQueryCache};
+pub use rewoo::{
+    CitationSpan, CitationVerificationReport, GhostCitation, PseudoHydeExpansion,
+    RewooExecutionReport, RewooOp, RewooPlan, RewooStep, RewooStepOutput, execute_rewoo_plan,
+    execute_rewoo_plan_parts, plan_rewoo_for_query, render_highlighted_source_html,
+    render_mindmap_markdown, synthesize_pseudo_hyde_expansion, verify_and_align_citations,
+};
 pub use semantic::{LocalSemanticIndex, SEMANTIC_DIM};
 pub use session_search::{
     SessionHit, SessionIndex, SessionSearchConfig, render_session_hits_markdown, search_sessions,

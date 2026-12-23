@@ -6,6 +6,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.22.0] - 2026-12-23
+
+Major **Multimodal Structural Extraction, `ReWOO` Dependency-DAG Execution, Verbatim Citation Verification, Zero-LLM Pseudo-HyDE & `Ragas` Multi-Turn / `RubricsScore` Release** — synthesizing the highest-impact non-overlapping capabilities from **`HKUDS/RAG-Anything`**, **`Cinnamon/kotaemon`**, **`SciPhi-AI/R2R`**, and **`vibrantlabsai/ragas` (2025–2026)** in 100% pure-`std` safe Rust (`0` external crates, `#![forbid(unsafe_code)]`, **172/172** tests, **45/45** benchmark tracks green, `AgentShield PASS 0 findings`), while keeping MCP `--profile core` strictly at **12** tools (`-91.2%` schema bytes vs `122`-tool Full!).
+
+### ✨ New `v0.22.0` Capabilities
+
+- **`HKUDS/RAG-Anything` Context-Aware Structural Modality Extraction (`src/ingest/modal_extract.rs`, `src/retrieval/filter.rs`, CLI `modal-extract`, MCP `wiki_modal_extract`):**
+  - `TableModalProcessor` (`parse_markdown_tables`) extracts Markdown pipe tables with per-column numeric summary stats (`min`, `max`, `mean`, `sum`), `EquationModalProcessor` (`parse_markdown_equations`) extracts display (`$$...$$`, `\[...\]`, `\begin{equation}`) & inline LaTeX equations + distinct math symbols, and `DiagramModalProcessor` (`parse_markdown_diagrams`) extracts Mermaid/DOT/PlantUML/D2 diagrams (labels + edge counts) and Markdown image figures.
+  - `ContextExtractor` attaches `±1` surrounding narrative paragraphs, retains first-class modal entities tagged `extra_frontmatter["modality"]`, wires `"belongs_to"` & `"cross_modal_mentions"` hyperedges, and adds `modality==table|equation|diagram|figure|text` pre-filtering directly into `MetadataFilter`.
+- **`Cinnamon/kotaemon` `ReWOO` Pre-Planned Dependency-DAG Executor & Hierarchical `MindMap` Renderer (`src/retrieval/rewoo.rs`, CLI `rewoo`/`mindmap`, MCP `wiki_rewoo`, Web `/api/rewoo` & `/api/mindmap`):**
+  - Compiles multi-step retrieval/graph plans (`Search`, `Impact`, `Causal`, `MentalModel`, `SemanticJoin`, `Datalog`, `Vfs`) into explicit `#E1 -> #E2` acyclic DAGs, validates acyclicity via Kahn topological layering (rejecting cycles cleanly), substitutes upstream `#E<n>` evidence anchors into downstream steps, and renders deterministic Mermaid `mindmap` diagrams.
+- **`Cinnamon/kotaemon` + `SciPhi-AI/R2R` Verbatim Sentence-Span Citation Aligner & Ghost-Citation Guard (`src/retrieval/rewoo.rs`, `src/io/web.rs`, CLI `verify-citations`, MCP `wiki_verify_citations`, Web `/api/verify-citations` & `/node/<id>?highlight=<text>`):**
+  - Parses `[n12]` and `[Data: Nodes (n12, n15)]` citations, strips hallucinated, missing, archived, disputed, expired, `Signet`-revoked, or RBAC-unauthorized ghost citations, aligns valid cited sentences to exact `(start_char, end_char, line_number, excerpt, overlap_score)` spans, and renders XSS-safe `<mark class="cite-hit">` HTML highlighting.
+- **`SciPhi-AI/R2R` Zero-LLM Corpus-Grounded Pseudo-HyDE Query Expansion (`synthesize_pseudo_hyde_expansion`, `src/retrieval/rewoo.rs`):**
+  - Expands sparse queries deterministically from compiled standing `MentalModel`s, `OntologySchema` `is_a` closures, and top active `Entity` digests with zero LLM latency.
+- **`vibrantlabsai/ragas` (2025–2026) Multi-Turn `AgentGoalAccuracy`, `AspectCritic` & 1–5 `RubricsScore` + Native `Julia-1` `/v1/systemone` Synergy (`src/evolve/ragas_metrics.rs`, CLI `rubric-eval`, MCP `wiki_rubric_eval`, Web `/api/rubric-eval`):**
+  - Order-invariant multi-turn `AgentGoalAccuracy` (strictly invariant to intermediate `ToolCall`/`ToolResult` permutation + unresolved-error detection + forbidden-pattern checks), declarative binary `AspectCritic`, and 1–5 `RubricsScore` passing concise `LAYA`-budgeted `rubric.levels` directly to `Julia-1`'s native `/v1/systemone` `"score"` head (with contradiction & off-topic deterministic safety gates and offline fallback).
+
+### 📊 Verification, 45-Track Benchmark & Live `Julia-1-Q8_0.gguf` Results (`v0.22.0`)
+
+- **Track 45 (`v0.22.0`):** `RAG-Anything Modal+Filter` `true` | `Kotaemon ReWOO DAG+MindMap` `true` | `Citation Span+Ghost Guard` `true` | `Zero-LLM Pseudo-HyDE` `true` | `Ragas MultiTurn/Rubric/J1` `true` (`+4 / 4` level separation: `5/5` grounded vs `1/5` contradicted).
+- **Live Real Local `Julia-1-Q8_0.gguf` Verification (`42–49 ms/call`):** `GOOD` = **`5/5`** (`0.962`, `48.9 ms`), `PARTIAL` = **`4/5`** (`0.642`, `43.3 ms`), `CONTRADICTED` = **`1/5`** (`0.100`, `46.5 ms`), `OFF-TOPIC` = **`1/5`** (`0.120`, `42.5 ms`), `AspectCritic` = **`passed=true`** (`0.993`).
+- **Live MCP Profiles:** `--profile core` remains strictly **`12` tools** (`2,694 bytes`, **`-91.2%`** vs **`122`-tool** Full `30,543 bytes`), `--profile dev` = **`24` tools** (`5,746 bytes`), with all 4 new specialized tools (`wiki_modal_extract`, `wiki_rewoo`, `wiki_verify_citations`, `wiki_rubric_eval`) callable on demand via `wiki_dispatch`.
+- **Self-Audit & Gates:** **172/172** tests (`142` unit + `30` integration), **45/45** benchmark tracks green, `2,413` self-synced nodes `AgentShield PASS (0 findings)`, zero `clippy::pedantic` or `rustdoc` warnings.
+
+---
+
 ## [0.21.0] - 2026-12-23
 
 Major **Agent Ergonomics & Real-World Speed Release (`Lean MCP Profiles + wiki_dispatch`, Parallel `Julia-1` Reranking, and Direct-Typed `AWBN` v2 Binary Codec + Companion Cache)** — tackling the top 3 real-world AI agent harness bottlenecks (MCP schema token bloat, sequential CPU rerank latency, and CLI/hook cold-start JSON parsing) in pure-`std` safe Rust (`0` external crates, `#![forbid(unsafe_code)]`, **165/165** tests, **44/44** benchmark tracks green, `AgentShield PASS 0 findings`).

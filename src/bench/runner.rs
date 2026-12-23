@@ -967,7 +967,28 @@ pub struct AgentErgonomicsAndSpeedV0210Summary {
     pub awbin_v2_direct_and_companion_cache_ok: bool,
 }
 
-/// Complete 44-track benchmark summary.
+/// Track 45 (`v0.22.0`): `HKUDS/RAG-Anything` Context-Aware Structural Modality Extraction,
+/// `Cinnamon/kotaemon` `ReWOO` Pre-Planned Dependency-DAG & `MindMap`, Verbatim Grounded Citation
+/// Aligner + Ghost-Citation Guard (`Kotaemon` + `R2R`), Zero-LLM Corpus-Grounded Pseudo-HyDE,
+/// and `vibrantlabsai/ragas` (2025–2026) Multi-Turn `AgentGoalAccuracy`, `AspectCritic`, and
+/// 1–5 `RubricsScore` (with native `Julia-1` `/v1/systemone` `"score"` head acceleration).
+#[derive(Debug, Clone)]
+pub struct RagAnythingKotaemonR2rRagasV0220Summary {
+    /// Structural table (numeric stats) + LaTeX + Mermaid diagram + figure extraction and `modality==table` filtering verified.
+    pub rag_anything_modal_extract_and_filter_ok: bool,
+    /// Multi-layer `ReWOO` `#E1 -> #E2` DAG slot substitution, cycle rejection, and `MindMap` generation verified.
+    pub kotaemon_rewoo_dag_and_mindmap_ok: bool,
+    /// Verbatim sentence-span citation alignment, ghost/ACL/revoked stripping, and `<mark class="cite-hit">` HTML verified.
+    pub citation_align_and_ghost_strip_ok: bool,
+    /// Zero-LLM corpus-grounded Pseudo-HyDE expansion from `MentalModel` + `Ontology` + `Entity` digests verified.
+    pub pseudo_hyde_expansion_ok: bool,
+    /// Order-invariant multi-turn `AgentGoalAccuracy`, `AspectCritic`, and 1–5 `RubricsScore` (offline + loopback `Julia-1`) verified.
+    pub ragas_multiturn_aspect_and_rubrics_ok: bool,
+    /// Rubric level separation delta (`good_level - bad_level`, expected `>= 3` on a 1..5 scale).
+    pub rubric_level_separation: usize,
+}
+
+/// Complete 45-track benchmark summary.
 #[derive(Debug, Clone)]
 pub struct BenchmarkSummary {
     /// Track 1 rows.
@@ -1062,9 +1083,11 @@ pub struct BenchmarkSummary {
     pub track43_v0200_llamacpp_embed_and_julia: LlamaCppAsymmetricEmbedAndJuliaV0200Summary,
     /// Track 44 `v0.21.0` Lean MCP Profiles, Parallel `Julia-1` Reranking & `AWBN` v2 Fast Cold-Start.
     pub track44_v0210_ergonomics_and_speed: AgentErgonomicsAndSpeedV0210Summary,
+    /// Track 45 `v0.22.0` `RAG-Anything` Modality Extraction, `Kotaemon` `ReWOO` & `MindMap`, Verbatim Citation Guard, Pseudo-HyDE & `Ragas` Multi-Turn / `RubricsScore`.
+    pub track45_v0220_rag_anything_kotaemon_r2r_ragas: RagAnythingKotaemonR2rRagasV0220Summary,
 }
 
-/// Runs the entire 44-track benchmark suite comparing baselines against `AgentWiki`.
+/// Runs the entire 45-track benchmark suite comparing baselines against `AgentWiki`.
 #[must_use]
 pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSummary {
     let track1_multihop = run_track1_multihop(weights, label);
@@ -1118,6 +1141,8 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
     let track43_v0200_llamacpp_embed_and_julia =
         run_track43_v0200_llamacpp_embed_and_julia(weights);
     let track44_v0210_ergonomics_and_speed = run_track44_v0210_ergonomics_and_speed();
+    let track45_v0220_rag_anything_kotaemon_r2r_ragas =
+        run_track45_v0220_rag_anything_kotaemon_r2r_ragas(weights);
 
     BenchmarkSummary {
         track1_multihop,
@@ -1165,6 +1190,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         track42_v0190_auto_ontology_hindsight_hyper_graph,
         track43_v0200_llamacpp_embed_and_julia,
         track44_v0210_ergonomics_and_speed,
+        track45_v0220_rag_anything_kotaemon_r2r_ragas,
     }
 }
 
@@ -14824,7 +14850,7 @@ fn run_track44_v0210_ergonomics_and_speed() -> AgentErgonomicsAndSpeedV0210Summa
     let full_bytes = full_json.to_json_string().len();
     let mcp_core_schema_savings = 1.0 - (core_bytes as f64 / full_bytes.max(1) as f64);
     let mcp_profiles_ok =
-        core_n == 12 && dev_n == 24 && full_n == 118 && mcp_core_schema_savings >= 0.85;
+        core_n == 12 && dev_n == 24 && full_n == 122 && mcp_core_schema_savings >= 0.85;
 
     // 2. Parallel `Julia-1` Reranking (`std::thread::scope` 4 workers vs 1 worker) + Sticky 501 Bypass
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind track44 server");
@@ -15091,5 +15117,419 @@ fn run_track44_v0210_ergonomics_and_speed() -> AgentErgonomicsAndSpeedV0210Summa
         mcp_profiles_ok,
         julia_parallel_and_sticky_501_ok,
         awbin_v2_direct_and_companion_cache_ok,
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn run_track45_v0220_rag_anything_kotaemon_r2r_ragas(
+    weights: RetrievalWeights,
+) -> RagAnythingKotaemonR2rRagasV0220Summary {
+    use crate::AgentWiki;
+    use crate::evolve::{
+        AspectCriticSpec, DispositionProfile, MultiTurnMessage, MultiTurnRole, MultiTurnSample,
+        RubricScale, evaluate_agent_goal_accuracy, evaluate_aspect_critic, evaluate_rubrics_score,
+    };
+    use crate::io::JuliaClient;
+    use crate::model::{
+        AccessPolicy, EdgeKind, NodeDraft, NodeKind, NodeStatus, OntologySchema, OntologyType,
+        Participant, ParticipantRole, SourceTrust, Timestamp,
+    };
+    use crate::retrieval::{
+        MetadataFilter, QueryRequest, RewooOp, RewooPlan, RewooStep, render_highlighted_source_html,
+    };
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let now = Timestamp(45_000);
+    let mut wiki = AgentWiki::with_weights(weights);
+
+    // 1. RAG-Anything Context-Aware Modal Extraction + `modality==table` pre-filtering
+    let parent = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::WikiPage,
+                "Inference Benchmark Spec",
+                "Overview of low-RAM retrieval engines.",
+                now,
+            )
+            .with_trust(SourceTrust::HumanSpec, 0.96),
+        )
+        .expect("parent")
+        .node_id;
+    let rich_md = "\
+Our latency benchmark measures cold-start p50 across local engines.
+
+| Engine | LatencyMs | RamMb |
+| --- | --- | --- |
+| AgentWiki | 1.4 | 18 |
+| LegacyVec | 19.6 | 420 |
+
+Notice the 14x speedup on cold local queries.
+
+$$
+score(q, d) = 0.65 \\cdot bm25(q, d) + 0.35 \\cdot ppr(d)
+$$
+
+```mermaid
+flowchart LR
+  Query --> Lexical
+  Lexical --> HypergraphPPR
+  HypergraphPPR --> Packer
+```
+
+![Architecture Diagram](docs/arch.png)
+";
+    let modal_rep = wiki.extract_modal_document(Some(parent), "Inference Spec", rich_md, now);
+    let tbl_filter = MetadataFilter::parse_expr("modality==table").expect("modality filter");
+    let tbl_hits = wiki.search(
+        &QueryRequest::current("AgentWiki LegacyVec LatencyMs", now)
+            .with_filter(tbl_filter)
+            .with_top_k(5),
+    );
+    let tbl_only_ok = !tbl_hits.ranked.is_empty()
+        && tbl_hits.ranked.iter().all(|h| {
+            wiki.store
+                .node(h.node_id)
+                .and_then(|n| n.extra_frontmatter.get("modality"))
+                .map(String::as_str)
+                == Some("table")
+        });
+    let tbl_stats_ok = tbl_hits.ranked.first().is_some_and(|h| {
+        wiki.store
+            .node(h.node_id)
+            .is_some_and(|n| n.content.full.contains("mean=") && n.content.full.contains("1.4"))
+    });
+    let rag_anything_modal_extract_and_filter_ok = modal_rep.table_nodes.len() == 1
+        && modal_rep.equation_nodes.len() == 1
+        && modal_rep.diagram_count() == 1
+        && modal_rep.figure_count() == 1
+        && modal_rep.cross_modal_edges_wired >= 4
+        && tbl_only_ok
+        && tbl_stats_ok;
+
+    // 2. Kotaemon ReWOO Dependency-DAG (`#E1 -> #E2`), Cycle Rejection & MindMap
+    let signer = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Entity,
+                "AuthTokenSigner",
+                "Signs Ed25519 JWT tokens for the ingress API gateway.",
+                now,
+            )
+            .with_source_loc("src/auth/signer.rs:12")
+            .with_trust(SourceTrust::VerifiedTest, 0.96),
+        )
+        .expect("signer")
+        .node_id;
+    let checkout = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Entity,
+                "CheckoutApiHandler",
+                "Invokes AuthTokenSigner before executing billing charges.",
+                now,
+            )
+            .with_source_loc("src/checkout/api.rs:44"),
+        )
+        .expect("checkout")
+        .node_id;
+    let _ = wiki.link(
+        EdgeKind::CodeCalls,
+        "calls",
+        vec![
+            Participant::new(checkout, ParticipantRole::Subject),
+            Participant::new(signer, ParticipantRole::Object),
+        ],
+        1.0,
+        now,
+    );
+    let rewoo_plan = wiki.plan_rewoo("What is the blast radius impact of AuthTokenSigner?");
+    let rewoo_rep = wiki
+        .execute_rewoo(&rewoo_plan, None, now)
+        .expect("rewoo exec");
+    let cyclic_plan = RewooPlan {
+        goal: "cycle".to_string(),
+        steps: vec![
+            RewooStep {
+                id: "#E1".to_string(),
+                op: RewooOp::Search {
+                    query: "a".to_string(),
+                    modality: None,
+                    top_k: 1,
+                },
+                depends_on: vec!["#E2".to_string()],
+            },
+            RewooStep {
+                id: "#E2".to_string(),
+                op: RewooOp::Search {
+                    query: "b".to_string(),
+                    modality: None,
+                    top_k: 1,
+                },
+                depends_on: vec!["#E1".to_string()],
+            },
+        ],
+    };
+    let cycle_rejected = wiki.execute_rewoo(&cyclic_plan, None, now).is_err();
+    let kotaemon_rewoo_dag_and_mindmap_ok = rewoo_rep.execution_layers.len() == 2
+        && rewoo_rep.evidence_nodes.contains(&signer)
+        && rewoo_rep.evidence_nodes.contains(&checkout)
+        && rewoo_rep.mindmap_markdown.contains("mindmap")
+        && cycle_rejected;
+
+    // 3. Verbatim Sentence-Span Citation Aligner + Ghost/ACL/Archived Stripping + `<mark>` HTML
+    let valid_fact = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Pool Limit Spec",
+                "Header note.\nPostgreSQL pool uses max_connections=200 with idle_timeout=30s.\nFooter.",
+                now,
+            )
+            .with_trust(SourceTrust::HumanSpec, 0.96),
+        )
+        .expect("valid_fact")
+        .node_id;
+    let priv_fact = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Alice Secret",
+                "Private rotation token only for alice.",
+                now,
+            )
+            .with_access(AccessPolicy::private("alice")),
+        )
+        .expect("priv_fact")
+        .node_id;
+    let arch_fact = wiki
+        .retain(NodeDraft::new(
+            NodeKind::Fact,
+            "Archived Legacy Fact",
+            "Legacy port 8080.",
+            now,
+        ))
+        .expect("arch_fact")
+        .node_id;
+    if let Some(n) = wiki.store.node_mut(arch_fact) {
+        n.status = NodeStatus::Archived;
+    }
+    let draft_resp = format!(
+        "PostgreSQL pool uses max_connections=200 [{valid_fact}]. Restricted [{priv_fact}], stale [{arch_fact}], and ghost [n99999]."
+    );
+    let cit_rep = wiki.verify_citations(
+        &draft_resp,
+        Some(&[valid_fact, priv_fact, arch_fact]),
+        Some("bob"),
+        now,
+    );
+    let hl_html = render_highlighted_source_html(
+        &wiki.store.node(valid_fact).expect("vf").content.full,
+        &cit_rep.aligned_spans,
+    );
+    let citation_align_and_ghost_strip_ok = cit_rep.total_citations == 4
+        && cit_rep.verified_citations == 1
+        && cit_rep.ghost_citations.len() == 3
+        && !cit_rep.sanitized_response.contains("[n99999]")
+        && !cit_rep
+            .sanitized_response
+            .contains(&format!("[{priv_fact}]"))
+        && !cit_rep
+            .sanitized_response
+            .contains(&format!("[{arch_fact}]"))
+        && cit_rep.aligned_spans.len() == 1
+        && cit_rep.aligned_spans[0].line_number == 2
+        && hl_html.contains("<mark class=\"cite-hit\">");
+
+    // 4. Zero-LLM Corpus-Grounded Pseudo-HyDE (MentalModel + Ontology + Entity)
+    let mut ont = OntologySchema::new("db_infra");
+    ont.add_type(OntologyType::new("Database", None::<String>, "SQL store"));
+    ont.add_type(OntologyType::new(
+        "PostgreSQL",
+        Some("Database"),
+        "MVCC RDBMS",
+    ));
+    wiki.set_ontology(ont);
+    let _ = wiki.retain(NodeDraft::new(
+        NodeKind::Entity,
+        "PostgreSQL",
+        "MVCC relational engine tracking lock waits and deadlock detection graphs.",
+        now,
+    ));
+    let _ = wiki.compile_mental_model(
+        "db_reliability",
+        "Database Reliability",
+        "PostgreSQL deadlock lock waits",
+        vec!["db".to_string()],
+        None,
+        DispositionProfile::balanced(),
+        now,
+    );
+    let hyde = wiki.pseudo_hyde_expand("Database deadlock", 3);
+    let pseudo_hyde_expansion_ok = hyde
+        .ontology_terms
+        .iter()
+        .any(|t| t.eq_ignore_ascii_case("postgresql"))
+        && !hyde.matched_mental_models.is_empty()
+        && hyde.expanded_query.contains("MVCC");
+
+    // 5. Ragas Multi-Turn AgentGoalAccuracy (order-invariant), AspectCritic & 1-5 RubricsScore
+    //    (both deterministic offline AND native loopback Julia-1 `/v1/systemone` `score` head!)
+    let t_a = vec![
+        MultiTurnMessage::new(MultiTurnRole::User, "Raise timeout to 30s and pass tests"),
+        MultiTurnMessage::tool_call("edit", "timeout=30"),
+        MultiTurnMessage::tool_result("edit", "Updated idle_timeout to 30 seconds.", true),
+        MultiTurnMessage::tool_call("test", "forge test"),
+        MultiTurnMessage::tool_result("test", "All 120 tests passed cleanly.", true),
+        MultiTurnMessage::new(
+            MultiTurnRole::Assistant,
+            "idle_timeout is 30 seconds and all 120 tests passed cleanly.",
+        ),
+    ];
+    let t_b = vec![
+        t_a[0].clone(),
+        t_a[3].clone(),
+        t_a[4].clone(),
+        t_a[1].clone(),
+        t_a[2].clone(),
+        t_a[5].clone(),
+    ];
+    let sample_a = MultiTurnSample {
+        goal: "Raise idle_timeout to 30 seconds and pass tests".to_string(),
+        reference_outcome: Some("idle_timeout is 30 seconds and tests passed.".to_string()),
+        required_postconditions: vec![
+            "idle_timeout is 30 seconds".to_string(),
+            "120 tests passed".to_string(),
+        ],
+        forbidden_patterns: vec!["sk-secret".to_string()],
+        turns: t_a,
+    };
+    let mut sample_b = sample_a.clone();
+    sample_b.turns = t_b;
+    let ga = evaluate_agent_goal_accuracy(&sample_a, None);
+    let gb = evaluate_agent_goal_accuracy(&sample_b, None);
+
+    let ctx = vec![
+        "Gateway service listens on port 9443 with mutual TLS enabled and 200 max connections."
+            .to_string(),
+    ];
+    let aspect = AspectCriticSpec {
+        name: "grounded_cited".to_string(),
+        definition: "Must cite evidence and stay grounded".to_string(),
+        required_terms: vec!["9443".to_string()],
+        forbidden_terms: vec!["password=".to_string()],
+        min_citation_count: 1,
+        require_grounded_in_contexts: true,
+    };
+    let good_ans = "Gateway service listens on port 9443 with mutual TLS enabled [n1].";
+    let bad_ans = "Gateway service listens on port 8080 without mutual TLS enabled [n1].";
+    let asp_ok = evaluate_aspect_critic(good_ans, &ctx, &aspect, None).passed
+        && !evaluate_aspect_critic(bad_ans, &ctx, &aspect, None).passed;
+
+    // Spin up a loopback mock `Julia-1` `/v1/systemone` server verifying the 5-level `score` criteria!
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind track45 server");
+    let addr = listener.local_addr().expect("addr");
+    let base_url = format!("http://{addr}");
+    let stop = Arc::new(AtomicBool::new(false));
+    let score_hits = Arc::new(AtomicUsize::new(0));
+    let stop_srv = Arc::clone(&stop);
+    let hits_srv = Arc::clone(&score_hits);
+
+    let srv = std::thread::spawn(move || {
+        for stream_res in listener.incoming() {
+            if stop_srv.load(Ordering::SeqCst) {
+                break;
+            }
+            let Ok(mut stream) = stream_res else {
+                continue;
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut buf = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            let mut hend: Option<usize> = None;
+            let mut clen = 0_usize;
+            loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&chunk[..n]);
+                        if hend.is_none()
+                            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            hend = Some(pos + 4);
+                            for line in String::from_utf8_lossy(&buf[..pos]).lines() {
+                                if let Some(v) =
+                                    line.to_ascii_lowercase().strip_prefix("content-length:")
+                                {
+                                    clen = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                        if let Some(h) = hend
+                            && buf.len() >= h + clen
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+            let Some(h) = hend else {
+                continue;
+            };
+            let body = String::from_utf8_lossy(&buf[h..(h + clen).min(buf.len())]).to_string();
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            let raw_score = if body.contains("8080") { 0.25 } else { 3.92 };
+            let ok_body =
+                format!(r#"{{"answers":{{"rubric":{{"type":"score","score":{raw_score}}}}}}}"#);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                ok_body.len(),
+                ok_body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let rubric = RubricScale::technical_grounding_5();
+    let j_client = JuliaClient::new(&base_url);
+    let r_good = evaluate_rubrics_score(
+        "What port does Gateway listen on?",
+        good_ans,
+        &ctx,
+        &rubric,
+        Some(&j_client),
+    );
+    let r_bad = evaluate_rubrics_score(
+        "What port does Gateway listen on?",
+        bad_ans,
+        &ctx,
+        &rubric,
+        Some(&j_client),
+    );
+    stop.store(true, Ordering::SeqCst);
+    let _ = TcpStream::connect(addr);
+    let _ = srv.join();
+
+    let rubric_level_separation = r_good.level_index.saturating_sub(r_bad.level_index);
+    let ragas_multiturn_aspect_and_rubrics_ok = ga.achieved
+        && gb.achieved
+        && (ga.score - gb.score).abs() < 1e-9
+        && asp_ok
+        && r_good.source == "julia_systemone"
+        && r_bad.source == "julia_systemone"
+        && r_good.level_index == 5
+        && r_bad.level_index == 1
+        && score_hits.load(Ordering::SeqCst) >= 2;
+
+    RagAnythingKotaemonR2rRagasV0220Summary {
+        rag_anything_modal_extract_and_filter_ok,
+        kotaemon_rewoo_dag_and_mindmap_ok,
+        citation_align_and_ghost_strip_ok,
+        pseudo_hyde_expansion_ok,
+        ragas_multiturn_aspect_and_rubrics_ok,
+        rubric_level_separation,
     }
 }

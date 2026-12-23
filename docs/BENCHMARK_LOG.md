@@ -1,6 +1,6 @@
-# Iterative Benchmark Log (`v1` → `v35`)
+# Iterative Benchmark Log (`v1` → `v36`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 44-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 45-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
@@ -42,7 +42,15 @@ Every architectural decision in `agent_wiki_rs` was verified through a repeatabl
 | **T41: `v0.18.0` `Semantica` + `LlamaIndex` + `pgContext` + `Graphiti` Frontier (Allen-13+Decisions+v14, Semi-Naive `Datalog`+Proofs, Focal+EdgeInval+Recipes, `SentenceWindow`+`AutoMerge`+`LongContextReorder`, Exact FP32 ANN+Live ACL, `Facets`+`Group-By`+Keyset `Scroll`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
 | **T42: `v0.19.0` `auto-ontology` + `Hindsight` + `Hyper-Extract` + `graphrag-rs` Frontier (Steiner SQL Join+FanOut+`check_answerable`, `MentalModel` $O(1)$ `2µs`+`CARA`, YAML $n$-ary+Haversine Spatial, Allen-13 Causal+Anchors+Dynamic Signal Weights, Schema `v15`+`.awbin`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact (`2µs`) / Exact / Exact / Exact** |
 | **T43: `v0.20.0` Asymmetric `llama.cpp` Embedding Presets + `RaBitQ-4bit` MRL + `Julia-1` System-1 (`66.7%→100.0%` Zero-Overlap R@1, `8.0×` Batch HTTP, `21.3×` RAM vs FP32, `66µs` `.rq4` Cold Load, 7 Presets+`/embedding`, `Julia-1` Route/MIND/MemR³/Rerank)** | — | — | — | — | — | — | — | — | — | **`66.7→100%` / `8.0×` / `21.3×` (`66µs`) / Exact / Exact** |
-| **T44: `v0.21.0` Lean MCP Profiles (`12` Core `-90.8%` schema + `wiki_dispatch`), Parallel `Julia-1` 4-Slot Rerank (`3.95×` + sticky 501), Direct-Typed `AWBN` v2 (`2.96×` faster load, `0.31×` JSON, Companion+WAL Exact)** | — | — | — | — | — | — | — | — | — | **`-90.8%` MCP / `3.95×` Julia / `2.96×` (`0.31×`) `AWBN` v2** |
+| **T44: `v0.21.0` Lean MCP Profiles (`12` Core `-91.2%` schema + `wiki_dispatch`), Parallel `Julia-1` 4-Slot Rerank (`3.83×` + sticky 501), Direct-Typed `AWBN` v2 (`3.25×` faster load, `0.31×` JSON, Companion+WAL Exact)** | — | — | — | — | — | — | — | — | — | **`-91.2%` MCP / `3.83×` Julia / `3.25×` (`0.31×`) `AWBN` v2** |
+| **T45: `v0.22.0` `RAG-Anything` Modal+Filter, `Kotaemon` `ReWOO` DAG+`MindMap`, Verbatim Citation Guard+`<mark>` HTML, Zero-LLM Pseudo-HyDE, `Ragas` Order-Invariant Multi-Turn + `AspectCritic` + 1–5 `RubricsScore` (Native `Julia-1` `/v1/systemone`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact (`+4/4` sep)** |
+
+## v35 → v36 (`v0.21.0` → `v0.22.0`): `RAG-Anything` Modality Extraction, `Kotaemon` `ReWOO` & `MindMap`, Verbatim Citation Guard, Zero-LLM Pseudo-HyDE & `Ragas` Multi-Turn / `RubricsScore` (`Julia-1`) (Track 45)
+
+Synthesized the 5 highest-leverage non-overlapping capabilities from `HKUDS/RAG-Anything`, `Cinnamon/kotaemon`, `SciPhi-AI/R2R`, and `vibrantlabsai/ragas` (2025–2026) while holding MCP `--profile core` strictly at **12 tools** (`2,694 bytes`, **`-91.2%`** vs **`122`-tool** Full `30,543 bytes`):
+
+- **Diagnosed & Fixed via Live `Julia-1-Q8_0.gguf` Dogfooding:** Running `agent-wiki rubric-eval --julia` against the real local `161 MB` `Julia-1-Q8_0.gguf` `llama-server` initially surfaced evidence-anchoring on off-topic answers (`mmBERT-small` rated an off-topic sourdough answer `0.99` when `Evidence:` appeared ahead of `Answer:`). Reframing the `Julia-1` prompt strictly around `Question + Candidate Answer` and adding deterministic contradiction (`<= 0.10`) and off-topic (`det_norm < 0.15 -> <= 0.12`) safety gates yielded crisp live separation at `42–49 ms/call`: `GOOD` **`5/5`** (`0.962`), `PARTIAL` **`4/5`** (`0.642`), `CONTRADICTED` **`1/5`** (`0.100`), `OFF-TOPIC` **`1/5`** (`0.120`), `AspectCritic` **`passed=true`** (`0.993`).
+- **Track 45 + All Gates Green:** **172/172** tests (`142` unit + `30` integration), **45/45** benchmark tracks green, `2,413`-node live self-audit `AgentShield PASS (0 findings)`, zero `clippy::pedantic` or `rustdoc` warnings.
 
 ## v34 → v35 (`v0.20.0` → `v0.21.0`): Lean MCP Tool Profiles + `wiki_dispatch`, Parallel 4-Slot `Julia-1` Reranking & Direct-Typed `AWBN` v2 Binary Codec + Companion Cache (Track 44)
 

@@ -29,40 +29,42 @@ use std::path::Path;
 
 use crate::error::Result;
 use crate::evolve::{
-    AbEvalConfig, AbEvalReport, AutoTuneConfig, AutoTuneReport, CrossPageCompileReport,
-    CurationReport, DecisionCausalTrace, DecisionDraft, DecisionOutcome, DecisionRecord,
-    DialecticSyncReport, DispositionProfile, DreamConfig, DreamReport, DriftConfig, DriftReport,
-    EdgeFeedbackReport, EnvelopeVerificationReport, EpisodeFeedback, EvalCase, EvalSuiteReport,
-    EvolutionEvalCase, EvolutionTarget, ExecutionReceipt, ExternalDatasetReport, ExternalQaCase,
-    ExternalQaEvalReport, FaithfulnessReport, FeedbackSummary, FileBackOutcome, FileBackRequest,
-    ForgedReasoningVerdict, FrozenSessionSnapshot, GateDecision, GeneratedTestset, GepaConfig,
-    GepaEvolutionReport, GovernanceRegistry, GraphShapePolicy, InstinctConfig, InstinctDecayReport,
+    AbEvalConfig, AbEvalReport, AgentGoalReport, AspectCriticSpec, AspectCriticVerdict,
+    AutoTuneConfig, AutoTuneReport, CrossPageCompileReport, CurationReport, DecisionCausalTrace,
+    DecisionDraft, DecisionOutcome, DecisionRecord, DialecticSyncReport, DispositionProfile,
+    DreamConfig, DreamReport, DriftConfig, DriftReport, EdgeFeedbackReport,
+    EnvelopeVerificationReport, EpisodeFeedback, EvalCase, EvalSuiteReport, EvolutionEvalCase,
+    EvolutionTarget, ExecutionReceipt, ExternalDatasetReport, ExternalQaCase, ExternalQaEvalReport,
+    FaithfulnessReport, FeedbackSummary, FileBackOutcome, FileBackRequest, ForgedReasoningVerdict,
+    FrozenSessionSnapshot, GateDecision, GeneratedTestset, GepaConfig, GepaEvolutionReport,
+    GovernanceRegistry, GraphShapePolicy, InstinctConfig, InstinctDecayReport,
     InstinctEvolveReport, InstinctObservationOutcome, JitRetrieveConfig, JitRetrieveResult,
     LedgerActionOutcome, LifecycleConfig, LifecycleReport, LintConfig, LintReport, LiveAbConfig,
     LiveAbReport, LiveAbTask, MemSkillEvalCase, MemSkillEvolutionReport, MemTaskScheduler,
-    MentalModel, MentalModelReadResult, MetaTuneReport, MindConfig, MindScreenReport, NudgeConfig,
-    PairedObservation, PlaybookDelta, PrecedentHit, PreferenceOutcome, PrefetchPlan, PrivacyConfig,
-    ProspectiveIndexReport, RagasEvalInput, RagasEvalReport, ReplayCase, SanitizedText,
-    ScheduledTaskKind, SchedulerConfig, ShapeValidationReport, ShieldReport, SkillEvalCase,
-    SkillFactoryConfig, SkillFactoryReport, SkillLifecycleReport, SkillOptConfig, SkillOptReport,
-    SkillPatch, SkillPublicationEnvelope, SleepCycleConfig, SleepCycleReport,
-    StatePropagationReport, TaskDispatchReport, TaskPriority, TestsetGenConfig, TurnObservation,
-    TurnReviewReport, apply_edge_feedback_weights, apply_prospective_indexing,
-    approve_pending_mutation, attach_drift_edges, attach_receipt_to_node, audit_forged_reasoning,
-    auto_tune_corpus, compile_mental_model, compile_source_into_wiki, curate_node_playbook,
+    MentalModel, MentalModelReadResult, MetaTuneReport, MindConfig, MindScreenReport,
+    MultiTurnSample, NudgeConfig, PairedObservation, PlaybookDelta, PrecedentHit,
+    PreferenceOutcome, PrefetchPlan, PrivacyConfig, ProspectiveIndexReport, RagasEvalInput,
+    RagasEvalReport, ReplayCase, RubricScale, RubricScoreReport, SanitizedText, ScheduledTaskKind,
+    SchedulerConfig, ShapeValidationReport, ShieldReport, SkillEvalCase, SkillFactoryConfig,
+    SkillFactoryReport, SkillLifecycleReport, SkillOptConfig, SkillOptReport, SkillPatch,
+    SkillPublicationEnvelope, SleepCycleConfig, SleepCycleReport, StatePropagationReport,
+    TaskDispatchReport, TaskPriority, TestsetGenConfig, TurnObservation, TurnReviewReport,
+    apply_edge_feedback_weights, apply_prospective_indexing, approve_pending_mutation,
+    attach_drift_edges, attach_receipt_to_node, audit_forged_reasoning, auto_tune_corpus,
+    compile_mental_model, compile_source_into_wiki, curate_node_playbook,
     decay_and_prune_instincts, detect_doc_code_drift, enforce_shield_quarantine,
-    evaluate_external_qa, evaluate_paired_ab, evaluate_ragas, evolve_instincts_to_skills,
-    evolve_memory_policy, evolve_skill_from_traces, evolve_target_gepa, faithfulness_critic,
-    file_back_synthesis, generate_eval_testset, ingest_locomo_json, ingest_longmemeval_jsonl,
-    issue_execution_receipt, jit_retrieve_or_fallback, meta_tune_weights,
-    mine_eval_cases_from_episodes, observe_instinct, optimize_skill_text, predict_next_turn,
-    prefetch_and_pin_hot_block, propagate_supersession_dependencies, read_or_refresh_mental_model,
-    record_episode_feedback, refresh_stale_mental_models, reject_pending_mutation,
-    review_turn_and_nudge, rollback_mutation, run_dream_cycle, run_eval_suite, run_live_ab_suite,
-    run_memory_lifecycle, run_sleep_cycle, run_structural_lint, sanitize_for_memory,
-    sanitize_node_draft, scan_store_security, screen_retrieved_with_mind, sweep_stale_skills,
-    sync_dialectic_blocks, synthesize_domain_skill, validate_and_promote_candidates,
-    validate_graph_shape, verify_execution_receipt,
+    evaluate_agent_goal_accuracy, evaluate_aspect_critic, evaluate_external_qa, evaluate_paired_ab,
+    evaluate_ragas, evaluate_rubrics_score, evolve_instincts_to_skills, evolve_memory_policy,
+    evolve_skill_from_traces, evolve_target_gepa, faithfulness_critic, file_back_synthesis,
+    generate_eval_testset, ingest_locomo_json, ingest_longmemeval_jsonl, issue_execution_receipt,
+    jit_retrieve_or_fallback, meta_tune_weights, mine_eval_cases_from_episodes, observe_instinct,
+    optimize_skill_text, predict_next_turn, prefetch_and_pin_hot_block,
+    propagate_supersession_dependencies, read_or_refresh_mental_model, record_episode_feedback,
+    refresh_stale_mental_models, reject_pending_mutation, review_turn_and_nudge, rollback_mutation,
+    run_dream_cycle, run_eval_suite, run_live_ab_suite, run_memory_lifecycle, run_sleep_cycle,
+    run_structural_lint, sanitize_for_memory, sanitize_node_draft, scan_store_security,
+    screen_retrieved_with_mind, sweep_stale_skills, sync_dialectic_blocks, synthesize_domain_skill,
+    validate_and_promote_candidates, validate_graph_shape, verify_execution_receipt,
 };
 use crate::graph::{
     AnswerabilityReport, ArchitectureTopology, BranchDiffReport, BranchInfo, BranchMergeReport,
@@ -86,9 +88,10 @@ use crate::graph::{
 use crate::ingest::{
     AstMatch, ChunkIngestReport, ChunkerConfig, CstKind, DocumentConverterResult,
     DomainExtractionReport, DomainTemplate, GraphStanza, MarkItDown, MemReadConfig, MemReadReport,
-    MerkleTree, NodeLineageTrace, SourceLineageImpact, SplitRecursivelyConfig, StanzaApplyReport,
-    StreamInfo, SyncManifest, SyncReport, SyntaxChunk, TranscriptIngestReport, TranscriptTurn,
-    apply_stanzas_to_store, extract_with_template, find_builtin_template,
+    MerkleTree, ModalExtractionReport, NodeLineageTrace, SourceLineageImpact,
+    SplitRecursivelyConfig, StanzaApplyReport, StreamInfo, SyncManifest, SyncReport, SyntaxChunk,
+    TranscriptIngestReport, TranscriptTurn, apply_stanzas_to_store,
+    extract_modal_entities_from_markdown, extract_with_template, find_builtin_template,
     ingest_document_graph_rag, ingest_transcript_text, ingest_transcript_turns,
     parse_domain_templates_yaml, read_and_ingest_file, read_and_ingest_text,
     search_directory_ast_pattern, split_recursively, sync_directory,
@@ -117,23 +120,26 @@ use crate::model::{
 };
 use crate::retrieval::{
     AlignContextConfig, AlignedRequestReport, AutoAskReport, AutoMergeReport, BatchHydrationReport,
-    CanvasDrillDown, CanvasNodeKind, CanvasStatus, CcrCache, CompressConfig, CompressedOutput,
-    ContextPacket, DeepResearchConfig, DeepResearchDossier, Embedder, ExactDistanceMetric,
-    ExactVerifyReport, ExpandedSentenceWindow, FacetField, FacetReport, ForestSearchResult,
-    GraphRagConfig, GraphRagResult, GroupBucket, IntentClassification, LeannConfig, LeannCsrIndex,
-    LeannSearchConfig, LeannSearchStats, LeannStorageStats, LogicExpr, LogicFormResult,
-    MemR3Config, MemR3Result, MetadataFilter, PackerConfig, PageIndexForest, PageIndexTree,
-    PlannedQueryResult, PyramidDrillDown, QueryRequest, RetrievalEngine, RetrievalResult,
-    RetrievalWeights, ScrollCursor, ScrollPage, SemanticCacheStats, SessionContextWindow,
-    SessionHit, SessionSearchConfig, StructuredExportSchema, SubgraphConfig, SubgraphExtraction,
-    TimelineWindow, TurboQuantConfig, TurboQuantIndex, TurboQuantStats, TurboSyncReport, VfsEntry,
-    VfsGrepHit, VfsSearchConfig, VfsSearchResult, WorkingCanvas, align_and_compress_llm_request,
-    auto_ask, auto_merge_parent_sections, build_timeline, can_agent_read_node_rbac,
-    classify_query_intent, compute_facets, drill_down_pyramid, equipped_nodes_for_agent,
-    execute_logic_form, expand_sentence_windows, export_structured_json, extract_pcst_and_paths,
-    group_hits_by, hydrate_nodes, local_dense_embed, pack_context_dedup, run_deep_research,
-    run_graph_rag, run_graph_rag_cached, run_memr3, run_memr3_with_embedder, run_planned_ask,
-    run_rograg, scroll_search_page, vfs_cat, vfs_grep, vfs_ls, vfs_recursive_search, vfs_tree,
+    CanvasDrillDown, CanvasNodeKind, CanvasStatus, CcrCache, CitationVerificationReport,
+    CompressConfig, CompressedOutput, ContextPacket, DeepResearchConfig, DeepResearchDossier,
+    Embedder, ExactDistanceMetric, ExactVerifyReport, ExpandedSentenceWindow, FacetField,
+    FacetReport, ForestSearchResult, GraphRagConfig, GraphRagResult, GroupBucket,
+    IntentClassification, LeannConfig, LeannCsrIndex, LeannSearchConfig, LeannSearchStats,
+    LeannStorageStats, LogicExpr, LogicFormResult, MemR3Config, MemR3Result, MetadataFilter,
+    PackerConfig, PageIndexForest, PageIndexTree, PlannedQueryResult, PseudoHydeExpansion,
+    PyramidDrillDown, QueryRequest, RetrievalEngine, RetrievalResult, RetrievalWeights,
+    RewooExecutionReport, RewooPlan, ScrollCursor, ScrollPage, SemanticCacheStats,
+    SessionContextWindow, SessionHit, SessionSearchConfig, StructuredExportSchema, SubgraphConfig,
+    SubgraphExtraction, TimelineWindow, TurboQuantConfig, TurboQuantIndex, TurboQuantStats,
+    TurboSyncReport, VfsEntry, VfsGrepHit, VfsSearchConfig, VfsSearchResult, WorkingCanvas,
+    align_and_compress_llm_request, auto_ask, auto_merge_parent_sections, build_timeline,
+    can_agent_read_node_rbac, classify_query_intent, compute_facets, drill_down_pyramid,
+    equipped_nodes_for_agent, execute_logic_form, execute_rewoo_plan, expand_sentence_windows,
+    export_structured_json, extract_pcst_and_paths, group_hits_by, hydrate_nodes,
+    local_dense_embed, pack_context_dedup, plan_rewoo_for_query, render_mindmap_markdown,
+    run_deep_research, run_graph_rag, run_graph_rag_cached, run_memr3, run_memr3_with_embedder,
+    run_planned_ask, run_rograg, scroll_search_page, synthesize_pseudo_hyde_expansion,
+    verify_and_align_citations, vfs_cat, vfs_grep, vfs_ls, vfs_recursive_search, vfs_tree,
 };
 
 /// High-level facade combining the bi-temporal hypergraph store, sync manifest, CCR cache,
@@ -3167,6 +3173,123 @@ impl AgentWiki {
             });
         }
         self.search(&req)
+    }
+
+    // -----------------------------------------------------------------------
+    // v0.22.0: RAG-Anything Modal Extraction, Kotaemon ReWOO DAG & MindMap,
+    // Verbatim Grounded Citation Verification, Zero-LLM Pseudo-HyDE, &
+    // Ragas Multi-Turn AgentGoalAccuracy / AspectCritic / RubricsScore
+    // -----------------------------------------------------------------------
+
+    /// Extracts structural tables (with numeric column stats), LaTeX equations, Mermaid/DOT/PlantUML
+    /// diagrams, and figures from `markdown` with `±1` surrounding narrative context and wires
+    /// `"belongs_to"` & `"cross_modal_mentions"` hyperedges (`HKUDS/RAG-Anything`-inspired).
+    pub fn extract_modal_document(
+        &mut self,
+        parent_node: Option<NodeId>,
+        doc_title: &str,
+        markdown: &str,
+        now: Timestamp,
+    ) -> ModalExtractionReport {
+        let parent = parent_node.unwrap_or_else(|| {
+            self.store.insert_raw_node(
+                NodeDraft::new(crate::model::NodeKind::WikiPage, doc_title, markdown, now)
+                    .with_trust(SourceTrust::CuratedWiki, 0.90),
+            )
+        });
+        extract_modal_entities_from_markdown(&mut self.store, parent, doc_title, markdown, now)
+    }
+
+    /// Compiles a deterministic pre-planned multi-step [`RewooPlan`] dependency DAG (`#E1 -> #E2`)
+    /// from natural-language `query` (`Cinnamon/kotaemon` `ReWOO`).
+    #[must_use]
+    pub fn plan_rewoo(&self, query: &str) -> RewooPlan {
+        plan_rewoo_for_query(&self.store, query)
+    }
+
+    /// Executes a [`RewooPlan`] via Kahn topological layering with `#E1` slot substitution,
+    /// cycle rejection, grounded synthesis, and hierarchical Mermaid `mindmap` output.
+    pub fn execute_rewoo(
+        &mut self,
+        plan: &RewooPlan,
+        agent_id: Option<&str>,
+        now: Timestamp,
+    ) -> Result<RewooExecutionReport> {
+        execute_rewoo_plan(self, plan, agent_id, now)
+    }
+
+    /// Verifies inline citations (`[n12]`, `[Data: Nodes (...)]`), strips ghost / RBAC-denied /
+    /// revoked / archived / expired citations, and aligns every valid cited sentence to exact
+    /// verbatim character/line spans inside its source node (`Kotaemon` + `R2R`).
+    #[must_use]
+    pub fn verify_citations(
+        &self,
+        response: &str,
+        retrieved_evidence: Option<&[NodeId]>,
+        agent_id: Option<&str>,
+        now: Timestamp,
+    ) -> CitationVerificationReport {
+        verify_and_align_citations(&self.store, response, retrieved_evidence, agent_id, now)
+    }
+
+    /// Synthesizes a zero-LLM corpus-grounded Pseudo-HyDE hypothetical passage expansion from
+    /// standing `MentalModel`s, `OntologySchema` `is_a` terms, and matching `Entity` digests.
+    #[must_use]
+    pub fn pseudo_hyde_expand(&self, query: &str, max_entities: usize) -> PseudoHydeExpansion {
+        synthesize_pseudo_hyde_expansion(&self.store, query, max_entities)
+    }
+
+    /// Renders a deterministic hierarchical Mermaid `mindmap` grouping `node_ids` around `root_topic`.
+    #[must_use]
+    pub fn render_mindmap(
+        &self,
+        root_topic: &str,
+        node_ids: &[NodeId],
+        max_nodes: usize,
+    ) -> String {
+        render_mindmap_markdown(&self.store, root_topic, node_ids, max_nodes)
+    }
+
+    /// Evaluates order-invariant multi-turn `Ragas` `AgentGoalAccuracy` (using attached `Julia-1`
+    /// `/v1/systemone` when available, else pure-`std` deterministic evaluation).
+    #[must_use]
+    pub fn evaluate_agent_goal(&self, sample: &MultiTurnSample) -> AgentGoalReport {
+        evaluate_agent_goal_accuracy(sample, self.engine.julia_client.as_deref())
+    }
+
+    /// Evaluates a declarative binary `Ragas` `AspectCritic` (using attached `Julia-1` when available).
+    #[must_use]
+    pub fn evaluate_aspect_critic(
+        &self,
+        response: &str,
+        contexts: &[String],
+        spec: &AspectCriticSpec,
+    ) -> AspectCriticVerdict {
+        evaluate_aspect_critic(
+            response,
+            contexts,
+            spec,
+            self.engine.julia_client.as_deref(),
+        )
+    }
+
+    /// Evaluates a 1..=N `Ragas` `RubricsScore`, forwarding `rubric.levels` directly to attached
+    /// `Julia-1`'s native `/v1/systemone` `"score"` head (falling back deterministically offline).
+    #[must_use]
+    pub fn evaluate_rubrics_score(
+        &self,
+        query: &str,
+        response: &str,
+        contexts: &[String],
+        rubric: &RubricScale,
+    ) -> RubricScoreReport {
+        evaluate_rubrics_score(
+            query,
+            response,
+            contexts,
+            rubric,
+            self.engine.julia_client.as_deref(),
+        )
     }
 }
 
