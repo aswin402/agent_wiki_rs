@@ -145,7 +145,6 @@ pub fn derive_prospective_triggers(
     max_triggers: usize,
 ) -> Vec<String> {
     let combined = format!("{title}\n{body}");
-    let low = combined.to_ascii_lowercase();
     let mut cues: Vec<String> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut push_cue = |s: String| {
@@ -155,68 +154,57 @@ pub fn derive_prospective_triggers(
         }
     };
 
-    // 1. Path / file scope triggers (e.g., `src/io/`, `Cargo.toml`, `migrations/`).
+    // 1. Path / file / URI scope triggers (e.g., `src/io/`, `Cargo.toml`, `migrations/`, `clinic/protocol.md`).
     for token in combined.split_whitespace() {
         let clean = token
             .trim_matches(|c: char| matches!(c, '`' | '\'' | '"' | ',' | '.' | '(' | ')' | ';'));
-        let has_code_ext = std::path::Path::new(clean).extension().is_some_and(|ext| {
-            ext.eq_ignore_ascii_case("rs")
-                || ext.eq_ignore_ascii_case("toml")
-                || ext.eq_ignore_ascii_case("sql")
-        });
-        if (clean.contains('/') || has_code_ext) && clean.len() >= 4 && clean.len() <= 64 {
+        let has_known_ext = std::path::Path::new(clean)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "rs" | "toml" | "sql" | "py" | "ts" | "js" | "go" | "yaml" | "json" | "md"
+                )
+            });
+        if (clean.contains('/') || has_known_ext) && clean.len() >= 4 && clean.len() <= 64 {
             push_cue(format!("editing {clean}"));
             push_cue(format!("modifying {clean}"));
         }
     }
 
-    // 2. Normative/constraint action-scenario triggers (`never/must/avoid/require` + domain terms).
-    let is_constraint = low.contains("never ")
-        || low.contains("must ")
-        || low.contains("avoid ")
-        || low.contains("forbid")
-        || low.contains("require")
-        || low.contains("always ");
+    // 2. Domain-agnostic deontic/constraint prospective triggers (whole-token polarity + domain
+    //    terms & salient bigrams — zero hardcoded software-only keyword buckets!).
+    let polarity = crate::retrieval::tokenizer::analyze_text_polarity(&combined);
+    let is_constraint = polarity.has_normative || polarity.has_negation || polarity.has_pitfall;
     let domain_toks: Vec<String> = tokenize(title)
         .into_iter()
         .chain(tags.iter().flat_map(|t| tokenize(t)))
-        .filter(|t| t.len() >= 4 && !is_generic_cue_word(t))
-        .collect();
+        .chain(tokenize(body).into_iter().take(12))
+        .filter(|t| {
+            t.len() >= 4
+                && !is_generic_cue_word(t)
+                && !crate::retrieval::tokenizer::is_function_word(t)
+        })
+        .fold(Vec::new(), |mut acc, t| {
+            if !acc.contains(&t) {
+                acc.push(t);
+            }
+            acc
+        });
     if is_constraint {
-        for tok in domain_toks.iter().take(4) {
+        // Prioritize salient domain-pair interaction triggers first (e.g., "warfarin aspirin check").
+        if domain_toks.len() >= 2 {
+            push_cue(format!("{} {} check", domain_toks[0], domain_toks[1]));
+            push_cue(format!("{} {} review", domain_toks[0], domain_toks[1]));
+        }
+        for tok in domain_toks.iter().take(3) {
             push_cue(format!("configuring {tok}"));
-            push_cue(format!("using {tok}"));
             push_cue(format!("reviewing {tok}"));
-        }
-        if low.contains("unsafe")
-            || low.contains("secret")
-            || low.contains("auth")
-            || low.contains("tls")
-            || low.contains("ssl")
-        {
-            push_cue("security review".to_string());
-            push_cue("production deployment check".to_string());
-        }
-        if low.contains("database")
-            || low.contains("postgres")
-            || low.contains("mysql")
-            || low.contains("sql")
-            || low.contains("migration")
-        {
-            push_cue("database migration".to_string());
-            push_cue("connecting database".to_string());
-        }
-        if low.contains("test")
-            || low.contains("clippy")
-            || low.contains("forge")
-            || low.contains("build")
-        {
-            push_cue("before committing".to_string());
-            push_cue("ci build pipeline".to_string());
         }
     }
 
-    // 3. Ontology ancestor triggers (e.g., `WalLog is_a Storage` -> prospective `"storage maintenance"`).
+    // 3. Ontology ancestor triggers (e.g., `WalLog is_a Storage` -> prospective `"storage constraint"`).
     if !ontology.is_empty() {
         for tok in domain_toks.iter().take(6) {
             for ancestor in ontology.ancestors(tok) {
@@ -232,7 +220,9 @@ pub fn derive_prospective_triggers(
     cues
 }
 
-/// Enriches `node_id` in-place with synthesized prospective triggers (`Kumiho` Prospective Indexing).
+/// Enriches `node_id` in-place with synthesized prospective triggers (`Kumiho` Prospective Indexing),
+/// combining path/deontic cues, live `OntologySchema` ancestors, **1-hop hypergraph neighbors**,
+/// and **corpus-IDF high-specificity terms** (domain-agnostic!).
 pub fn apply_prospective_indexing(
     store: &mut HypergraphStore,
     node_id: NodeId,
@@ -255,10 +245,72 @@ pub fn apply_prospective_indexing(
             triggers_added: Vec::new(),
         });
     }
-    let derived = derive_prospective_triggers(&title, &body, &tags, store.ontology(), max_triggers);
+    let hub_stops = &store.corpus_profile().hub_stopwords;
+    let limit = max_triggers.max(1);
+
+    // Graph-topology prospective cues first: 1-hop connected Skill/Workflow/Entity/WikiPage peers!
+    let mut neighbor_cues: Vec<String> = Vec::new();
+    for &eid in store.incident_edges(node_id) {
+        let Some(edge) = store.edge(eid) else {
+            continue;
+        };
+        if edge.temporal.valid_to.is_some() {
+            continue;
+        }
+        for p in &edge.participants {
+            if p.node == node_id {
+                continue;
+            }
+            if let Some(nbr) = store.node(p.node)
+                && nbr.status == NodeStatus::Active
+                && matches!(
+                    nbr.kind,
+                    NodeKind::Entity | NodeKind::Skill | NodeKind::Workflow | NodeKind::WikiPage
+                )
+            {
+                let nt = nbr.title.trim().to_ascii_lowercase();
+                if nt.len() >= 3 && nt.len() <= 48 && !hub_stops.contains(&nt) {
+                    let cue = format!("working on {nt}");
+                    if !neighbor_cues.contains(&cue) {
+                        neighbor_cues.push(cue);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut derived = derive_prospective_triggers(&title, &body, &tags, store.ontology(), limit);
+    // Filter out corpus-ubiquitous hub stopwords if an auto-tuned CorpusProfile is installed.
+    if !hub_stops.is_empty() {
+        derived.retain(|cue| {
+            !cue.split_whitespace()
+                .all(|w| hub_stops.contains(w) || is_generic_cue_word(w))
+        });
+    }
+    // Merge high-signal 1-hop graph neighbors ahead of tail single-token templates.
+    let mut merged: Vec<String> = Vec::with_capacity(limit);
+    let mut push_unique = |c: String| {
+        if merged.len() < limit && !merged.iter().any(|x| x.eq_ignore_ascii_case(&c)) {
+            merged.push(c);
+        }
+    };
+    // Keep path/scope triggers (if any) + top pair/neighbor triggers first!
+    for c in derived
+        .iter()
+        .filter(|c| c.starts_with("editing ") || c.starts_with("modifying "))
+    {
+        push_unique(c.clone());
+    }
+    for nc in neighbor_cues.into_iter().take(3) {
+        push_unique(nc);
+    }
+    for c in derived {
+        push_unique(c);
+    }
+
     let mut added = Vec::new();
     if let Some(node) = store.node_mut(node_id) {
-        for trig in derived {
+        for trig in merged {
             if !node
                 .triggers
                 .iter()
@@ -342,15 +394,32 @@ pub fn jit_retrieve_or_fallback(
     }
     let aot = wiki.search(&req);
     let aot_confidence = aot.ranked.first().map_or(0.0, |h| h.score);
-    let q_low = query.to_ascii_lowercase();
-    let wants_verbatim = q_low.contains("exact ")
-        || q_low.contains("verbatim")
-        || q_low.contains("line ")
-        || q_low.contains("section ")
-        || q_low.contains("raw log");
+    let raw_q_words = crate::retrieval::tokenizer::tokenize_raw_words(query);
+    let has_ccr_offload = aot.ranked.iter().take(3).any(|h| {
+        wiki.store
+            .node(h.node_id)
+            .is_some_and(|n| n.extra_frontmatter.contains_key("ccr_key"))
+    });
+    let has_line_ref = query.split_whitespace().any(|tok| {
+        tok.contains(':')
+            && tok
+                .rsplit(':')
+                .next()
+                .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+    });
+    let wants_verbatim = has_line_ref
+        || raw_q_words
+            .iter()
+            .any(|w| matches!(w.as_str(), "exact" | "verbatim" | "quote" | "citation"))
+        || (has_ccr_offload
+            && raw_q_words
+                .iter()
+                .any(|w| matches!(w.as_str(), "raw" | "log" | "line" | "section")));
 
-    let need_jit =
-        aot.ranked.is_empty() || aot_confidence < cfg.aot_confidence_threshold || wants_verbatim;
+    let need_jit = aot.abstained
+        || aot.ranked.is_empty()
+        || aot_confidence < cfg.aot_confidence_threshold
+        || wants_verbatim;
 
     let mut out = String::new();
     let mut forest_hits = 0_usize;

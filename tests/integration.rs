@@ -716,6 +716,14 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert!(t47.memorilla_compression_ratio >= 1.5);
     assert!(t47.memorilla_k_slot_bridge_and_export_ok);
     assert!(t47.proxy_memory_router_and_persistence_ok);
+
+    // Track 48: v0.25.0 Algorithmic Purification v2.
+    let t48 = &summary.track48_v0250_algorithmic_purification_v2;
+    assert!(t48.whole_word_trust_and_polarity_ok);
+    assert!(t48.compositional_farma_and_mind_paraphrase_ok);
+    assert!(t48.domain_agnostic_prospective_and_structural_ok);
+    assert!(t48.store_grounded_ppr_rewoo_drift_ok);
+    assert!(t48.ontology_first_synonym_and_central_stopwords_ok);
 }
 
 #[test]

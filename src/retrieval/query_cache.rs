@@ -281,13 +281,12 @@ fn normalize_query(q: &str) -> String {
 }
 
 fn extract_meaningful_tokens(norm: &str) -> BTreeSet<String> {
-    const STOP: &[&str] = &[
-        "the", "a", "an", "is", "are", "was", "were", "what", "how", "does", "do", "for", "of",
-        "to", "in", "on", "with", "and", "or", "by", "from", "about", "please", "tell", "me",
-        "explain", "describe", "show", "give",
-    ];
     norm.split(|c: char| !c.is_alphanumeric() && c != '_')
-        .filter(|w| w.len() >= 2 && !STOP.contains(w))
+        .filter(|w| {
+            w.len() >= 2
+                && !crate::retrieval::tokenizer::is_function_word(w)
+                && !matches!(*w, "explain" | "describe" | "show" | "give")
+        })
         .map(ToString::to_string)
         .collect()
 }

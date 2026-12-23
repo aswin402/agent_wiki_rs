@@ -1,6 +1,6 @@
-# Iterative Benchmark Log (`v1` → `v38`)
+# Iterative Benchmark Log (`v1` → `v39`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 47-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 48-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
@@ -46,6 +46,15 @@ Every architectural decision in `agent_wiki_rs` was verified through a repeatabl
 | **T45: `v0.22.0` `RAG-Anything` Modal+Filter, `Kotaemon` `ReWOO` DAG+`MindMap`, Verbatim Citation Guard+`<mark>` HTML, Zero-LLM Pseudo-HyDE, `Ragas` Order-Invariant Multi-Turn + `AspectCritic` + 1–5 `RubricsScore` (Native `Julia-1` `/v1/systemone`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact (`+4/4` sep)** |
 | **T46: `v0.23.0` `xMemory` Decouple→Aggregate + Sparsity-Semantics Split/Merge + Uncertainty Gate (`-76.4%` raw tok), MIT `MeMo` 3-Turn Interrogation (6× Noise) + 5-Stage SFT JSONL, `PageIndex` v2 (Split, Thin, PDF ToC Offset, `MCTS`+`Julia-1`)** | — | — | — | — | — | — | — | — | — | **Exact (`-76.4%` tok) / 0% Leak / 5/5 Stages / Exact** |
 | **T47: `v0.24.0` `Supermemory` Dual `Static`/`Dynamic` Profile + `MemoryExtends`/`Derives`/Soft-Forget + `--inject-memory` Proxy / `QAnything` Direct-Hit FAQ (`19.2µs`) + `query_rewrite` (`+33.3pp`) + `score_threshold` / `Memorilla` $K$-Slot Bridge (`7.93×` comp)** | — | — | — | — | — | — | — | — | — | **Exact / `19.2µs` FAQ / `+33.3pp` Rewrite / `7.93×` $K$-Slots / Exact** |
+| **T48: `v0.25.0` Algorithmic Purification v2 (Zero Substring Trust Escalation, Compositional Windowed `FARMA`/`MIND`, Domain-Agnostic Graph-Neighbor `Kumiho`, Structural Patterns/Drift, Live Seed-Topology `PPR`/`ReWOO`/`DRIFT` & Ontology-First Synonyms)** | — | — | — | — | — | — | — | — | — | **Exact / 100% Paraphrase Catch / 0% False Pos / Exact** |
+
+## v38 → v39 (`v0.24.0` → `v0.25.0`): Algorithmic Purification v2 (Track 48)
+
+Audited all `162K+` LOC across `src/` (`0` regexes) and systematically replaced remaining hardcoded keyword buckets, substring `.contains()` bugs, and duplicated stopword tables with whole-token compositional logic and store-grounded graph topology signals:
+
+- **Fixed Real Substring Security & False-Positive Bugs:** Whole-word speaker trust prevents `"protester"`/`"latest_bot"` from escalating to `SourceTrust::VerifiedTest` (`transcript.rs`); shared whole-token `analyze_text_polarity` rejects `"mustard"`/`"nevertheless"` (`tokenizer.rs`, `skill_factory.rs`); structural design-pattern verification eliminates `BookStore` name-only misfires (`topology.rs`); structural heading-density archive detection replaces hardcoded changelog filenames (`drift.rs`).
+- **Compositional Security & Domain-Agnostic Intelligence:** Sliding-window concept-pair `FARMA`/`MIND` catches unseen paraphrased verification-bypass & credential-exfiltration attacks while passing benign HTTP auth docs (`poison_guard.rs`); `Kumiho` prospective indexing generalizes to non-dev domains (Cardiology) via 1-hop hypergraph neighbors + domain bigrams + ontology (`cognitive_frontier.rs`); `SignalEdgeWeights::for_store_seeds` (live seed edge distribution), store-verified `ReWOO` modal gating, topology-driven multi-entity `DRIFT`, ontology-first synonym fallback, and centralized `is_function_word` eliminate 9 duplicated stopword tables.
+- **All Gates Green:** **182/182** tests (`150` unit + `32` integration), **48/48** release benchmark tracks green, `AgentShield PASS (0 findings)`, zero warnings.
 
 ## v37 → v38 (`v0.23.0` → `v0.24.0`): `Supermemory` Profiles/Transitions/Memory Router + `QAnything` FAQ/QueryRewrite/Threshold + `Memorilla` $K$-Slot Bottleneck (Track 47)
 

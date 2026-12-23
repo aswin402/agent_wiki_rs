@@ -52,44 +52,125 @@ impl SignalEdgeWeights {
             && (self.causal_boost - 1.0).abs() < 1e-9
     }
 
-    /// Deterministically derives query-intent-adaptive edge multipliers from natural-language cues.
+    /// Deterministically derives query-intent-adaptive edge multipliers using whole-word token
+    /// structure (zero raw substring `.contains()` false positives).
     #[must_use]
     pub fn for_query_adaptive(query: &str) -> Self {
-        let q = query.to_ascii_lowercase();
+        let words = crate::retrieval::tokenizer::tokenize_raw_words(query);
+        let has_any = |set: &[&str]| words.iter().any(|w| set.contains(&w.as_str()));
         let mut w = Self::default();
-        if q.contains("why")
-            || q.contains("cause")
-            || q.contains("root cause")
-            || q.contains("triggered")
-            || q.contains("broke")
-            || q.contains("depends")
-            || q.contains("impact")
-            || q.contains("calls")
-            || q.contains("sql")
-            || q.contains("join")
-        {
+        if has_any(&[
+            "why",
+            "cause",
+            "causes",
+            "caused",
+            "triggered",
+            "broke",
+            "break",
+            "breaks",
+            "depends",
+            "dependency",
+            "impact",
+            "calls",
+            "callers",
+            "sql",
+            "join",
+        ]) {
             w.causal_boost = 1.65;
             w.temporal_boost = 1.25;
             w.semantic_boost = 0.85;
         }
-        if q.contains("when")
-            || q.contains("timeline")
-            || q.contains("history")
-            || q.contains("changed")
-            || q.contains("superseded")
-            || q.contains("before")
-            || q.contains("after")
-        {
+        if has_any(&[
+            "when",
+            "timeline",
+            "history",
+            "historically",
+            "changed",
+            "superseded",
+            "before",
+            "after",
+            "previously",
+        ]) {
             w.temporal_boost = w.temporal_boost.max(1.75);
         }
-        if q.contains("overview")
-            || q.contains("architecture")
-            || q.contains("theme")
-            || q.contains("summary")
-            || q.contains("cluster")
-            || q.contains("category")
-        {
+        if has_any(&[
+            "overview",
+            "architecture",
+            "theme",
+            "themes",
+            "summary",
+            "cluster",
+            "clusters",
+            "category",
+            "categories",
+        ]) {
             w.concept_boost = 1.55;
+        }
+        w
+    }
+
+    /// **Store-Grounded Topology-Adaptive Edge Weighting:** blends whole-word query structure
+    /// with the **live incident edge-kind distribution** around the retrieved seed nodes so
+    /// non-English or domain-specific queries automatically boost the structural edge families
+    /// actually active in the local neighborhood!
+    #[must_use]
+    pub fn for_store_seeds(store: &HypergraphStore, seed_ids: &[NodeId], query: &str) -> Self {
+        let mut w = Self::for_query_adaptive(query);
+        if !w.is_neutral() || seed_ids.is_empty() {
+            return w;
+        }
+        let mut sem = 0_usize;
+        let mut temp = 0_usize;
+        let mut conc = 0_usize;
+        let mut caus = 0_usize;
+        for &nid in seed_ids.iter().take(8) {
+            for &eid in store.incident_edges(nid) {
+                let Some(edge) = store.edge(eid) else {
+                    continue;
+                };
+                match edge.kind {
+                    EdgeKind::FactRelation
+                    | EdgeKind::WikiLink
+                    | EdgeKind::MentionsEntity
+                    | EdgeKind::CoAccessed
+                    | EdgeKind::Supports
+                    | EdgeKind::MemoryExtends
+                    | EdgeKind::Derives => sem += 1,
+                    EdgeKind::Supersedes | EdgeKind::NextPassage | EdgeKind::EpisodeTrace => {
+                        temp += 1;
+                    }
+                    EdgeKind::Community
+                    | EdgeKind::BelongsToSet
+                    | EdgeKind::ContainsPassage
+                    | EdgeKind::Evidence => conc += 1,
+                    EdgeKind::CodeCalls
+                    | EdgeKind::CodeImports
+                    | EdgeKind::CodeDefines
+                    | EdgeKind::CodeExtends
+                    | EdgeKind::SchemaReferences
+                    | EdgeKind::SkillRequires
+                    | EdgeKind::WorkflowStep
+                    | EdgeKind::SkillAppliesTo
+                    | EdgeKind::Demonstrates => caus += 1,
+                    EdgeKind::Contradicts | EdgeKind::SkillFailsUnder | EdgeKind::DocDriftsFrom => {
+                    }
+                }
+            }
+        }
+        let total = (sem + temp + conc + caus) as f64;
+        if total >= 4.0 {
+            let f_caus = caus as f64 / total;
+            let f_temp = temp as f64 / total;
+            let f_conc = conc as f64 / total;
+            if f_caus >= 0.45 {
+                w.causal_boost = (1.0 + 0.80 * f_caus).clamp(1.0, 1.65);
+            }
+            if f_temp >= 0.35 {
+                w.temporal_boost = (1.0 + 0.85 * f_temp).clamp(1.0, 1.65);
+            }
+            if f_conc >= 0.45 {
+                w.concept_boost = (1.0 + 0.70 * f_conc).clamp(1.0, 1.55);
+            }
         }
         w
     }

@@ -738,14 +738,26 @@ impl RetrievalEngine {
                 entry.fused = entry.fused.max(sem_boost);
             }
         } else if q_emb.is_none() && max_lex_cov < 0.25 {
-            // High-scale (>2.5K..25K+ nodes) microsecond zero-overlap synonym-clique fallback:
-            // requires >= 45% query-token clique coverage so partial-OOD garbage queries abstain cleanly!
-            let (syns, matched_toks, total_toks) =
-                expand_dev_synonym_terms_with_coverage(&effective_query);
-            let syn_cov = if total_toks == 0 {
-                0.0
+            // High-scale (>2.5K..25K+ nodes) zero-overlap synonym fallback:
+            // 1. Prefer live corpus OntologySchema expansions when present (domain-agnostic!).
+            // 2. Fall back to `DEV_SYNONYM_GROUPS` only on un-ontologized cold-start corpora,
+            //    gated by >= 45% query-token coverage so partial-OOD queries abstain cleanly.
+            let onto_syns: Vec<String> = if store.ontology().is_empty() {
+                Vec::new()
             } else {
-                matched_toks as f64 / total_toks as f64
+                store.ontology().expand_query_terms(&effective_query)
+            };
+            let (syns, syn_cov) = if onto_syns.is_empty() {
+                let (dev_syns, matched_toks, total_toks) =
+                    expand_dev_synonym_terms_with_coverage(&effective_query);
+                let cov = if total_toks == 0 {
+                    0.0
+                } else {
+                    matched_toks as f64 / total_toks as f64
+                };
+                (dev_syns, cov)
+            } else {
+                (onto_syns, 0.85_f64)
             };
             if !syns.is_empty() && syn_cov >= 0.45 {
                 let syn_query = syns.join(" ");
@@ -771,7 +783,17 @@ impl RetrievalEngine {
         let mut ppr_cfg = self.weights.ppr;
         ppr_cfg.feedback_influence = req.feedback_influence;
         if let Some(sw) = req.signal_weights {
-            ppr_cfg.signal_weights = sw;
+            if sw.is_neutral() {
+                let mut top_seeds: Vec<(NodeId, f64)> =
+                    raw_seed_map.iter().map(|(&id, &s)| (id, s)).collect();
+                top_seeds.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                let seed_ids: Vec<NodeId> =
+                    top_seeds.into_iter().take(8).map(|(id, _)| id).collect();
+                ppr_cfg.signal_weights =
+                    SignalEdgeWeights::for_store_seeds(store, &seed_ids, &req.query);
+            } else {
+                ppr_cfg.signal_weights = sw;
+            }
         }
         let ppr_scores = run_hypergraph_diffusion_cached(
             store,

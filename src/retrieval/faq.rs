@@ -667,46 +667,9 @@ fn normalize_question(s: &str) -> String {
 fn content_token_set(s: &str) -> BTreeSet<String> {
     tokenize(s)
         .into_iter()
-        .filter(|t| !is_faq_stopword(t))
+        .filter(|t| !crate::retrieval::tokenizer::is_function_word(t))
         .map(|t| light_singularize(&t))
         .collect()
-}
-
-fn is_faq_stopword(t: &str) -> bool {
-    matches!(
-        t,
-        "a" | "an"
-            | "the"
-            | "is"
-            | "are"
-            | "was"
-            | "were"
-            | "be"
-            | "to"
-            | "of"
-            | "in"
-            | "on"
-            | "for"
-            | "with"
-            | "do"
-            | "does"
-            | "did"
-            | "can"
-            | "should"
-            | "would"
-            | "could"
-            | "i"
-            | "we"
-            | "you"
-            | "our"
-            | "my"
-            | "this"
-            | "that"
-            | "it"
-            | "please"
-            | "me"
-            | "tell"
-    )
 }
 
 fn light_singularize(t: &str) -> String {

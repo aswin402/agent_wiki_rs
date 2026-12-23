@@ -146,15 +146,33 @@ pub struct RewooExecutionReport {
 /// chaining modal/direct search (`#E1`) into downstream impact, causal, SQL-join, or VFS steps.
 #[must_use]
 pub fn plan_rewoo_for_query(store: &HypergraphStore, query: &str) -> RewooPlan {
+    let words = crate::retrieval::tokenizer::tokenize_raw_words(query);
+    let wset: BTreeSet<&str> = words.iter().map(String::as_str).collect();
+    let has_any = |list: &[&str]| list.iter().any(|w| wset.contains(*w));
     let low = query.to_ascii_lowercase();
     let mut steps = Vec::new();
 
-    // Detect optional structural modality intent (`table`, `equation`, `diagram`)
-    let modality = if low.contains("table") || low.contains("benchmark") || low.contains("matrix") {
+    // Store-grounded modality detection: only attach a modal filter when the store actually
+    // contains active nodes of that extracted modality (prevents empty modal queries!).
+    let store_has_modality = |m: &str| {
+        store.nodes().any(|n| {
+            n.status == NodeStatus::Active
+                && n.extra_frontmatter
+                    .get("modality")
+                    .is_some_and(|v| v.eq_ignore_ascii_case(m))
+        })
+    };
+    let modality = if has_any(&["table", "tables", "benchmark", "benchmarks", "matrix"])
+        && store_has_modality("table")
+    {
         Some("table".to_string())
-    } else if low.contains("equation") || low.contains("formula") || low.contains("latex") {
+    } else if has_any(&["equation", "equations", "formula", "formulas", "latex"])
+        && store_has_modality("equation")
+    {
         Some("equation".to_string())
-    } else if low.contains("diagram") || low.contains("flowchart") || low.contains("chart") {
+    } else if has_any(&["diagram", "diagrams", "flowchart", "chart", "mermaid"])
+        && store_has_modality("diagram")
+    {
         Some("diagram".to_string())
     } else {
         None
@@ -192,7 +210,7 @@ pub fn plan_rewoo_for_query(store: &HypergraphStore, query: &str) -> RewooPlan {
         .semantic_catalog()
         .tables
         .keys()
-        .filter(|t| low.contains(t.as_str()))
+        .filter(|t| crate::retrieval::tokenizer::has_whole_word(&low, t))
         .cloned()
         .collect();
     if matched_tables.len() >= 2 {
@@ -207,12 +225,17 @@ pub fn plan_rewoo_for_query(store: &HypergraphStore, query: &str) -> RewooPlan {
     }
 
     // Layer 1 dependent step: impact / blast-radius chaining off `#E1` anchor!
-    if low.contains("impact")
-        || low.contains("blast")
-        || low.contains("caller")
-        || low.contains("break")
-        || low.contains("depend")
-    {
+    if has_any(&[
+        "impact",
+        "blast",
+        "caller",
+        "callers",
+        "break",
+        "breaks",
+        "depend",
+        "depends",
+        "dependencies",
+    ]) {
         steps.push(RewooStep {
             id: format!("#E{next_id}"),
             op: RewooOp::Impact {
@@ -225,12 +248,8 @@ pub fn plan_rewoo_for_query(store: &HypergraphStore, query: &str) -> RewooPlan {
     }
 
     // Layer 1 dependent step: causal chain traversal chaining off `#E1` top node!
-    if low.contains("why")
-        || low.contains("cause")
-        || low.contains("root cause")
-        || low.contains("led to")
-        || low.contains("chain")
-    {
+    let has_led_to = words.windows(2).any(|w| w[0] == "led" && w[1] == "to");
+    if has_any(&["why", "cause", "causes", "caused", "chain", "chains"]) || has_led_to {
         steps.push(RewooStep {
             id: format!("#E{next_id}"),
             op: RewooOp::Causal {

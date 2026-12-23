@@ -826,47 +826,20 @@ fn extract_idf_topic_slot(
     raw_sent: &str,
     words: &[String],
 ) -> String {
-    const FILLER: &[&str] = &[
-        "the",
-        "and",
-        "for",
-        "with",
-        "that",
-        "this",
-        "from",
-        "use",
-        "using",
+    const PREF_FILLER: &[&str] = &[
         "prefer",
         "preference",
         "always",
         "never",
         "dont",
-        "not",
         "decided",
         "strictly",
         "convention",
-        "our",
-        "your",
-        "their",
-        "have",
-        "has",
-        "was",
-        "were",
-        "are",
-        "will",
-        "should",
         "must",
-        "only",
         "zero",
         "over",
         "instead",
         "without",
-        "when",
-        "where",
-        "what",
-        "which",
-        "into",
-        "about",
         "all",
         "any",
         "every",
@@ -880,12 +853,14 @@ fn extract_idf_topic_slot(
         "code",
         "system",
     ];
+    let is_skip =
+        |w: &str| crate::retrieval::tokenizer::is_function_word(w) || PREF_FILLER.contains(&w);
 
     // 1. Live ontology canonicalization first (domain-agnostic!).
     if !store.ontology().is_empty() {
         for w in words {
             if w.len() >= 3
-                && !FILLER.contains(&w.as_str())
+                && !is_skip(w.as_str())
                 && let Some(canon) = store.ontology().canonicalize(w)
             {
                 return format!("preference_{canon}");
@@ -906,7 +881,7 @@ fn extract_idf_topic_slot(
     let n_f = (total_docs.max(1) as f64) + 1.0;
     let mut best_tok: Option<(&str, f64)> = None;
     for w in words {
-        if w.len() < 3 || FILLER.contains(&w.as_str()) || w.chars().all(|c| c.is_ascii_digit()) {
+        if w.len() < 3 || is_skip(w.as_str()) || w.chars().all(|c| c.is_ascii_digit()) {
             continue;
         }
         let doc_freq = df.get(w).copied().unwrap_or(0) as f64;

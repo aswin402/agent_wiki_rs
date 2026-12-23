@@ -377,17 +377,9 @@ pub fn detect_doc_code_drift(store: &HypergraphStore, cfg: DriftConfig) -> Drift
             let Some(doc) = store.node(doc_id) else {
                 continue;
             };
-            // Skip auto-generated changelog/benchmark/drift history docs to avoid historical symbol noise.
-            let title_low = doc.title.to_ascii_lowercase();
-            let loc_low = doc
-                .source_loc
-                .as_deref()
-                .map_or_default(str::to_ascii_lowercase);
-            if title_low.contains("changelog")
-                || loc_low.contains("changelog")
-                || title_low.contains("drift")
-                || loc_low.contains("benchmark_log")
-            {
+            // Skip structural historical archive/release logs (detected via OKF type, explicit
+            // tags, or >= 3 versioned/chronological release headings — not hardcoded filenames!).
+            if is_historical_archive_doc(doc) {
                 continue;
             }
             let doc_loc = doc.source_loc.clone().unwrap_or_else(|| doc.title.clone());
@@ -623,6 +615,57 @@ fn is_explicit_repo_source_ref(span: &str) -> bool {
         return false;
     }
     span.contains('/') && is_source_path(span)
+}
+
+/// Detects historical release logs, chronological operation logs, and archived benchmark tables
+/// structurally (explicit `okf_type` / tags OR >= 3 versioned/timestamped Markdown headings),
+/// avoiding fragile filename substring hardcoding.
+fn is_historical_archive_doc(doc: &crate::model::Node) -> bool {
+    if doc.okf_type.as_deref().is_some_and(|t| {
+        matches!(
+            t.to_ascii_lowercase().as_str(),
+            "changelog" | "log" | "archive" | "benchmark_log"
+        )
+    }) {
+        return true;
+    }
+    if doc.tags.iter().any(|t| {
+        matches!(
+            t.as_str(),
+            "changelog" | "archived" | "historical" | "drift_report"
+        )
+    }) {
+        return true;
+    }
+    // Structural heading density: >= 3 headings matching `## [x.y.z]`, `## v1 -> v2`, or `## [t=...]`.
+    let versioned_headings = doc
+        .content
+        .full
+        .lines()
+        .filter(|line| {
+            let t = line.trim();
+            if !t.starts_with("## ") && !t.starts_with("### ") {
+                return false;
+            }
+            let rest = t.trim_start_matches('#').trim();
+            (rest.starts_with('[')
+                && rest
+                    .chars()
+                    .nth(1)
+                    .is_some_and(|c| c.is_ascii_digit() || c == 't'))
+                || (rest.starts_with('v')
+                    && rest.chars().nth(1).is_some_and(|c| c.is_ascii_digit()))
+        })
+        .count();
+    if versioned_headings >= 3 {
+        return true;
+    }
+    // Whole-word fallback for short un-headed changelog/drift-report docs.
+    crate::retrieval::tokenizer::has_whole_word(&doc.title, "changelog")
+        || doc.source_loc.as_deref().is_some_and(|loc| {
+            crate::retrieval::tokenizer::has_whole_word(loc, "changelog")
+                || crate::retrieval::tokenizer::has_whole_word(loc, "benchmark_log")
+        })
 }
 
 fn extract_boundary_identifier(title: &str) -> String {

@@ -1,4 +1,4 @@
-//! CLI runner for the 47-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 48-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v0.24.0 (Supermemory+QAnything+Memorilla)",
+        "AgentWiki v0.25.0 (Algorithmic Purification v2)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 47-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 48-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -921,5 +921,23 @@ fn main() {
         t47.memorilla_k_slot_bridge_and_export_ok,
         t47.memorilla_compression_ratio,
         t47.proxy_memory_router_and_persistence_ok
+    );
+
+    let t48 = &summary.track48_v0250_algorithmic_purification_v2;
+    println!();
+    println!(
+        "=== Track 48: v0.25.0 Algorithmic Purification v2 (Zero Substring Bugs, Compositional Security & Store-Grounded Routing) ==="
+    );
+    println!(
+        "  Whole-Word Trust+Polarity:  {} | Compositional FARMA+MIND Paraphrase: {}",
+        t48.whole_word_trust_and_polarity_ok, t48.compositional_farma_and_mind_paraphrase_ok
+    );
+    println!(
+        "  Domain-Agnostic Kumiho/Str: {} | Store-Grounded PPR/ReWOO/DRIFT:      {}",
+        t48.domain_agnostic_prospective_and_structural_ok, t48.store_grounded_ppr_rewoo_drift_ok
+    );
+    println!(
+        "  Ontology-First+Stopwords:   {}",
+        t48.ontology_first_synonym_and_central_stopwords_ok
     );
 }

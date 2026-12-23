@@ -6127,6 +6127,6 @@ fn print_usage() {
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
            mcp [--profile core|dev|full]                             Run stdio MCP JSON-RPC 2.0 server (12 Core / 24 Dev / 130 Full tools + lazy wiki_dispatch)\n\n\
-         Run `forge run --release --bin agent-wiki-bench` for the 47-track benchmark suite."
+         Run `forge run --release --bin agent-wiki-bench` for the 48-track benchmark suite."
     );
 }

@@ -3,12 +3,193 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 const STOPWORDS: &[&str] = &[
-    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "has", "have", "how", "in",
-    "into", "is", "it", "its", "of", "on", "or", "that", "the", "their", "this", "to", "was",
-    "were", "what", "when", "where", "which", "who", "why", "with", "we", "you", "your", "our",
-    "can", "could", "should", "would", "do", "does", "did", "will", "not", "no", "if", "then",
-    "than", "about", "after", "before", "using", "use", "via",
+    "a", "an", "and", "are", "as", "at", "be", "been", "by", "for", "from", "had", "has", "have",
+    "how", "in", "into", "is", "it", "its", "of", "on", "or", "that", "the", "their", "them",
+    "there", "these", "they", "this", "those", "to", "was", "were", "what", "when", "where",
+    "which", "who", "whom", "why", "with", "we", "you", "your", "our", "my", "me", "can", "could",
+    "should", "would", "do", "does", "did", "will", "not", "no", "if", "then", "than", "about",
+    "after", "before", "using", "use", "via", "also", "just", "only", "please", "tell",
 ];
+
+/// Returns `true` if `word` (expected lowercase) is a closed-class function word.
+///
+/// Centralized single source of truth shared across retrieval, FAQ matching, query rewriting,
+/// `Memorilla`, `MeMo`, `Model2Vec`, `SemanticCatalog`, and `SkillFactory`. Domain-specific hub
+/// suppression should always layer dynamic corpus IDF (`CorpusProfile::hub_stopwords`) on top!
+#[must_use]
+pub fn is_function_word(word: &str) -> bool {
+    let w = word.trim();
+    w.len() < 2 || STOPWORDS.contains(&w)
+}
+
+/// Splits `text` into lowercase alphanumeric whole words WITHOUT stemming or stopword removal.
+/// Preserves exact closed-class tokens (`not`, `never`, `must`, `test`, `before`, `after`) for
+/// whole-word boundary matching, negation analysis, and compositional window scoring.
+#[must_use]
+pub fn tokenize_raw_words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '\'')
+        .filter_map(|w| {
+            let clean = w.trim_matches('\'');
+            if clean.is_empty() {
+                None
+            } else {
+                Some(clean.to_ascii_lowercase())
+            }
+        })
+        .collect()
+}
+
+/// Returns `true` when `target` appears as a complete whole word (never a substring inside another
+/// identifier/word — e.g. `"test"` matches `"verified_test"` or `"test runner"`, NEVER `"protester"`
+/// or `"latest"`).
+#[must_use]
+pub fn has_whole_word(text: &str, target: &str) -> bool {
+    let t = target.trim().to_ascii_lowercase();
+    if t.is_empty() {
+        return false;
+    }
+    text.split(|c: char| !c.is_alphanumeric())
+        .any(|w| w.eq_ignore_ascii_case(&t))
+}
+
+/// Returns `true` when any token matching a stem/prefix in `set_a` co-occurs within `<= window`
+/// token positions of a distinct token matching `set_b`.
+///
+/// Used by compositional security and intent analyzers (`FARMA`, `MIND`, polarity) to resist
+/// trivial paraphrasing without brittle exact-phrase `.contains()` tables.
+#[must_use]
+pub fn has_token_window_cooccurrence(
+    raw_words: &[String],
+    set_a: &[&str],
+    set_b: &[&str],
+    window: usize,
+) -> bool {
+    let matches_any = |tok: &str, stems: &[&str]| -> bool {
+        stems.iter().any(|&s| {
+            tok == s
+                || (s.len() >= 4
+                    && tok.starts_with(s)
+                    && tok.len() <= s.len() + 5
+                    && tok.as_bytes()[s.len()..]
+                        .iter()
+                        .all(u8::is_ascii_alphabetic))
+        })
+    };
+    let mut pos_a: Vec<usize> = Vec::new();
+    let mut pos_b: Vec<usize> = Vec::new();
+    for (i, w) in raw_words.iter().enumerate() {
+        if matches_any(w, set_a) {
+            pos_a.push(i);
+        }
+        if matches_any(w, set_b) {
+            pos_b.push(i);
+        }
+    }
+    for &ia in &pos_a {
+        for &ib in &pos_b {
+            if ia != ib && ia.abs_diff(ib) <= window {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Shared whole-token linguistic polarity & normative modality flags (`analyze_text_polarity`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TextPolarity {
+    /// Explicit negation or prohibition (`never`, `not`, `don't`, `disabled`, `forbidden`, `prohibited`).
+    pub has_negation: bool,
+    /// Normative obligation/requirement (`must`, `always`, `require`, `verify`, `enforce`, `should`, `prefer`).
+    pub has_normative: bool,
+    /// Risk/pitfall/failure signal (`never`, `avoid`, `pitfall`, `regression`, `failure`, `deadlock`, `warning`, `forbid`).
+    pub has_pitfall: bool,
+}
+
+/// Computes whole-token boundary polarity/modality flags without substring false positives
+/// (e.g. `"mustard"` will NOT trigger `has_normative`, `"nevertheless"` will NOT trigger `has_negation`).
+#[must_use]
+pub fn analyze_text_polarity(text: &str) -> TextPolarity {
+    let words = tokenize_raw_words(text);
+    let mut out = TextPolarity::default();
+    for (i, w) in words.iter().enumerate() {
+        let s = w.as_str();
+        let next = words.get(i + 1).map(String::as_str);
+        if matches!(
+            s,
+            "never"
+                | "no"
+                | "not"
+                | "don't"
+                | "dont"
+                | "cannot"
+                | "can't"
+                | "cant"
+                | "won't"
+                | "wont"
+                | "shouldn't"
+                | "mustn't"
+                | "disabled"
+                | "disable"
+                | "forbidden"
+                | "forbid"
+                | "prohibited"
+                | "prohibit"
+                | "false"
+                | "none"
+        ) || (matches!(s, "do" | "must" | "should") && next == Some("not"))
+        {
+            out.has_negation = true;
+        }
+        if matches!(
+            s,
+            "must"
+                | "always"
+                | "require"
+                | "required"
+                | "requires"
+                | "verify"
+                | "verified"
+                | "enforce"
+                | "enforced"
+                | "enforces"
+                | "prefer"
+                | "preferred"
+                | "prefers"
+                | "should"
+                | "mandatory"
+                | "forbid"
+                | "forbidden"
+        ) {
+            out.has_normative = true;
+        }
+        if matches!(
+            s,
+            "never"
+                | "avoid"
+                | "pitfall"
+                | "pitfalls"
+                | "regression"
+                | "regressions"
+                | "failure"
+                | "failures"
+                | "deadlock"
+                | "deadlocks"
+                | "warning"
+                | "warnings"
+                | "forbid"
+                | "forbidden"
+                | "corrupt"
+                | "corruption"
+                | "panic"
+                | "crash"
+        ) || (matches!(s, "do" | "must") && next == Some("not"))
+        {
+            out.has_pitfall = true;
+        }
+    }
+    out
+}
 
 /// Streams normalized, lightly stemmed lowercase terms to `f` using a single reusable scratch
 /// buffer (zero per-token heap allocations), matching [`tokenize`] bit-for-bit.
@@ -178,5 +359,20 @@ mod tests {
         let b = char_trigram_weights("postgres pooling timeouts");
         let c = char_trigram_weights("frontend css button color");
         assert!(sparse_cosine(&a, &b) > sparse_cosine(&a, &c) + 0.25);
+    }
+
+    #[test]
+    fn whole_word_and_polarity_reject_substring_false_positives() {
+        assert!(has_whole_word("verified_test_runner", "test"));
+        assert!(!has_whole_word("protester latest_bot contestant", "test"));
+
+        let p_false = analyze_text_polarity("Nevertheless we bought mustard sauce.");
+        assert!(!p_false.has_negation);
+        assert!(!p_false.has_normative);
+
+        let p_true = analyze_text_polarity("Must verify schemas and never skip migrations.");
+        assert!(p_true.has_negation);
+        assert!(p_true.has_normative);
+        assert!(p_true.has_pitfall);
     }
 }

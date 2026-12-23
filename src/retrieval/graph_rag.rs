@@ -451,7 +451,35 @@ pub fn run_graph_rag(
             cfg.community,
         );
         let (dispersion, matched_comms) = hier.query_dispersion_entropy(&q_toks);
-        if matched_comms >= 3 && dispersion >= 0.78 {
+        // Also check graph-topological multi-entity cross-community spanning: if the query names
+        // >= 2 active Entity/WikiPage titles belonging to >= 2 distinct communities, engage DRIFT
+        // purely from graph topology (zero hardcoded English comparison keywords required!).
+        let mut matched_entity_comms: BTreeSet<u64> = BTreeSet::new();
+        let mut matched_entities = 0_usize;
+        let q_low = query.to_ascii_lowercase();
+        for node in store.nodes() {
+            if node.status != NodeStatus::Active
+                || !matches!(
+                    node.kind,
+                    crate::model::NodeKind::Entity | crate::model::NodeKind::WikiPage
+                )
+            {
+                continue;
+            }
+            let title_low = node.title.trim().to_ascii_lowercase();
+            if title_low.len() >= 4
+                && title_low.split_whitespace().count() <= 3
+                && crate::retrieval::tokenizer::has_whole_word(&q_low, &title_low)
+            {
+                matched_entities += 1;
+                if let Some(cid) = node.community_id {
+                    matched_entity_comms.insert(cid);
+                }
+            }
+        }
+        if matched_entities >= 2 && matched_entity_comms.len() >= 2 {
+            mode_used = GraphRagMode::Drift;
+        } else if matched_comms >= 3 && dispersion >= 0.78 {
             mode_used = GraphRagMode::Dual;
         }
     }

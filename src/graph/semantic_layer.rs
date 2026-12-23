@@ -1891,22 +1891,9 @@ fn contains_word_boundary(haystack: &str, needle: &str) -> bool {
 }
 
 fn extract_query_concept_probes(query: &str) -> Vec<String> {
-    const STOP: &[&str] = &[
-        "what",
-        "is",
-        "the",
-        "of",
-        "for",
-        "by",
+    const SQL_FILLER: &[&str] = &[
         "per",
-        "in",
-        "on",
-        "to",
-        "from",
-        "and",
-        "or",
         "show",
-        "me",
         "get",
         "list",
         "compute",
@@ -1915,13 +1902,9 @@ fn extract_query_concept_probes(query: &str) -> Vec<String> {
         "average",
         "sum",
         "count",
-        "with",
-        "where",
-        "how",
         "many",
         "much",
         "all",
-        "our",
         "last",
         "month",
         "year",
@@ -1938,7 +1921,11 @@ fn extract_query_concept_probes(query: &str) -> Vec<String> {
     ];
     let mut out = Vec::new();
     for tok in tokenize(query) {
-        if tok.len() >= 3 && !STOP.contains(&tok.as_str()) && !out.contains(&tok) {
+        if tok.len() >= 3
+            && !crate::retrieval::tokenizer::is_function_word(&tok)
+            && !SQL_FILLER.contains(&tok.as_str())
+            && !out.contains(&tok)
+        {
             out.push(tok);
         }
     }

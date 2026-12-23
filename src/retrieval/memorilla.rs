@@ -303,7 +303,7 @@ pub fn compress_to_semantic_slots(
     );
     let q_tokens: Vec<String> = tokenize(q_trimmed)
         .into_iter()
-        .filter(|t| t.len() >= 2 && !is_query_stopword(t))
+        .filter(|t| t.len() >= 2 && !crate::retrieval::tokenizer::is_function_word(t))
         .collect();
     let q_idf_weights: Vec<(String, f64)> = q_tokens
         .iter()
@@ -820,37 +820,6 @@ fn orthogonalize_against(v: &[f64], basis: &[Vec<f64>], strength: f64) -> Vec<f6
         }
     }
     l2_normalize(out)
-}
-
-fn is_query_stopword(t: &str) -> bool {
-    matches!(
-        t,
-        "a" | "an"
-            | "the"
-            | "is"
-            | "are"
-            | "was"
-            | "were"
-            | "to"
-            | "of"
-            | "in"
-            | "on"
-            | "for"
-            | "with"
-            | "how"
-            | "what"
-            | "why"
-            | "when"
-            | "where"
-            | "which"
-            | "does"
-            | "do"
-            | "did"
-            | "and"
-            | "or"
-            | "from"
-            | "into"
-    )
 }
 
 #[cfg(test)]

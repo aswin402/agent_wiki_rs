@@ -731,17 +731,17 @@ fn extract_user_correction(msg: &str) -> Option<String> {
 /// 4. **Corpus-IDF Highest-Specificity Noun Fallback:** Picks the rarest, highest-IDF domain term
 ///    rather than grabbing an arbitrary first word.
 fn infer_preference_slot(store: &HypergraphStore, text: &str) -> String {
-    const FILLER: &[&str] = &[
-        "always", "never", "dont", "instead", "prefer", "actually", "please", "switched",
-        "migrated", "moved", "replaced", "forgot", "skipped", "should", "wrong", "from", "with",
-        "that", "this", "use", "using", "run", "keep", "write", "the", "and", "for", "not", "our",
-        "your", "when", "into", "over", "only", "make", "sure",
+    const CORRECTION_FILLER: &[&str] = &[
+        "always", "never", "dont", "instead", "prefer", "actually", "switched", "migrated",
+        "moved", "replaced", "forgot", "skipped", "wrong", "run", "keep", "write", "over", "make",
+        "sure",
     ];
     const SLOT_PROTOTYPES: &[(&str, &[&str])] = &[
         (
             "tooling::package_manager",
             &[
-                "bun", "npm", "pnpm", "yarn", "cargo", "uv", "pip", "poetry", "conda", "brew",
+                "bun", "npm", "pnpm", "yarn", "cargo", "forge", "uv", "pip", "poetry", "conda",
+                "brew",
             ],
         ),
         (
@@ -896,6 +896,9 @@ fn infer_preference_slot(store: &HypergraphStore, text: &str) -> String {
         ),
     ];
 
+    let is_filler = |w: &str| {
+        crate::retrieval::tokenizer::is_function_word(w) || CORRECTION_FILLER.contains(&w)
+    };
     let low = text.to_ascii_lowercase();
     let words_vec: Vec<&str> = low
         .split(|c: char| !c.is_alphanumeric() && c != '_')
@@ -907,7 +910,7 @@ fn infer_preference_slot(store: &HypergraphStore, text: &str) -> String {
     if !store.ontology().is_empty() {
         for &w in &words_vec {
             if w.len() >= 3
-                && !FILLER.contains(&w)
+                && !is_filler(w)
                 && let Some(canon) = store.ontology().canonicalize(w)
             {
                 if let Some(ty) = store.ontology().types.get(&canon)
@@ -930,12 +933,12 @@ fn infer_preference_slot(store: &HypergraphStore, text: &str) -> String {
         let e_low = format!("{} {}", entry.slot, entry.statement).to_ascii_lowercase();
         let e_words: BTreeSet<&str> = e_low
             .split(|c: char| !c.is_alphanumeric() && c != '_')
-            .filter(|w| w.len() >= 3 && !FILLER.contains(w))
+            .filter(|w| w.len() >= 3 && !is_filler(w))
             .collect();
         let q_clean: BTreeSet<&str> = words
             .iter()
             .copied()
-            .filter(|w| w.len() >= 3 && !FILLER.contains(w))
+            .filter(|w| w.len() >= 3 && !is_filler(w))
             .collect();
         let jaccard = if q_clean.is_empty() || e_words.is_empty() {
             0.0
@@ -970,7 +973,7 @@ fn infer_preference_slot(store: &HypergraphStore, text: &str) -> String {
     let total_nodes = (store.node_count().max(1) as f64) + 1.0;
     let mut best_idf_word: Option<(&str, f64)> = None;
     for &w in &words_vec {
-        if w.len() < 3 || FILLER.contains(&w) || w.chars().all(|c| c.is_ascii_digit()) {
+        if w.len() < 3 || is_filler(w) || w.chars().all(|c| c.is_ascii_digit()) {
             continue;
         }
         let mut df = 0_usize;

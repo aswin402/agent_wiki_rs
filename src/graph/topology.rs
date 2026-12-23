@@ -489,16 +489,18 @@ pub fn detect_design_patterns(
         if node.status != NodeStatus::Active {
             continue;
         }
-        let low_title = node.title.to_ascii_lowercase();
         let low_body = node.content.full.to_ascii_lowercase();
 
         if node.tags.iter().any(|t| t == "code") {
             let is_mod = node.title.starts_with("Module ");
+            let title_ident_words: Vec<String> = crate::retrieval::tokenizer::tokenize(&node.title);
+            let title_has_ident = |w: &str| title_ident_words.iter().any(|t| t == w);
             let with_count = low_body.matches("fn with_").count()
                 + low_body.matches("def with_").count()
                 + low_body.matches(".with_").count()
                 + low_body.matches("fn set_").count();
-            if (with_count >= 3 || low_title.contains("builder") || low_title.contains("draft"))
+            if (with_count >= 3
+                || (with_count >= 1 && (title_has_ident("builder") || title_has_ident("draft"))))
                 && seen.insert(("Builder", node.id))
             {
                 findings.push(DesignPatternFinding {
@@ -512,7 +514,8 @@ pub fn detect_design_patterns(
                 });
             }
 
-            // Structural Repository/Store: CRUD method triad + caller fan-in OR explicit store node.
+            // Structural Repository/Store: CRUD/persistence method signature + caller fan-in
+            // (never classifies an uncalled struct by name alone!).
             let crud_ops = [
                 "fn get",
                 "fn insert",
@@ -521,14 +524,17 @@ pub fn detect_design_patterns(
                 "fn delete",
                 "fn query",
                 "fn upsert",
+                "fn append_",
+                "fn put",
+                "fn write_",
             ]
             .iter()
             .filter(|pat| low_body.contains(*pat))
             .count();
             let in_deg = caller_in_degree.get(&node.id).copied().unwrap_or(0);
-            if ((crud_ops >= 2 && in_deg >= 1)
-                || ((low_title.contains("store") || low_title.contains("repository"))
-                    && !low_title.contains("restore")))
+            let is_store_named = (title_has_ident("store") || title_has_ident("repository"))
+                && !title_has_ident("restore");
+            if ((crud_ops >= 2 && in_deg >= 1) || (crud_ops >= 1 && in_deg >= 1 && is_store_named))
                 && seen.insert(("Repository/Store", node.id))
             {
                 findings.push(DesignPatternFinding {
@@ -542,13 +548,18 @@ pub fn detect_design_patterns(
                 });
             }
 
-            // Structural Adapter: module bridging an external Boundary node and internal logic.
+            // Structural Adapter: module bridging an external Boundary node and internal logic,
+            // OR a type implementing an interface trait via `CodeExtends`!
             let is_boundary_bridge = is_mod && touches_boundary.contains(&node.id);
-            if (is_boundary_bridge
-                || (is_mod
-                    && (low_title.contains("adapter")
-                        || low_title.contains("mcp")
-                        || low_title.contains("http"))))
+            let implements_interface = store.incident_edges(node.id).iter().any(|&eid| {
+                store.edge(eid).is_some_and(|e| {
+                    e.kind == EdgeKind::CodeExtends
+                        && e.participants
+                            .iter()
+                            .any(|p| p.node == node.id && p.role == ParticipantRole::Subject)
+                })
+            });
+            if (is_boundary_bridge || (implements_interface && title_has_ident("adapter")))
                 && seen.insert(("Adapter", node.id))
             {
                 findings.push(DesignPatternFinding {
@@ -558,20 +569,20 @@ pub fn detect_design_patterns(
                     evidence: if is_boundary_bridge {
                         "Graph-verified external boundary bridge module".to_string()
                     } else {
-                        "External protocol / boundary adapter module".to_string()
+                        "Trait-implementing protocol adapter (`CodeExtends`)".to_string()
                     },
-                    confidence: if is_boundary_bridge { 0.90 } else { 0.82 },
+                    confidence: if is_boundary_bridge { 0.90 } else { 0.86 },
                 });
             }
 
-            // Structural Observer/Hook: event-callback handler triad (`on_*`/`hook_*`) or cross-subsystem dispatcher.
+            // Structural Observer/Hook: event-callback handler triad (`on_*`/`hook_*`/`handle_*`)
+            // or cross-subsystem event dispatcher (never name-only!).
             let hook_methods = low_body.matches("fn on_").count()
                 + low_body.matches("fn hook_").count()
                 + low_body.matches("fn handle_").count();
             let cross_subs = cross_sub_targets.get(&node.id).map_or(0, BTreeSet::len);
             if is_mod
-                && (hook_methods >= 2
-                    || (low_title.contains("hook") || low_title.contains("observer")))
+                && (hook_methods >= 2 || (hook_methods >= 1 && cross_subs >= 1))
                 && seen.insert(("Observer/Hook", node.id))
             {
                 findings.push(DesignPatternFinding {
@@ -585,11 +596,13 @@ pub fn detect_design_patterns(
                 });
             }
 
-            // Structural Factory: >= 2 typed constructor methods (`create_*`/`make_*`/`from_*`) or Factory title.
+            // Structural Factory: >= 2 typed constructor methods (`create_*`/`make_*`/`from_*`)
+            // or >= 1 constructor method paired with Factory type role.
             let ctor_ops = low_body.matches("fn create_").count()
                 + low_body.matches("fn make_").count()
                 + low_body.matches("fn from_").count();
-            if (ctor_ops >= 2 || low_title.contains("factory")) && seen.insert(("Factory", node.id))
+            if (ctor_ops >= 2 || (ctor_ops >= 1 && title_has_ident("factory")))
+                && seen.insert(("Factory", node.id))
             {
                 findings.push(DesignPatternFinding {
                     pattern: "Factory",

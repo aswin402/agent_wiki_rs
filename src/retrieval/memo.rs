@@ -501,14 +501,12 @@ fn split_case_insensitive(text: &str, needle_lower: &str) -> Vec<String> {
 }
 
 fn extract_query_anchors(query: &str) -> Vec<String> {
-    const STOP: &[&str] = &[
-        "what", "where", "when", "which", "who", "how", "why", "does", "did", "the", "and", "for",
-        "with", "from", "that", "this", "into", "about", "between", "under", "after", "before",
-        "are", "was", "were", "can", "will", "should",
-    ];
     let mut uniq = BTreeSet::new();
     for tok in tokenize(query) {
-        if tok.len() >= 3 && !STOP.contains(&tok.as_str()) {
+        if tok.len() >= 3
+            && !crate::retrieval::tokenizer::is_function_word(&tok)
+            && !matches!(tok.as_str(), "between" | "under")
+        {
             uniq.insert(tok);
         }
     }

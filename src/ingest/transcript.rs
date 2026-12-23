@@ -572,19 +572,23 @@ fn parse_transcript_line(line: &str, fallback_ts: u64) -> (u64, String, String) 
 }
 
 fn infer_trust(speaker: &str, text: &str) -> SourceTrust {
-    let sp = speaker.to_ascii_lowercase();
-    let tx = text.to_ascii_lowercase();
-    if sp.contains("verified") || sp.contains("test") || tx.contains("verified test") {
+    use crate::retrieval::tokenizer::{has_whole_word, tokenize_raw_words};
+
+    let sp_has = |tok: &str| has_whole_word(speaker, tok);
+    let tx_words = tokenize_raw_words(text);
+    let tx_has_bigram = |a: &str, b: &str| tx_words.windows(2).any(|w| w[0] == a && w[1] == b);
+
+    if sp_has("verified") || sp_has("test") || sp_has("ci") || tx_has_bigram("verified", "test") {
         SourceTrust::VerifiedTest
-    } else if sp.contains("rumor")
-        || sp.contains("unverified")
-        || tx.starts_with("maybe ")
-        || tx.contains("unverified guess")
+    } else if sp_has("rumor")
+        || sp_has("unverified")
+        || tx_words.first().is_some_and(|w| w == "maybe")
+        || tx_has_bigram("unverified", "guess")
     {
         SourceTrust::Unverified
-    } else if sp.contains("inferred") {
+    } else if sp_has("inferred") {
         SourceTrust::AgentInferred
-    } else if sp.contains("user") || sp.contains("spec") || sp.contains("human") {
+    } else if sp_has("user") || sp_has("spec") || sp_has("human") {
         SourceTrust::HumanSpec
     } else {
         SourceTrust::AgentObserved

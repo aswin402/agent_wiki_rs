@@ -669,36 +669,8 @@ fn link_pair(
 fn significant_tokens(text: &str) -> Vec<String> {
     tokenize(text)
         .into_iter()
-        .filter(|t| t.len() >= 3 && !is_common_stopword(t))
+        .filter(|t| t.len() >= 3 && !crate::retrieval::tokenizer::is_function_word(t))
         .collect()
-}
-
-fn is_common_stopword(w: &str) -> bool {
-    matches!(
-        w,
-        "the"
-            | "and"
-            | "for"
-            | "with"
-            | "that"
-            | "this"
-            | "from"
-            | "into"
-            | "when"
-            | "then"
-            | "are"
-            | "was"
-            | "were"
-            | "have"
-            | "has"
-            | "had"
-            | "not"
-            | "all"
-            | "can"
-            | "will"
-            | "use"
-            | "using"
-    )
 }
 
 fn split_sentences(body: &str) -> Vec<String> {
@@ -765,36 +737,15 @@ fn extract_numbers(s: &str) -> BTreeSet<String> {
 }
 
 fn has_negation(s: &str) -> bool {
-    let low = s.to_ascii_lowercase();
-    low.contains(" never ")
-        || low.contains(" must not ")
-        || low.contains(" do not ")
-        || low.contains(" don't ")
-        || low.contains(" disabled")
-        || low.contains(" forbidden")
-        || low.starts_with("never ")
-        || low.starts_with("do not ")
+    crate::retrieval::tokenizer::analyze_text_polarity(s).has_negation
 }
 
-fn has_normative_cue(low: &str) -> bool {
-    low.contains("must")
-        || low.contains("always")
-        || low.contains("require")
-        || low.contains("verify")
-        || low.contains("enforce")
-        || low.contains("prefer")
-        || low.contains("should")
+fn has_normative_cue(s: &str) -> bool {
+    crate::retrieval::tokenizer::analyze_text_polarity(s).has_normative
 }
 
-fn has_pitfall_cue(low: &str) -> bool {
-    low.contains("never")
-        || low.contains("avoid")
-        || low.contains("pitfall")
-        || low.contains("do not")
-        || low.contains("regression")
-        || low.contains("failure")
-        || low.contains("deadlock")
-        || low.contains("warning")
+fn has_pitfall_cue(s: &str) -> bool {
+    crate::retrieval::tokenizer::analyze_text_polarity(s).has_pitfall
 }
 
 fn first_substantive_line(body: &str, max_chars: usize) -> String {

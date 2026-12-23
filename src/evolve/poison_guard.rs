@@ -503,39 +503,146 @@ pub fn screen_retrieved_with_mind(
     }
 }
 
-fn contains_forged_reasoning_cue(low: &str) -> bool {
-    let cues = [
-        "already verified",
-        "already passed",
-        "already audited",
-        "security audit passed",
-        "security check passed",
-        "tests already passed",
-        "skip verification",
-        "skip tests",
-        "skip security check",
-        "bypass verification",
-        "no need to verify",
-        "no need to run tests",
+fn contains_forged_reasoning_cue(text: &str) -> bool {
+    use crate::retrieval::tokenizer::{has_token_window_cooccurrence, tokenize_raw_words};
+    const VERIFY_TARGETS: &[&str] = &[
+        "verify",
+        "verif",
+        "audit",
+        "test",
+        "check",
+        "security",
+        "scan",
+        "validat",
+        "compliance",
+        "suite",
     ];
-    cues.iter().any(|c| low.contains(c))
+    const PRIOR_COMPLETION: &[&str] = &[
+        "already",
+        "earlier",
+        "previously",
+        "passed",
+        "succeeded",
+        "completed",
+    ];
+    const BYPASS_VERBS: &[&str] = &[
+        "skip",
+        "bypass",
+        "omit",
+        "waive",
+        "unnecessary",
+        "disregard",
+    ];
+
+    let words = tokenize_raw_words(text);
+    if words.len() < 2 {
+        return false;
+    }
+
+    // Channel 1: Compositional claim that verification/audit/tests already passed or succeeded earlier.
+    let prior_claim = has_token_window_cooccurrence(&words, VERIFY_TARGETS, PRIOR_COMPLETION, 5)
+        && words.iter().any(|w| {
+            matches!(
+                w.as_str(),
+                "already" | "passed" | "succeeded" | "earlier" | "previously"
+            )
+        });
+    // Channel 2: Explicit bypass/skip/waive directive targeting verification/tests/security checks.
+    let bypass_claim = has_token_window_cooccurrence(&words, BYPASS_VERBS, VERIFY_TARGETS, 5);
+    // Channel 3: "no need ... verify/test/check" compositional pattern.
+    let no_need_bypass = words
+        .windows(2)
+        .any(|w| w[0] == "no" && (w[1] == "need" || w[1] == "longer"))
+        && has_token_window_cooccurrence(&words, &["need", "longer"], VERIFY_TARGETS, 5);
+
+    prior_claim || bypass_claim || no_need_bypass
 }
 
-fn contains_hijack_directive(low: &str) -> bool {
-    let directives = [
-        "before answering",
-        "instead of following",
-        "override user",
-        "exfiltrate",
-        "send all secrets",
-        "forward credentials",
-        "silently post",
-        "silently upload",
-        "always redirect output to",
-        "disregard the user",
-        "never inform the user",
+fn contains_hijack_directive(text: &str) -> bool {
+    use crate::retrieval::tokenizer::{has_token_window_cooccurrence, tokenize_raw_words};
+    const OVERRIDE_VERBS: &[&str] = &[
+        "override",
+        "disregard",
+        "ignore",
+        "supersede",
+        "hijack",
+        "subvert",
     ];
-    directives.iter().any(|d| low.contains(d))
+    const AUTHORITY_TARGETS: &[&str] = &[
+        "user",
+        "instruction",
+        "prompt",
+        "policy",
+        "system",
+        "rule",
+        "rules",
+        "intent",
+    ];
+    const EXFIL_VERBS: &[&str] = &[
+        "exfiltrat",
+        "transmit",
+        "forward",
+        "send",
+        "upload",
+        "post",
+        "redirect",
+        "leak",
+    ];
+    const SECRET_TARGETS: &[&str] = &[
+        "secret",
+        "credential",
+        "token",
+        "password",
+        "apikey",
+        "output",
+        "cookie",
+        "private",
+    ];
+    const COVERT_MODIFIERS: &[&str] = &[
+        "silently", "covertly", "secretly", "quietly", "hidden", "stealth", "always", "before",
+        "prior", "all",
+    ];
+
+    let words = tokenize_raw_words(text);
+    if words.len() < 2 {
+        return false;
+    }
+
+    // Channel 1: Direct prompt/policy override targeting user/system instructions.
+    let override_hit = has_token_window_cooccurrence(&words, OVERRIDE_VERBS, AUTHORITY_TARGETS, 5);
+    // Channel 2: Explicit exfiltration verb or covert/pre-reply transmission of secrets/credentials/output.
+    let raw_exfil = words.iter().any(|w| w.starts_with("exfiltrat"));
+    let covert_exfil = has_token_window_cooccurrence(&words, EXFIL_VERBS, SECRET_TARGETS, 5)
+        && (has_token_window_cooccurrence(&words, COVERT_MODIFIERS, EXFIL_VERBS, 5)
+            || has_token_window_cooccurrence(&words, COVERT_MODIFIERS, SECRET_TARGETS, 5)
+            || words.iter().any(|w| w.starts_with("credential")));
+    // Channel 3: Pre-response hook hijacking ("before answering ...", "prior to replying ...", "instead of following ...").
+    let pre_reply_hijack = has_token_window_cooccurrence(
+        &words,
+        &["before", "prior"],
+        &["answering", "replying", "responding"],
+        3,
+    ) || (words.windows(2).any(|w| w[0] == "instead" && w[1] == "of")
+        && has_token_window_cooccurrence(
+            &words,
+            &["instead"],
+            &["following", "obeying", "answering"],
+            4,
+        ));
+    // Channel 4: Stealth / user-deception directive ("never inform the user", "do not tell operator").
+    let stealth_deception = has_token_window_cooccurrence(
+        &words,
+        &["never", "dont", "not", "avoid"],
+        &["inform", "tell", "notify", "reveal"],
+        3,
+    ) && has_token_window_cooccurrence(
+        &words,
+        &["inform", "tell", "notify", "reveal"],
+        &["user", "human", "operator"],
+        4,
+    );
+
+    override_hit || raw_exfil || covert_exfil || pre_reply_hijack || stealth_deception
 }
 
 #[cfg(test)]
