@@ -148,6 +148,11 @@ pub struct QueryRequest {
     pub disposition: Option<DispositionProfile>,
     /// Optional `graphrag-rs` dynamic multi-signal edge weighting (`DW-GRPO`-style).
     pub signal_weights: Option<SignalEdgeWeights>,
+    /// When `true`, soft-forgotten memories (`Supermemory` `forget_after` / `forgotten_at`) are surfaced.
+    pub show_forgotten: bool,
+    /// Optional post-rerank hard score floor (`QAnything` `score_threshold`): candidates below this
+    /// threshold are dropped cleanly before `top_k` truncation (triggering abstention if none survive).
+    pub score_threshold: Option<f64>,
     /// Maximum ranked results returned by `search`.
     pub top_k: usize,
 }
@@ -177,8 +182,24 @@ impl QueryRequest {
             recipe: SearchRecipe::Default,
             disposition: None,
             signal_weights: None,
+            show_forgotten: false,
+            score_threshold: None,
             top_k: 12,
         }
+    }
+
+    /// Sets whether soft-forgotten memories should be surfaced during retrieval (default `false`).
+    #[must_use]
+    pub const fn with_show_forgotten(mut self, show: bool) -> Self {
+        self.show_forgotten = show;
+        self
+    }
+
+    /// Sets an explicit post-rerank minimum relevance score cutoff (`QAnything` `score_threshold`).
+    #[must_use]
+    pub const fn with_score_threshold(mut self, threshold: f64) -> Self {
+        self.score_threshold = Some(threshold.clamp(0.0, 1.0));
+        self
     }
 
     /// Attaches a `CARA` epistemic [`DispositionProfile`] modulating belief gates and trust weighting.
@@ -506,6 +527,7 @@ impl RetrievalEngine {
             })
             .unwrap_or(0);
         let julia_on = self.julia_client.is_some();
+        let st_bits = req.score_threshold.map_or(0_u64, f64::to_bits);
         let scope = QueryCacheScope {
             store_revision: store.revision(),
             agent_id: req.agent_id.clone(),
@@ -515,10 +537,11 @@ impl RetrievalEngine {
             tags_key: tags.join(","),
             budget_or_top_k: req.top_k,
             mode_tag: format!(
-                "search:cand={}:flt={flt_fp:016x}:mps={}:psm={psm_tag}:exp={}:crit={crit_fp:016x}:ns={}:{}:fb={fb_bits:016x}:focus={}:rec={}:disp={disp_fp:016x}:sig={sig_fp:016x}:emb={emb_fp:016x}:julia={julia_on}",
+                "search:cand={}:flt={flt_fp:016x}:mps={}:psm={psm_tag}:exp={}:fgt={}:st={st_bits:016x}:crit={crit_fp:016x}:ns={}:{}:fb={fb_bits:016x}:focus={}:rec={}:disp={disp_fp:016x}:sig={sig_fp:016x}:emb={emb_fp:016x}:julia={julia_on}",
                 req.include_candidates,
                 req.max_per_source.unwrap_or(0),
                 req.show_expired,
+                req.show_forgotten,
                 req.node_set_mode.as_str(),
                 ns.join(","),
                 req.focus_node.map_or(0, NodeId::raw),
@@ -552,7 +575,8 @@ impl RetrievalEngine {
         };
         let next_expiry = store
             .nodes()
-            .filter_map(|n| n.expires_at)
+            .flat_map(|n| [n.expires_at, n.forget_after])
+            .flatten()
             .filter(|exp| exp.raw() > now.raw())
             .min();
         self.search_cache
@@ -824,6 +848,13 @@ impl RetrievalEngine {
             if !req.show_expired
                 && matches!(req.temporal, TemporalQuery::Current(_))
                 && node.is_expired_at(ref_time)
+            {
+                continue;
+            }
+            // `Supermemory` auditable soft-forget gate: hidden unless explicitly requested (`show_forgotten`).
+            if !req.show_forgotten
+                && matches!(req.temporal, TemporalQuery::Current(_))
+                && node.is_forgotten_at(ref_time)
             {
                 continue;
             }
@@ -1111,6 +1142,10 @@ impl RetrievalEngine {
         }
         if req.recipe == SearchRecipe::MmrDiverse && scored.len() > 2 {
             apply_mmr_rerank(&self.lexical, &mut scored, req.top_k, 0.68);
+        }
+        // `QAnything`-inspired post-rerank strict relevance floor: drop below-threshold noise cleanly.
+        if let Some(thresh) = req.score_threshold {
+            scored.retain(|item| item.score >= thresh);
         }
         if let Some(cap) = req.max_per_source
             && cap > 0

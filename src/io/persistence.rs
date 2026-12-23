@@ -23,7 +23,7 @@ use crate::model::{
     NodeDraft, NodeId, NodeKind, NodeStatus, OntologySchema, Opinion, Participant, ParticipantRole,
     SourceTrust, TeamRegistry, TierContent, Timestamp,
 };
-use crate::retrieval::CustomCategoryRegistry;
+use crate::retrieval::{CustomCategoryRegistry, FaqRegistry};
 
 /// Saves `store` (with empty manifest) to a deterministic JSON snapshot file.
 pub fn save_snapshot(store: &HypergraphStore, path: impl AsRef<Path>) -> Result<()> {
@@ -208,6 +208,15 @@ pub fn encode_full_snapshot_json(store: &HypergraphStore, manifest: &SyncManifes
             }
             if let Some(ref geo) = n.geo_location {
                 fields.push(("geo_location", geo.to_json()));
+            }
+            if let Some(fa) = n.forget_after {
+                fields.push(("forget_after", JsonValue::Number(fa.raw() as f64)));
+            }
+            if let Some(ref fr) = n.forget_reason {
+                fields.push(("forget_reason", JsonValue::String(fr.clone())));
+            }
+            if let Some(fat) = n.forgotten_at {
+                fields.push(("forgotten_at", JsonValue::Number(fat.raw() as f64)));
             }
             if let Some(ref c) = n.claim_key {
                 fields.push((
@@ -637,6 +646,9 @@ pub fn encode_snapshot_metadata_json(
     if !store.mental_models().is_empty() {
         root_fields.push(("mental_models", store.mental_models().to_json()));
     }
+    if !store.faqs().is_empty() {
+        root_fields.push(("faqs", store.faqs().to_json()));
+    }
     JsonValue::object(root_fields)
 }
 
@@ -890,6 +902,15 @@ pub fn decode_full_snapshot_json(root: &JsonValue) -> Result<(HypergraphStore, S
                 }
                 if let Some(geo_val) = item.field("geo_location") {
                     node.geo_location = GeoLocation::from_json(geo_val);
+                }
+                if let Some(fa) = item.field("forget_after").and_then(JsonValue::as_u64) {
+                    node.forget_after = Some(Timestamp(fa));
+                }
+                if let Some(fr) = item.field("forget_reason").and_then(JsonValue::as_str) {
+                    node.forget_reason = Some(fr.to_string());
+                }
+                if let Some(fat) = item.field("forgotten_at").and_then(JsonValue::as_u64) {
+                    node.forgotten_at = Some(Timestamp(fat));
                 }
             }
             id_map.insert(old_id, new_id);
@@ -1533,6 +1554,23 @@ pub fn decode_snapshot_metadata_json(
         }
     }
 
+    if let Some(faq_val) = root.field("faqs") {
+        let parsed = FaqRegistry::from_json(faq_val);
+        if !parsed.is_empty() {
+            let mut remapped = FaqRegistry::new();
+            for entry in parsed.entries() {
+                let mut e = entry.clone();
+                e.source_nodes = e
+                    .source_nodes
+                    .iter()
+                    .filter_map(|old| id_map.get(&old.raw()).copied())
+                    .collect();
+                remapped.upsert(e);
+            }
+            store.set_faqs(remapped);
+        }
+    }
+
     if let Some(JsonValue::Object(map)) = root.field("sync_manifest") {
         for (rel, val) in map {
             if let (Some(hash_hex), Some(old_nid)) = (
@@ -1624,6 +1662,8 @@ pub(crate) fn parse_edge_kind(s: &str) -> EdgeKind {
         "mentions_entity" => EdgeKind::MentionsEntity,
         "co_accessed" => EdgeKind::CoAccessed,
         "belongs_to_set" => EdgeKind::BelongsToSet,
+        "memory_extends" => EdgeKind::MemoryExtends,
+        "derives" => EdgeKind::Derives,
         _ => EdgeKind::WikiLink,
     }
 }
@@ -1704,6 +1744,15 @@ fn encode_node_record(n: &Node) -> JsonValue {
     }
     if let Some(ref geo) = n.geo_location {
         fields.push(("geo_location", geo.to_json()));
+    }
+    if let Some(fa) = n.forget_after {
+        fields.push(("forget_after", JsonValue::Number(fa.raw() as f64)));
+    }
+    if let Some(ref fr) = n.forget_reason {
+        fields.push(("forget_reason", JsonValue::String(fr.clone())));
+    }
+    if let Some(fat) = n.forgotten_at {
+        fields.push(("forgotten_at", JsonValue::Number(fat.raw() as f64)));
     }
     if let Some(ref c) = n.claim_key {
         fields.push((
@@ -1838,6 +1887,18 @@ fn decode_node_record(item: &JsonValue) -> Option<(NodeId, Node)> {
             .map_or(MemoryTier::LongTermL2, MemoryTier::parse_str),
         index_fields: extract_str_array(item.field("index_fields")),
         geo_location: item.field("geo_location").and_then(GeoLocation::from_json),
+        forget_after: item
+            .field("forget_after")
+            .and_then(JsonValue::as_u64)
+            .map(Timestamp),
+        forget_reason: item
+            .field("forget_reason")
+            .and_then(JsonValue::as_str)
+            .map(ToString::to_string),
+        forgotten_at: item
+            .field("forgotten_at")
+            .and_then(JsonValue::as_u64)
+            .map(Timestamp),
         version: item
             .field("version")
             .and_then(JsonValue::as_u64)

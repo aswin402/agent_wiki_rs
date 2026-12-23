@@ -6,6 +6,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.24.0] - 2026-12-23
+
+Major **Living Context Profiles, Direct-Hit FAQ / Multi-Turn Coreference & Fixed-$K$ Semantic Bottleneck Release (`Supermemory` Static/Dynamic Profiles, Graph Transitions, Soft-Forget & Transparent Memory Router Proxy, `QAnything` Verified FAQ Registry, Zero-LLM `query_rewrite` & `score_threshold`, and `Memorilla` Query-Conditioned $K$-Slot Orthogonal Cross-Attention)** — synthesizing the core breakthroughs from **`supermemoryai/supermemory`**, **`netease-youdao/QAnything`**, and **`snap-stanford/memorilla` (`arXiv:2610.21375`)** in 100% pure-`std` safe Rust (`0` external crates, `#![forbid(unsafe_code)]`, **181/181** tests, **47/47** benchmark tracks green, `AgentShield PASS 0 findings` on `2,304` nodes) while keeping MCP `--profile core` strictly at **12 tools** (`-91.8%` schema bytes vs `130`-tool Full!).
+
+### ✨ New `v0.24.0` Capabilities
+
+- **`Supermemory` Living Memory Graph Transitions, Auditable Soft-Forget & Dual `Static` vs `Dynamic` Profile (`src/model/edge.rs`, `src/model/node.rs`, `src/graph/belief_revision.rs`, `src/evolve/profile.rs`, CLI `extend`/`derive`/`forget`/`unforget`/`profile`, MCP `wiki_memory_transition`/`wiki_profile`, Web `/api/profile`):**
+  - Added **`EdgeKind::MemoryExtends`** (`extend_memory`) for non-destructive enrichment without superseding the target node, and **`EdgeKind::Derives`** (`derive_memory`) for inferred secondary conclusions with conservative Subjective Logic provenance discounting (`derived_prob < source_prob`).
+  - Added **Auditable Soft-Forget** (`forget_after`, `forget_reason`, `forgotten_at`, `soft_forget_node`, `schedule_forget_node`, `unforget_node`, `QueryRequest::show_forgotten`) with `immutable` lock protection, cache TTL auto-invalidation at `forget_after`, and full JSON + `.awbin` v2 bitmask persistence.
+  - Added **`StaticDynamicProfile`** (`build_static_dynamic_profile` & `sync_static_dynamic_blocks` into `wiki://blocks/profile_static` and `wiki://blocks/profile_dynamic`), partitioning durable identity/specs (`static`) from rolling short-term active focus (`dynamic`, exponential decay $e^{-\Delta t/\tau}$) with strict disjointness and zero forgotten-node leakage.
+- **`Supermemory` Transparent Memory-Injecting LLM Router Mode (`src/io/proxy.rs`, CLI `proxy --inject-memory [--capture-turns]`):**
+  - Upgraded the pure-`std` HTTP/1.1 LLM proxy (`process_proxy_request_with_wiki`, `serve_memory_router_proxy`, `GET /profile`) to automatically rewrite multi-turn follow-ups, place durable `[STATIC PROFILE]` inside the stable cached system prefix, inject `[DYNAMIC CONTEXT]` + direct-hit FAQ or packed memories into the live user turn (keeping historical turns byte-identical for KV caches!) before `CacheAligner` + `SmartCrusher`, and optionally capture `<private>`/credential-scrubbed user turns into `WorkingL1`.
+- **`QAnything` Direct-Hit `FaqRegistry`, Zero-LLM Conversation-Aware `query_rewrite` & Post-Rerank `score_threshold` (`src/retrieval/faq.rs`, `src/retrieval/query_rewrite.rs`, `src/retrieval/cognitive.rs`, CLI `faq`/`rewrite-query`/`search --min-score`, MCP `wiki_faq`/`wiki_query_rewrite`, Web `/api/faq`/`/api/rewrite-query`):**
+  - **First-Class Persisted `FaqRegistry` (`search_or_faq`, `harvest_faqs`):** Bypasses destructive chunking for curated/verified `(question, variants -> canonical_answer)` pairs with **`19.2 µs`** direct-hit short-circuit latency, strict numeric-token conflict guards (`port 8080` vs `port 8081` never collide), automatic recurring-episode harvesting, and lossless JSON + `.awbin` persistence.
+  - **Zero-LLM `rewrite_followup_query`:** Resolves pronouns (`it`, `its`, `they`, `their`, `that`), ordinals (`the first/second one`, `former/latter`), locatives (`in that file`, `there`), and elliptical fragments (`And maxmemory usage?`) against recent turns + corpus entities (`+33.3pp` top-1 recall lift in Track 47; self-contained queries untouched).
+  - **Post-Rerank `QueryRequest::score_threshold`:** Hard relevance floor dropping below-threshold noise cleanly before `top_k` truncation and triggering abstention when zero hits survive (cache-key isolated).
+- **`Memorilla`-Inspired (`arXiv:2610.21375`) Query-Conditioned Fixed-$K$ Orthogonal Semantic Bottleneck & `FactKG` Export (`src/retrieval/memorilla.rs`, CLI `memorilla-slots`/`memorilla-export`, MCP `wiki_memorilla`, Web `/api/memorilla-slots`):**
+  - Pure-`std` 2-stage cross-attention bottleneck combining **Modified Gram–Schmidt orthogonal slot probing**, **1-hop hypergraph bridge-frontier expansion**, and **temperature-scaled softmax attention** across the full eligible corpus — pulling in zero-keyword-overlap 2-hop bridge facts at **`7.93×`** compression in Track 47 (**`4.47×`** live on our `2,304`-node codebase!) plus deterministic `FactKG` JSONL embedding/verification export.
+
+### 📊 Verification, 47-Track Benchmark & Live Repo Dogfooding (`v0.24.0`)
+
+- **Track 47 (`v0.24.0`):** `Static/Dynamic Profile` `true` | `Extends/Derives/Soft-Forget` `true` | `QAnything FAQ Direct-Hit` `true` (**`19.2 µs`**) | `Rewrite (+33.3pp) & Threshold Gate` `true` | `Memorilla K-Slot Bridge` `true` (**`7.93×`** compression) | `Proxy Memory Router & .awbin` `true`.
+- **Live 2,304-Node Real-Repo Dogfooding:** `AgentShield PASS (0 findings)`, `rewrite-query` corpus-grounded (`conf=0.94`), `memorilla-slots` **`4.47×`** compression (`251` vs `1,123` top-$k$ tokens) with `2` zero-overlap hypergraph bridge hops, and live `StaticDynamicProfile` calibrated to separate durable `HumanSpec` docs from rolling `WorkingL1` focus without bulk code-symbol noise.
+- **MCP Zero Core Bloat:** `--profile core` strictly **12 tools** (**`-91.8%`** schema bytes vs `130`-tool Full), `--profile dev` **24 tools**, all 5 new `v0.24.0` tools discoverable on demand via `wiki_dispatch`.
+- **181/181** tests (`149` unit + `32` integration) and **47/47** benchmark tracks green, zero `clippy::pedantic` or `rustdoc` warnings.
+
+---
+
 ## [0.23.0] - 2026-12-23
 
 Major **Next-Generation Memory & Vectorless Tree Reasoning Release (`xMemory` Decouple→Aggregate + Uncertainty-Gated Retrieval, MIT `MeMo` 3-Turn Detective Interrogation + 5-Stage SFT Compiler, and `VectifyAI/PageIndex` v2)** — synthesizing the core breakthroughs from **`xMemory`** (`arXiv:2602.02007`), **MIT/NUS `MeMo`** (`arXiv:2605.15156`), and **`VectifyAI/PageIndex`** in 100% pure-`std` safe Rust (`0` external crates, `#![forbid(unsafe_code)]`, **176/176** tests, **46/46** benchmark tracks green, `AgentShield PASS 0 findings`) while holding MCP `--profile core` strictly at **12 tools** (`-91.4%` schema bytes vs `125`-tool Full!).

@@ -1007,7 +1007,34 @@ pub struct XMemoryMemoPageIndexV2V0230Summary {
     pub pageindex_v2_split_thin_toc_mcts_ok: bool,
 }
 
-/// Complete 46-track benchmark summary.
+/// Track 47 (`v0.24.0`): `Supermemory` (`Static`/`Dynamic` Always-On Profile, `MemoryExtends` /
+/// `Derives` Graph Transitions, Auditable Soft-Forget & Transparent Memory-Injecting LLM Router),
+/// `QAnything` (Direct-Hit `FaqRegistry` with Numeric Guard & Episode Harvest, Zero-LLM
+/// Conversation-Aware `query_rewrite`, Hard Post-Rerank `score_threshold`), and `Memorilla`
+/// (`arXiv:2610.21375` Query-Conditioned Fixed-$K$ Orthogonal Semantic Bottleneck & `FactKG` Export).
+#[derive(Debug, Clone)]
+pub struct SupermemoryQAnythingMemorillaV0240Summary {
+    /// Durable `Static` vs rolling `Dynamic` profile separation, disjointness, and Core Block sync verified.
+    pub static_dynamic_profile_disjoint_ok: bool,
+    /// `MemoryExtends`, `Derives` provenance discounting, soft-forget/schedule/unforget & immutable guard verified.
+    pub extends_derives_soft_forget_ok: bool,
+    /// Curated FAQ direct-hit, numeric conflict guard (`8080` vs `8081`), and episode harvest verified.
+    pub faq_direct_hit_numeric_guard_harvest_ok: bool,
+    /// Direct-hit FAQ short-circuit latency in microseconds.
+    pub faq_direct_hit_us: f64,
+    /// Multi-turn coreference/ordinal/ellipsis `query_rewrite` recall gain (percentage points) over raw follow-ups.
+    pub rewrite_recall_gain_pp: f64,
+    /// `query_rewrite` recall lift + post-rerank hard `score_threshold` noise elimination verified.
+    pub query_rewrite_and_threshold_ok: bool,
+    /// `Memorilla` $K$-slot bottleneck compression ratio vs equivalent raw top-$K$ L2 chunks.
+    pub memorilla_compression_ratio: f64,
+    /// `Memorilla` $K$-slot zero-keyword 2-hop bridge capture + `FactKG` JSONL export verified.
+    pub memorilla_k_slot_bridge_and_export_ok: bool,
+    /// Transparent `--inject-memory` proxy router (KV-safe prefix + live zone + `<private>` capture) & `.awbin`/JSON round-trip verified.
+    pub proxy_memory_router_and_persistence_ok: bool,
+}
+
+/// Complete 47-track benchmark summary.
 #[derive(Debug, Clone)]
 pub struct BenchmarkSummary {
     /// Track 1 rows.
@@ -1106,9 +1133,11 @@ pub struct BenchmarkSummary {
     pub track45_v0220_rag_anything_kotaemon_r2r_ragas: RagAnythingKotaemonR2rRagasV0220Summary,
     /// Track 46 `v0.23.0` `xMemory` Decouple->Aggregate & Uncertainty Gating, MIT `MeMo` 3-Turn Interrogation + 5-Stage SFT Export & `PageIndex` v2.
     pub track46_v0230_xmemory_memo_pageindex_v2: XMemoryMemoPageIndexV2V0230Summary,
+    /// Track 47 `v0.24.0` `Supermemory` Profiles/Transitions/Router + `QAnything` FAQ/QueryRewrite/Threshold + `Memorilla` $K$-Slot Bottleneck.
+    pub track47_v0240_supermemory_qanything_memorilla: SupermemoryQAnythingMemorillaV0240Summary,
 }
 
-/// Runs the entire 46-track benchmark suite comparing baselines against `AgentWiki`.
+/// Runs the entire 47-track benchmark suite comparing baselines against `AgentWiki`.
 #[must_use]
 pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSummary {
     let track1_multihop = run_track1_multihop(weights, label);
@@ -1166,6 +1195,8 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         run_track45_v0220_rag_anything_kotaemon_r2r_ragas(weights);
     let track46_v0230_xmemory_memo_pageindex_v2 =
         run_track46_v0230_xmemory_memo_pageindex_v2(weights);
+    let track47_v0240_supermemory_qanything_memorilla =
+        run_track47_v0240_supermemory_qanything_memorilla(weights);
 
     BenchmarkSummary {
         track1_multihop,
@@ -1215,6 +1246,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         track44_v0210_ergonomics_and_speed,
         track45_v0220_rag_anything_kotaemon_r2r_ragas,
         track46_v0230_xmemory_memo_pageindex_v2,
+        track47_v0240_supermemory_qanything_memorilla,
     }
 }
 
@@ -14874,7 +14906,7 @@ fn run_track44_v0210_ergonomics_and_speed() -> AgentErgonomicsAndSpeedV0210Summa
     let full_bytes = full_json.to_json_string().len();
     let mcp_core_schema_savings = 1.0 - (core_bytes as f64 / full_bytes.max(1) as f64);
     let mcp_profiles_ok =
-        core_n == 12 && dev_n == 24 && full_n == 125 && mcp_core_schema_savings >= 0.85;
+        core_n == 12 && dev_n == 24 && full_n == 130 && mcp_core_schema_savings >= 0.85;
 
     // 2. Parallel `Julia-1` Reranking (`std::thread::scope` 4 workers vs 1 worker) + Sticky 501 Bypass
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind track44 server");
@@ -15891,5 +15923,545 @@ fn run_track46_v0230_xmemory_memo_pageindex_v2(
         memo_3turn_distractor_immunity_ok,
         memo_5stage_sft_export_ok,
         pageindex_v2_split_thin_toc_mcts_ok,
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn run_track47_v0240_supermemory_qanything_memorilla(
+    weights: RetrievalWeights,
+) -> SupermemoryQAnythingMemorillaV0240Summary {
+    use crate::AgentWiki;
+    use crate::evolve::{StaticDynamicProfileConfig, build_static_dynamic_profile};
+    use crate::graph::{EpisodeOutcome, EpisodeRecord};
+    use crate::io::{
+        JsonValue, MemoryRouterConfig, ProxyAction, decode_binary_snapshot, encode_binary_snapshot,
+        process_proxy_request_with_wiki,
+    };
+    use crate::model::{
+        EdgeKind, EpisodeId, MemoryCategory, MemoryTier, NodeDraft, Participant, ParticipantRole,
+        SourceTrust,
+    };
+    use crate::retrieval::{
+        AlignContextConfig, ConversationTurn, FaqEntry, MemorillaConfig,
+        MemorillaVerificationSample,
+    };
+
+    let now = Timestamp(1_000_000);
+    let mut wiki = AgentWiki::with_weights(weights);
+
+    // -----------------------------------------------------------------------
+    // 1. Supermemory: Static vs Dynamic Profile + MemoryExtends + Derives + Soft-Forget
+    // -----------------------------------------------------------------------
+    let static_id = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Workspace Build Policy",
+                "Always build, test, and lint this Rust workspace using forge instead of cargo.",
+                Timestamp(10_000),
+            )
+            .with_memory_category(MemoryCategory::Profile)
+            .with_immutable(true)
+            .with_trust(SourceTrust::HumanSpec, 0.96),
+        )
+        .expect("static")
+        .node_id;
+
+    let dyn_id = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Active Gateway Latency Sprint",
+                "Currently investigating p99 tail latency spikes on the Envoy rate-limiter cluster.",
+                Timestamp(998_000),
+            )
+            .with_memory_tier(MemoryTier::WorkingL1)
+            .with_trust(SourceTrust::AgentObserved, 0.85),
+        )
+        .expect("dyn")
+        .node_id;
+
+    // Non-destructive `MemoryExtends`: base node stays Active, extension linked cleanly!
+    let ext_out = wiki
+        .extend_memory(
+            static_id,
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Forge Clippy Pedantic Flag",
+                "Run `forge clippy --all-targets -- -D warnings` before cutting releases.",
+                now,
+            )
+            .with_trust(SourceTrust::HumanSpec, 0.92),
+            "adds_lint_detail",
+            now,
+        )
+        .expect("extend");
+    let base_still_active = wiki
+        .store
+        .node(static_id)
+        .is_some_and(|n| n.status == NodeStatus::Active);
+    let extensions_of_base = wiki.store.memory_extensions(static_id);
+
+    // Inferred `Derives`: conservative Subjective Logic provenance discounting!
+    let src_prob = wiki
+        .store
+        .node(static_id)
+        .map_or(1.0, |n| n.opinion.projected_probability());
+    let drv_out = wiki
+        .derive_memory(
+            &[static_id, ext_out.extension_id],
+            NodeDraft::new(
+                NodeKind::Fact,
+                "CI Pipeline Uses Forge Strictly",
+                "Automated release verification must run forge build, forge test, and forge clippy.",
+                now,
+            )
+            .with_trust(SourceTrust::AgentObserved, 0.99),
+            "infers_ci_rule",
+            now,
+        )
+        .expect("derive");
+    let derived_sources = wiki.store.derived_from_sources(drv_out.derived_id);
+
+    // Auditable soft-forget + immutable guard + scheduled forgetAfter + unforget recovery!
+    let immutable_blocked = wiki
+        .soft_forget_memory(static_id, "try forget immutable", now)
+        .is_err();
+    let scratch_id = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Temporary Canary Scratchpad",
+                "Canary shard alpha-99 temporary debugging override token.",
+                Timestamp(999_000),
+            )
+            .with_memory_tier(MemoryTier::WorkingL1)
+            .with_trust(SourceTrust::AgentObserved, 0.82),
+        )
+        .expect("scratch")
+        .node_id;
+    let _ = wiki.soft_forget_memory(scratch_id, "sprint ended", now);
+    let hidden_search = wiki.search(&QueryRequest::current("Canary shard alpha-99", now));
+    let hidden_ok = !hidden_search.ranked.iter().any(|r| r.node_id == scratch_id);
+    let audit_search =
+        wiki.search(&QueryRequest::current("Canary shard alpha-99", now).with_show_forgotten(true));
+    let audit_visible_ok = audit_search.ranked.iter().any(|r| r.node_id == scratch_id);
+
+    let sched_id = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Scheduled Sunset Banner",
+                "Temporary migration banner sunset-omega active until t=1000500.",
+                Timestamp(999_100),
+            )
+            .with_trust(SourceTrust::AgentObserved, 0.85),
+        )
+        .expect("sched")
+        .node_id;
+    let _ = wiki.schedule_forget_memory(sched_id, Timestamp(1_000_500), "auto-sunset");
+    let before_sunset = wiki
+        .engine
+        .search_cached(&wiki.store, &QueryRequest::current("sunset-omega", now))
+        .ranked
+        .iter()
+        .any(|r| r.node_id == sched_id);
+    let after_sunset = !wiki
+        .engine
+        .search_cached(
+            &wiki.store,
+            &QueryRequest::current("sunset-omega", Timestamp(1_000_600)),
+        )
+        .ranked
+        .iter()
+        .any(|r| r.node_id == sched_id);
+    let restored = wiki.unforget_memory(scratch_id).expect("unforget");
+    let recovered_ok = wiki
+        .search(&QueryRequest::current("Canary shard alpha-99", now))
+        .ranked
+        .iter()
+        .any(|r| r.node_id == scratch_id);
+    // Re-forget scratch_id so profile check confirms forgotten exclusion.
+    let _ = wiki.soft_forget_memory(scratch_id, "re-hidden", now);
+
+    let prof = wiki
+        .sync_static_dynamic_profile_blocks(now, &StaticDynamicProfileConfig::default())
+        .expect("sync profile blocks");
+    let static_has_policy = prof
+        .static_facts
+        .iter()
+        .any(|b| b.source_node == Some(static_id));
+    let dynamic_has_sprint = prof
+        .dynamic_context
+        .iter()
+        .any(|b| b.source_node == Some(dyn_id));
+    let disjoint_ok = !prof
+        .dynamic_context
+        .iter()
+        .any(|b| b.source_node == Some(static_id))
+        && !prof
+            .static_facts
+            .iter()
+            .chain(prof.dynamic_context.iter())
+            .any(|b| b.source_node == Some(scratch_id));
+    let blocks_synced = wiki.store.block("profile_static").is_some()
+        && wiki.store.block("profile_dynamic").is_some();
+
+    let static_dynamic_profile_disjoint_ok =
+        static_has_policy && dynamic_has_sprint && disjoint_ok && blocks_synced;
+    let extends_derives_soft_forget_ok = base_still_active
+        && extensions_of_base.contains(&ext_out.extension_id)
+        && derived_sources.len() == 2
+        && drv_out.discounted_probability < src_prob
+        && immutable_blocked
+        && hidden_ok
+        && audit_visible_ok
+        && before_sunset
+        && after_sunset
+        && restored
+        && recovered_ok;
+
+    // -----------------------------------------------------------------------
+    // 2. QAnything: First-Class FAQ Direct-Hit + Numeric Guard + Episode Harvest
+    // -----------------------------------------------------------------------
+    wiki.upsert_faq(
+        FaqEntry::new(
+            "faq-gateway-port",
+            "Which default port does the API gateway listen on (port 8080)?",
+            "The API gateway listens on localhost port 8080 with HTTP/1.1 keep-alive.",
+            now,
+        )
+        .with_variants(["Default API gateway port 8080 setting"])
+        .with_source_nodes(vec![static_id]),
+    );
+    let t_faq = Instant::now();
+    let (faq_hit, fallback) = wiki.search_or_faq(&QueryRequest::current(
+        "What is the default API gateway port 8080?",
+        now,
+    ));
+    let faq_direct_hit_us = t_faq.elapsed().as_secs_f64() * 1_000_000.0;
+    let faq_short_circuited = faq_hit
+        .as_ref()
+        .is_some_and(|h| h.short_circuited && h.entry.answer.contains("8080"))
+        && fallback.is_none();
+    // Numeric conflict guard: asking about port 8081 MUST NOT false-hit the 8080 FAQ!
+    let faq_numeric_guard_ok = wiki
+        .store
+        .faqs()
+        .direct_hit("What is the default API gateway port 8081?", None, true)
+        .is_none();
+
+    // Auto-harvest recurring verified Q&A from 2 successful episodes!
+    for idx in 0..2_u64 {
+        wiki.store.push_episode(EpisodeRecord {
+            id: EpisodeId(0),
+            timestamp: Timestamp(now.raw() + idx),
+            query: if idx == 0 {
+                "How should we build this Rust repository?".to_string()
+            } else {
+                "How should we build this Rust repository cleanly?".to_string()
+            },
+            context_tags: vec!["build".to_string()],
+            retrieved_nodes: vec![static_id],
+            useful_nodes: vec![static_id],
+            action_sequence: vec!["forge_build".to_string()],
+            invoked_procedures: Vec::new(),
+            outcome: EpisodeOutcome::Success,
+            efficiency: 0.95,
+            error_note: None,
+        });
+    }
+    let harvest_rep = wiki.harvest_faqs(2, true, now);
+    let faq_harvest_ok = harvest_rep.faqs_harvested >= 1
+        && wiki
+            .store
+            .faqs()
+            .direct_hit("How should we build this Rust repository?", None, true)
+            .is_some();
+    let faq_direct_hit_numeric_guard_harvest_ok =
+        faq_short_circuited && faq_numeric_guard_ok && faq_harvest_ok;
+
+    // -----------------------------------------------------------------------
+    // 3. QAnything: Zero-LLM Conversation-Aware `query_rewrite` + Hard `score_threshold`
+    // -----------------------------------------------------------------------
+    let redis_id = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Redis Cluster Failover Timeout",
+                "Redis Cluster triggers automatic shard failover after 5000ms cluster-node-timeout and uses 4GB maxmemory.",
+                now,
+            )
+            .with_trust(SourceTrust::HumanSpec, 0.95),
+        )
+        .expect("redis")
+        .node_id;
+    let pg_id = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "PostgreSQL WAL Tuning",
+                "PostgreSQL WAL checkpoint_timeout defaults to 15min with max_wal_size=4GB for write-heavy workloads.",
+                now,
+            )
+            .with_trust(SourceTrust::HumanSpec, 0.95),
+        )
+        .expect("pg")
+        .node_id;
+    let kafka_id = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Kafka Broker Retention",
+                "Kafka Broker keeps partition log segments for 168 hours with LZ4 compression.",
+                now,
+            )
+            .with_trust(SourceTrust::HumanSpec, 0.95),
+        )
+        .expect("kafka")
+        .node_id;
+    let _ = kafka_id;
+
+    let conv = vec![
+        ConversationTurn::user("Compare Redis Cluster and PostgreSQL WAL for session durability."),
+        ConversationTurn::assistant(
+            "Redis Cluster gives sub-ms reads while PostgreSQL WAL guarantees ACID durability.",
+        ),
+    ];
+    let followup_cases = [
+        ("What about its failover timeout?", redis_id),
+        ("How do I tune the second one?", pg_id),
+        ("And maxmemory usage?", redis_id),
+    ];
+    let mut raw_hits = 0_usize;
+    let mut rw_hits = 0_usize;
+    for (q, expected_id) in followup_cases {
+        let raw_top = wiki
+            .search(&QueryRequest::current(q, now).with_top_k(1))
+            .ranked
+            .first()
+            .map(|r| r.node_id);
+        if raw_top == Some(expected_id) {
+            raw_hits += 1;
+        }
+        let rw = wiki.rewrite_query(&conv, q);
+        let rw_top = wiki
+            .search(&QueryRequest::current(&rw.rewritten, now).with_top_k(1))
+            .ranked
+            .first()
+            .map(|r| r.node_id);
+        if rw_top == Some(expected_id) {
+            rw_hits += 1;
+        }
+    }
+    let rewrite_recall_gain_pp =
+        ((rw_hits as f64 - raw_hits as f64) / followup_cases.len() as f64) * 100.0;
+
+    // Hard post-rerank `score_threshold` gate drops noise cleanly and triggers abstention!
+    let strict_noise = wiki.search(
+        &QueryRequest::current("quantum neutrino telescope orbital mechanics", now)
+            .with_score_threshold(0.65),
+    );
+    let threshold_gate_ok = strict_noise.ranked.is_empty() && strict_noise.abstained;
+    let query_rewrite_and_threshold_ok =
+        rw_hits == followup_cases.len() && rewrite_recall_gain_pp > 0.0 && threshold_gate_ok;
+
+    // -----------------------------------------------------------------------
+    // 4. Memorilla: Query-Conditioned K-Slot Orthogonal Bottleneck + Bridge + Export
+    // -----------------------------------------------------------------------
+    let verbose_padding = "Operational telemetry archive records standard heartbeat metrics, retry backoffs, circuit-breaker histograms, TLS certificate rotations, structured JSON audit trails, and canary deployment notes across regional availability zones. ".repeat(8);
+    let order_gw = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "CheckoutIngress Service",
+                format!(
+                    "CheckoutIngress Service routes payment authorizations to SettlementEngine. {verbose_padding}"
+                ),
+                now,
+            )
+            .with_trust(SourceTrust::HumanSpec, 0.95),
+        )
+        .expect("gw")
+        .node_id;
+    // Zero direct keyword overlap with "CheckoutIngress Service" — reachable ONLY via hypergraph bridge!
+    let raft_quorum = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "SettlementEngine Quorum Rule",
+                format!(
+                    "SettlementEngine requires a 3-node Raft quorum within 120ms before finalizing ledger debits. {verbose_padding}"
+                ),
+                now,
+            )
+            .with_trust(SourceTrust::VerifiedTest, 0.97),
+        )
+        .expect("raft")
+        .node_id;
+    let _ = wiki.link(
+        EdgeKind::FactRelation,
+        "routes_to",
+        vec![
+            Participant::new(order_gw, ParticipantRole::Subject),
+            Participant::new(raft_quorum, ParticipantRole::Object),
+        ],
+        1.25,
+        now,
+    );
+
+    let slot_pkt = wiki.memorilla_slots(
+        "CheckoutIngress Service",
+        now,
+        &MemorillaConfig {
+            num_slots: 6,
+            ..MemorillaConfig::default()
+        },
+    );
+    let exp = wiki.export_memorilla_jsonl(
+        &[MemorillaVerificationSample {
+            query: "What quorum constraint governs CheckoutIngress Service settlements?"
+                .to_string(),
+            expected_answer: "3-node Raft quorum within 120ms".to_string(),
+            supporting_nodes: vec![order_gw, raft_quorum],
+        }],
+        now,
+        None,
+    );
+    let memorilla_compression_ratio = slot_pkt.compression_ratio;
+    let memorilla_k_slot_bridge_and_export_ok = slot_pkt.slots.len() >= 2
+        && slot_pkt
+            .slots
+            .iter()
+            .any(|s| s.supporting_nodes.contains(&order_gw))
+        && slot_pkt
+            .slots
+            .iter()
+            .any(|s| s.supporting_nodes.contains(&raft_quorum))
+        && slot_pkt.multi_hop_bridge_slots >= 1
+        && memorilla_compression_ratio >= 1.5
+        && exp.node_records >= 6
+        && exp.verification_records == 1
+        && exp.jsonl.contains("verification_triple");
+
+    // -----------------------------------------------------------------------
+    // 5. Supermemory Transparent Memory-Injecting LLM Router + `.awbin`/JSON Persistence
+    // -----------------------------------------------------------------------
+    let hist_turn = "Compare Redis Cluster and PostgreSQL WAL for session durability.";
+    let chat_req = JsonValue::object(vec![
+        ("model", JsonValue::String("local-frontier".to_string())),
+        (
+            "messages",
+            JsonValue::Array(vec![
+                JsonValue::object(vec![
+                    ("role", JsonValue::String("system".to_string())),
+                    (
+                        "content",
+                        JsonValue::String("You are a careful systems engineer.".to_string()),
+                    ),
+                ]),
+                JsonValue::object(vec![
+                    ("role", JsonValue::String("user".to_string())),
+                    ("content", JsonValue::String(hist_turn.to_string())),
+                ]),
+                JsonValue::object(vec![
+                    ("role", JsonValue::String("assistant".to_string())),
+                    (
+                        "content",
+                        JsonValue::String(
+                            "Redis Cluster gives sub-ms reads while PostgreSQL WAL guarantees ACID."
+                                .to_string(),
+                        ),
+                    ),
+                ]),
+                JsonValue::object(vec![
+                    ("role", JsonValue::String("user".to_string())),
+                    (
+                        "content",
+                        JsonValue::String(
+                            "What about its failover timeout? <private>api_key=sk-secret-999</private>"
+                                .to_string(),
+                        ),
+                    ),
+                ]),
+            ]),
+        ),
+    ])
+    .to_json_string();
+
+    let router_cfg = MemoryRouterConfig {
+        inject_memory: true,
+        capture_turns: true,
+        memory_token_budget: 400,
+        ..MemoryRouterConfig::default()
+    };
+    let proxy_act = process_proxy_request_with_wiki(
+        "POST",
+        "/v1/chat/completions",
+        &chat_req,
+        &mut wiki,
+        &router_cfg,
+        &AlignContextConfig::default(),
+        now,
+    );
+    let proxy_injected_ok = match proxy_act {
+        ProxyAction::ForwardUpstream { body, .. } => {
+            body.contains("STATIC PROFILE")
+                && body.contains("DYNAMIC CONTEXT")
+                && body.contains("5000ms")
+                && body.contains(hist_turn)
+        }
+        ProxyAction::LocalResponse { .. } => false,
+    };
+    let proxy_profile_ok = match process_proxy_request_with_wiki(
+        "GET",
+        "/profile",
+        "",
+        &mut wiki,
+        &router_cfg,
+        &AlignContextConfig::default(),
+        now,
+    ) {
+        ProxyAction::LocalResponse { status, body, .. } => {
+            status == 200 && body.contains("\"static\"") && body.contains("\"dynamic\"")
+        }
+        ProxyAction::ForwardUpstream { .. } => false,
+    };
+    let capture_scrubbed_ok = wiki.proxy_stats.turns_captured >= 1
+        && wiki.proxy_stats.queries_rewritten >= 1
+        && !wiki
+            .store
+            .nodes()
+            .any(|n| n.content.full.contains("sk-secret-999"));
+
+    // Verify lossless `.awbin` v2 binary snapshot round-trip preserves FAQs, MemoryExtends, Derives & soft-forget!
+    let (awbin_bytes, _) =
+        encode_binary_snapshot(&wiki.store, &wiki.sync_manifest, &wiki.working_canvases);
+    let (decoded_store, _, _, _) = decode_binary_snapshot(&awbin_bytes).expect("decode awbin");
+    let decoded_prof =
+        build_static_dynamic_profile(&decoded_store, now, &StaticDynamicProfileConfig::default());
+    let persistence_ok = decoded_store.faqs().len() == wiki.store.faqs().len()
+        && decoded_store
+            .edges()
+            .any(|e| e.kind == EdgeKind::MemoryExtends)
+        && decoded_store.edges().any(|e| e.kind == EdgeKind::Derives)
+        && decoded_store
+            .nodes()
+            .any(|n| n.forgotten_at.is_some() && n.forget_reason.is_some())
+        && !decoded_prof.static_facts.is_empty();
+
+    let proxy_memory_router_and_persistence_ok =
+        proxy_injected_ok && proxy_profile_ok && capture_scrubbed_ok && persistence_ok;
+
+    SupermemoryQAnythingMemorillaV0240Summary {
+        static_dynamic_profile_disjoint_ok,
+        extends_derives_soft_forget_ok,
+        faq_direct_hit_numeric_guard_harvest_ok,
+        faq_direct_hit_us,
+        rewrite_recall_gain_pp,
+        query_rewrite_and_threshold_ok,
+        memorilla_compression_ratio,
+        memorilla_k_slot_bridge_and_export_ok,
+        proxy_memory_router_and_persistence_ok,
     }
 }

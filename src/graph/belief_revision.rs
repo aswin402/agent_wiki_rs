@@ -784,6 +784,165 @@ fn compact_line_diff(before: &str, after: &str) -> String {
     }
 }
 
+/// Result of non-destructively enriching an existing memory via [`EdgeKind::MemoryExtends`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryExtendOutcome {
+    /// Newly inserted enrichment node ID.
+    pub extension_id: NodeId,
+    /// Existing target memory node enriched (left active & non-superseded).
+    pub target_id: NodeId,
+    /// Created [`EdgeKind::MemoryExtends`] hyperedge ID.
+    pub edge_id: crate::model::EdgeId,
+}
+
+/// Non-destructively enriches `target_id` with additional granular context, examples, or caveats
+/// (`Supermemory` `extends` transition). Unlike AGM `Supersedes`, `target_id` stays `Active` and
+/// `isLatest`, while the new node links to it via [`EdgeKind::MemoryExtends`].
+pub fn extend_memory(
+    store: &mut HypergraphStore,
+    target_id: NodeId,
+    mut draft: NodeDraft,
+    label: impl Into<String>,
+    now: Timestamp,
+) -> Result<MemoryExtendOutcome> {
+    let target_scope = {
+        let Some(target) = store.node(target_id) else {
+            return Err(crate::error::WikiError::NodeNotFound(target_id));
+        };
+        target.project_scope.clone()
+    };
+    if draft.project_scope.is_none() {
+        draft.project_scope = target_scope;
+    }
+    let extension_id = store.insert_raw_node(draft);
+    let edge_label = {
+        let l = label.into();
+        if l.trim().is_empty() {
+            "extends".to_string()
+        } else {
+            l
+        }
+    };
+    let edge_id = store.add_hyperedge(
+        EdgeKind::MemoryExtends,
+        edge_label,
+        vec![
+            Participant::new(extension_id, ParticipantRole::Subject),
+            Participant::new(target_id, ParticipantRole::Object),
+        ],
+        1.15,
+        Opinion::default(),
+        BiTemporal::at(now),
+    )?;
+    if let Some(target_mut) = store.node_mut(target_id) {
+        target_mut.actr.record_access(now);
+    }
+    Ok(MemoryExtendOutcome {
+        extension_id,
+        target_id,
+        edge_id,
+    })
+}
+
+/// Result of deriving a secondary inferred memory via [`EdgeKind::Derives`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemoryDeriveOutcome {
+    /// Newly inserted derived/inferred memory node ID.
+    pub derived_id: NodeId,
+    /// Provenance source node IDs grounding the inference.
+    pub source_ids: Vec<NodeId>,
+    /// Created n-ary [`EdgeKind::Derives`] hyperedge ID.
+    pub edge_id: crate::model::EdgeId,
+    /// Discounted Subjective Logic projected probability assigned to the derived belief.
+    pub discounted_probability: f64,
+}
+
+/// Inserts an inferred secondary conclusion (`Supermemory` `derives` transition) grounded in
+/// `source_ids` (`len >= 1`) via a single n-ary [`EdgeKind::Derives`] hyperedge.
+///
+/// Applies conservative Subjective Logic provenance discounting so an inferred belief's certainty
+/// can never exceed `0.95 ×` the mean certainty of its supporting evidence sources.
+pub fn derive_memory(
+    store: &mut HypergraphStore,
+    source_ids: &[NodeId],
+    mut draft: NodeDraft,
+    label: impl Into<String>,
+    now: Timestamp,
+) -> Result<MemoryDeriveOutcome> {
+    if source_ids.is_empty() {
+        return Err(crate::error::WikiError::InvalidInput(
+            "derive_memory requires at least 1 provenance source node".to_string(),
+        ));
+    }
+    let mut unique_sources = Vec::with_capacity(source_ids.len());
+    let mut belief_sum = 0.0_f64;
+    let mut uncertainty_sum = 0.0_f64;
+    let mut inherited_scope: Option<String> = None;
+    for &sid in source_ids {
+        let Some(src) = store.node(sid) else {
+            return Err(crate::error::WikiError::NodeNotFound(sid));
+        };
+        if !unique_sources.contains(&sid) {
+            unique_sources.push(sid);
+            belief_sum += src.opinion.belief;
+            uncertainty_sum += src.opinion.uncertainty;
+            if inherited_scope.is_none() {
+                inherited_scope.clone_from(&src.project_scope);
+            }
+        }
+    }
+    let n = unique_sources.len() as f64;
+    let avg_belief = (belief_sum / n).clamp(0.05, 0.99);
+    let avg_unc = (uncertainty_sum / n).clamp(0.01, 0.95);
+    // Conservative provenance discounting: inferred conclusions always have >= 5% epistemic attenuation.
+    let discounted_belief = (avg_belief * 0.92).min(draft.confidence.clamp(0.10, 0.95));
+    let discounted_uncertainty = (1.0 - discounted_belief)
+        .max(avg_unc * 1.05)
+        .clamp(0.05, 0.95);
+    let discounted_disbelief = (1.0 - discounted_belief - discounted_uncertainty).max(0.0);
+    let discounted_opinion = Opinion::new(
+        discounted_belief,
+        discounted_disbelief,
+        discounted_uncertainty,
+        0.5,
+    );
+    if draft.project_scope.is_none() {
+        draft.project_scope = inherited_scope;
+    }
+
+    let derived_id = store.insert_raw_node(draft);
+    if let Some(node) = store.node_mut(derived_id) {
+        node.opinion = discounted_opinion;
+    }
+    let mut participants = Vec::with_capacity(unique_sources.len() + 1);
+    participants.push(Participant::new(derived_id, ParticipantRole::Subject));
+    for &sid in &unique_sources {
+        participants.push(Participant::new(sid, ParticipantRole::Source));
+    }
+    let edge_label = {
+        let l = label.into();
+        if l.trim().is_empty() {
+            "derives_from".to_string()
+        } else {
+            l
+        }
+    };
+    let edge_id = store.add_hyperedge(
+        EdgeKind::Derives,
+        edge_label,
+        participants,
+        1.10,
+        discounted_opinion,
+        BiTemporal::at(now),
+    )?;
+    Ok(MemoryDeriveOutcome {
+        derived_id,
+        source_ids: unique_sources,
+        edge_id,
+        discounted_probability: discounted_opinion.projected_probability(),
+    })
+}
+
 /// Scans all active claim slots and returns any currently unresolved epistemic conflicts.
 #[must_use]
 pub fn active_conflicts(store: &HypergraphStore, now: Timestamp) -> Vec<ConflictAlert> {

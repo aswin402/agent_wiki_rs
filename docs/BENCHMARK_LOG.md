@@ -1,6 +1,6 @@
-# Iterative Benchmark Log (`v1` → `v37`)
+# Iterative Benchmark Log (`v1` → `v38`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 46-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 47-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
@@ -45,6 +45,16 @@ Every architectural decision in `agent_wiki_rs` was verified through a repeatabl
 | **T44: `v0.21.0` Lean MCP Profiles (`12` Core `-91.2%` schema + `wiki_dispatch`), Parallel `Julia-1` 4-Slot Rerank (`3.83×` + sticky 501), Direct-Typed `AWBN` v2 (`3.25×` faster load, `0.31×` JSON, Companion+WAL Exact)** | — | — | — | — | — | — | — | — | — | **`-91.2%` MCP / `3.83×` Julia / `3.25×` (`0.31×`) `AWBN` v2** |
 | **T45: `v0.22.0` `RAG-Anything` Modal+Filter, `Kotaemon` `ReWOO` DAG+`MindMap`, Verbatim Citation Guard+`<mark>` HTML, Zero-LLM Pseudo-HyDE, `Ragas` Order-Invariant Multi-Turn + `AspectCritic` + 1–5 `RubricsScore` (Native `Julia-1` `/v1/systemone`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact (`+4/4` sep)** |
 | **T46: `v0.23.0` `xMemory` Decouple→Aggregate + Sparsity-Semantics Split/Merge + Uncertainty Gate (`-76.4%` raw tok), MIT `MeMo` 3-Turn Interrogation (6× Noise) + 5-Stage SFT JSONL, `PageIndex` v2 (Split, Thin, PDF ToC Offset, `MCTS`+`Julia-1`)** | — | — | — | — | — | — | — | — | — | **Exact (`-76.4%` tok) / 0% Leak / 5/5 Stages / Exact** |
+| **T47: `v0.24.0` `Supermemory` Dual `Static`/`Dynamic` Profile + `MemoryExtends`/`Derives`/Soft-Forget + `--inject-memory` Proxy / `QAnything` Direct-Hit FAQ (`19.2µs`) + `query_rewrite` (`+33.3pp`) + `score_threshold` / `Memorilla` $K$-Slot Bridge (`7.93×` comp)** | — | — | — | — | — | — | — | — | — | **Exact / `19.2µs` FAQ / `+33.3pp` Rewrite / `7.93×` $K$-Slots / Exact** |
+
+## v37 → v38 (`v0.23.0` → `v0.24.0`): `Supermemory` Profiles/Transitions/Memory Router + `QAnything` FAQ/QueryRewrite/Threshold + `Memorilla` $K$-Slot Bottleneck (Track 47)
+
+Synthesized the 5 genuinely non-overlapping mechanisms from `supermemoryai/supermemory`, `netease-youdao/QAnything`, and `snap-stanford/memorilla` (`arXiv:2610.21375`) while holding MCP `--profile core` strictly at **12 tools** (**`-91.8%`** schema bytes vs `130`-tool Full):
+
+- **Diagnosed & Fixed via Unit Tests + Live 2,304-Node Dogfooding:**
+  1. **Multi-Word `CamelCase` + Acronym Compounding in `query_rewrite`:** Initial entity extraction split `"PostgreSQL WAL"` into `"PostgreSQL"` alone because `is_code_identifier` fired before Title-Case phrase grouping; unifying `CamelCase`/acronym chaining (with punctuation boundaries) resolved ordinal `"the second one"` $\rightarrow$ `"PostgreSQL WAL"` and lifted multi-turn follow-up top-1 recall **`+33.3pp`** (`100%` accuracy in Track 47).
+  2. **Cold-Sync Real-Repo Calibration in `StaticDynamicProfile`:** Live dogfooding on our `2,304`-node codebase revealed bulk synced code constants filling `dynamic` while `AGENTS.md`/`README.md` `HumanSpec` pages waited for multi-day access spans; excluding bulk auto-extracted code symbols (`Entity` with `source_loc` & default `LongTermL2`) and classifying durable non-ephemeral `HumanSpec`/`VerifiedTest` specs directly into `static` yields clean, immediately actionable profiles right after `agent-wiki sync .`.
+- **Track 47 & All Gates Green:** `Static/Dynamic Profile` `true`, `Extends/Derives/Soft-Forget` `true`, `QAnything FAQ Direct-Hit` `true` (**`19.2 µs`** + numeric conflict guard + episode auto-harvest), `query_rewrite (+33.3pp) & score_threshold` `true`, `Memorilla K-Slot Bridge` `true` (**`7.93×`** compression in Track 47, **`4.47×`** live on `2,304` nodes with 2 zero-overlap bridge hops), `Proxy Memory Router & .awbin` `true`, **181/181** tests green, **47/47** benchmark tracks green, `AgentShield PASS (0 findings)`.
 
 ## v36 → v37 (`v0.22.0` → `v0.23.0`): `xMemory` Decouple→Aggregate & Uncertainty Gating, MIT `MeMo` 3-Turn Interrogation + 5-Stage SFT Exporter & `VectifyAI/PageIndex` v2 (Track 46)
 

@@ -48,9 +48,10 @@ use crate::evolve::{
     SchedulerConfig, ShapeValidationReport, ShieldReport, SkillEvalCase, SkillFactoryConfig,
     SkillFactoryReport, SkillLifecycleReport, SkillOptConfig, SkillOptReport, SkillPatch,
     SkillPublicationEnvelope, SleepCycleConfig, SleepCycleReport, StatePropagationReport,
-    TaskDispatchReport, TaskPriority, TestsetGenConfig, TurnObservation, TurnReviewReport,
-    apply_edge_feedback_weights, apply_prospective_indexing, approve_pending_mutation,
-    attach_drift_edges, attach_receipt_to_node, audit_forged_reasoning, auto_tune_corpus,
+    StaticDynamicProfile, StaticDynamicProfileConfig, TaskDispatchReport, TaskPriority,
+    TestsetGenConfig, TurnObservation, TurnReviewReport, apply_edge_feedback_weights,
+    apply_prospective_indexing, approve_pending_mutation, attach_drift_edges,
+    attach_receipt_to_node, audit_forged_reasoning, auto_tune_corpus, build_static_dynamic_profile,
     compile_mental_model, compile_source_into_wiki, curate_node_playbook,
     decay_and_prune_instincts, detect_doc_code_drift, enforce_shield_quarantine,
     evaluate_agent_goal_accuracy, evaluate_aspect_critic, evaluate_external_qa, evaluate_paired_ab,
@@ -63,8 +64,9 @@ use crate::evolve::{
     refresh_stale_mental_models, reject_pending_mutation, review_turn_and_nudge, rollback_mutation,
     run_dream_cycle, run_eval_suite, run_live_ab_suite, run_memory_lifecycle, run_sleep_cycle,
     run_structural_lint, sanitize_for_memory, sanitize_node_draft, scan_store_security,
-    screen_retrieved_with_mind, sweep_stale_skills, sync_dialectic_blocks, synthesize_domain_skill,
-    validate_and_promote_candidates, validate_graph_shape, verify_execution_receipt,
+    screen_retrieved_with_mind, sweep_stale_skills, sync_dialectic_blocks,
+    sync_static_dynamic_blocks, synthesize_domain_skill, validate_and_promote_candidates,
+    validate_graph_shape, verify_execution_receipt,
 };
 use crate::graph::{
     AnswerabilityReport, ArchitectureTopology, BranchDiffReport, BranchInfo, BranchMergeReport,
@@ -73,17 +75,18 @@ use crate::graph::{
     CondensationReport, ConsolidationDrainReport, DEFAULT_COMPLEXITY_THRESHOLD, DataPointDraft,
     DatalogEvalReport, DatalogFact, DominatorTree, EntityResolutionConfig, EntityResolutionReport,
     EpisodeOutcome, HypergraphStore, ImpactReport, JoinPathPlan, MemAction, MemUpsertOutcome,
-    MemifyConfig, MemifyReport, MemoryHistoryReport, MergeStrategy, MotifPattern,
-    MotifSearchReport, NavChart, NodeSetSummary, PathExplanation, RetainOutcome,
-    SemanticIngestReport, SpofReport, StackGraphIndex, SymbolicAnchor, add_to_node_sets,
-    analyze_impact, analyze_topology, build_attributed_community_hierarchy,
+    MemifyConfig, MemifyReport, MemoryDeriveOutcome, MemoryExtendOutcome, MemoryHistoryReport,
+    MergeStrategy, MotifPattern, MotifSearchReport, NavChart, NodeSetSummary, PathExplanation,
+    RetainOutcome, SemanticIngestReport, SpofReport, StackGraphIndex, SymbolicAnchor,
+    add_to_node_sets, analyze_impact, analyze_topology, build_attributed_community_hierarchy,
     chart_codebase_discovery, checkout_branch, cherry_pick_nodes, compute_dominators,
-    condensation_and_cycle_breakers, delete_branch, diff_branches, drain_consolidation_queue,
-    enqueue_consolidation_candidates, evaluate_datalog, find_motif_matches, find_spof,
-    find_symbolic_anchors, fork_branch, git_changed_files, list_branches, list_node_sets,
-    mem_upsert, memory_history, merge_branch, nodes_in_set, parse_datalog_rules,
-    promote_co_accessed_edges, resolve_duplicate_entities, restore_expired_node, retain_data_point,
-    retain_node, run_memify_enrichment, set_node_immutable, trace_causal_chains, why_connected,
+    condensation_and_cycle_breakers, delete_branch, derive_memory, diff_branches,
+    drain_consolidation_queue, enqueue_consolidation_candidates, evaluate_datalog, extend_memory,
+    find_motif_matches, find_spof, find_symbolic_anchors, fork_branch, git_changed_files,
+    list_branches, list_node_sets, mem_upsert, memory_history, merge_branch, nodes_in_set,
+    parse_datalog_rules, promote_co_accessed_edges, resolve_duplicate_entities,
+    restore_expired_node, retain_data_point, retain_node, run_memify_enrichment,
+    set_node_immutable, trace_causal_chains, why_connected,
 };
 use crate::ingest::{
     AstMatch, ChunkIngestReport, ChunkerConfig, CstKind, DocumentConverterResult,
@@ -121,28 +124,31 @@ use crate::model::{
 use crate::retrieval::{
     AlignContextConfig, AlignedRequestReport, AutoAskReport, AutoMergeReport, BatchHydrationReport,
     CanvasDrillDown, CanvasNodeKind, CanvasStatus, CcrCache, CitationVerificationReport,
-    CompressConfig, CompressedOutput, ContextPacket, DeepResearchConfig, DeepResearchDossier,
-    Embedder, ExactDistanceMetric, ExactVerifyReport, ExpandedSentenceWindow, FacetField,
-    FacetReport, ForestSearchResult, GraphRagConfig, GraphRagResult, GroupBucket,
-    IntentClassification, LeannConfig, LeannCsrIndex, LeannSearchConfig, LeannSearchStats,
-    LeannStorageStats, LogicExpr, LogicFormResult, MemR3Config, MemR3Result,
-    MemoDatasetExportReport, MemoInterrogateConfig, MemoInterrogationReport, MetadataFilter,
-    PackerConfig, PageIndexBuildStats, PageIndexConfig, PageIndexForest, PageIndexReasonedResult,
-    PageIndexTree, PlannedQueryResult, PseudoHydeExpansion, PyramidDrillDown, QueryRequest,
-    RetrievalEngine, RetrievalResult, RetrievalWeights, RewooExecutionReport, RewooPlan,
-    ScrollCursor, ScrollPage, SemanticCacheStats, SessionContextWindow, SessionHit,
-    SessionSearchConfig, StructuredExportSchema, SubgraphConfig, SubgraphExtraction,
-    TimelineWindow, TurboQuantConfig, TurboQuantIndex, TurboQuantStats, TurboSyncReport, VfsEntry,
-    VfsGrepHit, VfsSearchConfig, VfsSearchResult, WorkingCanvas, XMemoryConfig, XMemoryHierarchy,
-    XMemoryRetrieveConfig, XMemoryRetrieveResult, align_and_compress_llm_request, auto_ask,
-    auto_merge_parent_sections, build_timeline, can_agent_read_node_rbac, classify_query_intent,
+    CompressConfig, CompressedOutput, ContextPacket, ConversationTurn, DeepResearchConfig,
+    DeepResearchDossier, Embedder, ExactDistanceMetric, ExactVerifyReport, ExpandedSentenceWindow,
+    FacetField, FacetReport, FaqEntry, FaqHarvestReport, FaqMatch, ForestSearchResult,
+    GraphRagConfig, GraphRagResult, GroupBucket, IntentClassification, LeannConfig, LeannCsrIndex,
+    LeannSearchConfig, LeannSearchStats, LeannStorageStats, LogicExpr, LogicFormResult,
+    MemR3Config, MemR3Result, MemoDatasetExportReport, MemoInterrogateConfig,
+    MemoInterrogationReport, MemorillaConfig, MemorillaExportReport, MemorillaSlotPacket,
+    MemorillaVerificationSample, MetadataFilter, PackerConfig, PageIndexBuildStats,
+    PageIndexConfig, PageIndexForest, PageIndexReasonedResult, PageIndexTree, PlannedQueryResult,
+    PseudoHydeExpansion, PyramidDrillDown, QueryRequest, QueryRewriteResult, RetrievalEngine,
+    RetrievalResult, RetrievalWeights, RewooExecutionReport, RewooPlan, ScrollCursor, ScrollPage,
+    SemanticCacheStats, SessionContextWindow, SessionHit, SessionSearchConfig,
+    StructuredExportSchema, SubgraphConfig, SubgraphExtraction, TimelineWindow, TurboQuantConfig,
+    TurboQuantIndex, TurboQuantStats, TurboSyncReport, VfsEntry, VfsGrepHit, VfsSearchConfig,
+    VfsSearchResult, WorkingCanvas, XMemoryConfig, XMemoryHierarchy, XMemoryRetrieveConfig,
+    XMemoryRetrieveResult, align_and_compress_llm_request, auto_ask, auto_merge_parent_sections,
+    build_timeline, can_agent_read_node_rbac, classify_query_intent, compress_to_semantic_slots,
     compute_facets, drill_down_pyramid, equipped_nodes_for_agent, execute_logic_form,
-    execute_rewoo_plan, expand_sentence_windows, export_memo_reflection_qa, export_structured_json,
-    extract_pcst_and_paths, group_hits_by, hydrate_nodes, local_dense_embed, memo_interrogate,
-    pack_context_dedup, plan_rewoo_for_query, render_mindmap_markdown, run_deep_research,
-    run_graph_rag, run_graph_rag_cached, run_memr3, run_memr3_with_embedder, run_planned_ask,
-    run_rograg, scroll_search_page, synthesize_pseudo_hyde_expansion, verify_and_align_citations,
-    vfs_cat, vfs_grep, vfs_ls, vfs_recursive_search, vfs_tree,
+    execute_rewoo_plan, expand_sentence_windows, export_memo_reflection_qa,
+    export_memorilla_corpus_jsonl, export_structured_json, extract_pcst_and_paths, group_hits_by,
+    harvest_faqs_from_episodes, hydrate_nodes, local_dense_embed, memo_interrogate,
+    pack_context_dedup, plan_rewoo_for_query, render_mindmap_markdown, rewrite_followup_query,
+    run_deep_research, run_graph_rag, run_graph_rag_cached, run_memr3, run_memr3_with_embedder,
+    run_planned_ask, run_rograg, scroll_search_page, synthesize_pseudo_hyde_expansion,
+    verify_and_align_citations, vfs_cat, vfs_grep, vfs_ls, vfs_recursive_search, vfs_tree,
 };
 
 /// High-level facade combining the bi-temporal hypergraph store, sync manifest, CCR cache,
@@ -3382,6 +3388,153 @@ impl AgentWiki {
             max_rollouts,
             self.engine.julia_client.as_deref(),
         )
+    }
+
+    // -----------------------------------------------------------------------
+    // v0.24.0: Supermemory, QAnything & Memorilla First-Class Facade APIs
+    // -----------------------------------------------------------------------
+
+    /// Non-destructively enriches `target_id` via [`EdgeKind::MemoryExtends`] (`Supermemory`).
+    pub fn extend_memory(
+        &mut self,
+        target_id: NodeId,
+        draft: NodeDraft,
+        label: impl Into<String>,
+        now: Timestamp,
+    ) -> Result<MemoryExtendOutcome> {
+        extend_memory(&mut self.store, target_id, draft, label, now)
+    }
+
+    /// Inserts an inferred secondary memory grounded in `source_ids` via [`EdgeKind::Derives`]
+    /// with conservative Subjective Logic provenance discounting (`Supermemory`).
+    pub fn derive_memory(
+        &mut self,
+        source_ids: &[NodeId],
+        draft: NodeDraft,
+        label: impl Into<String>,
+        now: Timestamp,
+    ) -> Result<MemoryDeriveOutcome> {
+        derive_memory(&mut self.store, source_ids, draft, label, now)
+    }
+
+    /// Soft-forgets `id` immediately with an auditable `reason` (recoverable via [`Self::unforget_memory`]).
+    pub fn soft_forget_memory(
+        &mut self,
+        id: NodeId,
+        reason: impl Into<String>,
+        now: Timestamp,
+    ) -> Result<bool> {
+        self.store.soft_forget_node(id, reason, now)
+    }
+
+    /// Schedules conditional soft-forgetting for `id` starting at `forget_after` (`Supermemory` `forgetAfter`).
+    pub fn schedule_forget_memory(
+        &mut self,
+        id: NodeId,
+        forget_after: Timestamp,
+        reason: impl Into<String>,
+    ) -> Result<bool> {
+        self.store.schedule_forget_node(id, forget_after, reason)
+    }
+
+    /// Restores a soft-forgotten or forget-scheduled memory back to active visibility.
+    pub fn unforget_memory(&mut self, id: NodeId) -> Result<bool> {
+        self.store.unforget_node(id)
+    }
+
+    /// Compiles the strictly disjoint dual `Static` vs `Dynamic` always-on context profile (`Supermemory`).
+    #[must_use]
+    pub fn static_dynamic_profile(
+        &self,
+        now: Timestamp,
+        cfg: &StaticDynamicProfileConfig,
+    ) -> StaticDynamicProfile {
+        build_static_dynamic_profile(&self.store, now, cfg)
+    }
+
+    /// Compiles and persists `profile_static` & `profile_dynamic` Core Memory Blocks.
+    pub fn sync_static_dynamic_profile_blocks(
+        &mut self,
+        now: Timestamp,
+        cfg: &StaticDynamicProfileConfig,
+    ) -> Result<StaticDynamicProfile> {
+        sync_static_dynamic_blocks(&mut self.store, now, cfg)
+    }
+
+    /// Inserts or updates a direct-hit verified [`FaqEntry`] (`QAnything` `upload_faqs`).
+    pub fn upsert_faq(&mut self, entry: FaqEntry) -> String {
+        self.store.faqs_mut().upsert(entry)
+    }
+
+    /// Checks [`crate::retrieval::FaqRegistry`] for direct-hit short-circuit matches.
+    #[must_use]
+    pub fn match_faq(
+        &self,
+        query: &str,
+        project_scope: Option<&str>,
+        verified_only: bool,
+        top_k: usize,
+    ) -> Vec<FaqMatch> {
+        self.store
+            .faqs()
+            .match_query(query, project_scope, verified_only, None, top_k)
+    }
+
+    /// Attempts a microsecond verified FAQ direct-hit first; falls back to hybrid [`Self::search`].
+    pub fn search_or_faq(
+        &mut self,
+        req: &QueryRequest,
+    ) -> (Option<FaqMatch>, Option<RetrievalResult>) {
+        if let Some(hit) =
+            self.store
+                .faqs()
+                .direct_hit(&req.query, req.project_scope.as_deref(), true)
+        {
+            self.store.faqs_mut().record_hit(&hit.entry.id);
+            return (Some(hit), None);
+        }
+        (None, Some(self.search(req)))
+    }
+
+    /// Auto-harvests recurring verified Q&A pairs from successful execution episodes.
+    pub fn harvest_faqs(
+        &mut self,
+        min_occurrences: usize,
+        auto_verify: bool,
+        now: Timestamp,
+    ) -> FaqHarvestReport {
+        harvest_faqs_from_episodes(&mut self.store, min_occurrences, auto_verify, now)
+    }
+
+    /// Rewrites a multi-turn follow-up query into a self-contained standalone query using
+    /// conversation history and corpus entity grounding (`QAnything` `query_rewrite`, zero LLM).
+    #[must_use]
+    pub fn rewrite_query(&self, history: &[ConversationTurn], query: &str) -> QueryRewriteResult {
+        rewrite_followup_query(history, query, Some(&self.store))
+    }
+
+    /// Runs `Memorilla`-inspired 2-stage query-conditioned fixed-$K$ orthogonal cross-attention
+    /// bottleneck compression across the corpus (`arXiv:2610.21375`).
+    #[must_use]
+    pub fn memorilla_slots(
+        &self,
+        query: &str,
+        now: Timestamp,
+        cfg: &MemorillaConfig,
+    ) -> MemorillaSlotPacket {
+        compress_to_semantic_slots(&self.store, query, now, cfg)
+    }
+
+    /// Exports active node embeddings + optional `FactKG`-style verification triples in JSONL for
+    /// external `Memorilla` continuous-memory workflows.
+    #[must_use]
+    pub fn export_memorilla_jsonl(
+        &self,
+        samples: &[MemorillaVerificationSample],
+        now: Timestamp,
+        project_scope: Option<&str>,
+    ) -> MemorillaExportReport {
+        export_memorilla_corpus_jsonl(&self.store, samples, now, project_scope)
     }
 }
 

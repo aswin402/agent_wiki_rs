@@ -17,7 +17,7 @@ use crate::error::Result;
 use crate::evolve::{
     AutoTuneConfig, DispositionProfile, DriftConfig, GraphShapePolicy, JitRetrieveConfig,
     LifecycleConfig, LintConfig, MemSkillEvalCase, MindConfig, PrivacyConfig, RubricScale,
-    SkillFactoryConfig, TestsetGenConfig,
+    SkillFactoryConfig, StaticDynamicProfileConfig, TestsetGenConfig,
 };
 use crate::graph::{CausalChainConfig, CommunityConfig, MemifyConfig, StackGraphIndex};
 use crate::ingest::{CstKind, MemReadConfig, builtin_domain_templates};
@@ -32,11 +32,12 @@ use crate::io::wal::inspect_wal;
 use crate::io::{AgentFileConfig, EmbeddingModelPreset, SquashConfig};
 use crate::model::{NodeId, NodeKind, NodeStatus, ResolutionTier, Timestamp};
 use crate::retrieval::{
-    CitationSpan, DeepResearchConfig, ExactDistanceMetric, FacetField, GraphRagConfig,
-    GraphRagMode, LeannSearchConfig, MemR3Config, MemoInterrogateConfig, MetadataFilter,
-    PageIndexConfig, PageIndexTree, QueryRequest, ScrollCursor, SearchRecipe, SessionSearchConfig,
-    StructuredExportField, StructuredExportSchema, TurboBitWidth, TurboQuantConfig, XMemoryConfig,
-    XMemoryRetrieveConfig, render_highlighted_source_html, vfs_ls,
+    CitationSpan, ConversationTurn, DeepResearchConfig, ExactDistanceMetric, FacetField,
+    GraphRagConfig, GraphRagMode, LeannSearchConfig, MemR3Config, MemoInterrogateConfig,
+    MemorillaConfig, MetadataFilter, PageIndexConfig, PageIndexTree, QueryRequest, ScrollCursor,
+    SearchRecipe, SessionSearchConfig, StructuredExportField, StructuredExportSchema,
+    TurboBitWidth, TurboQuantConfig, XMemoryConfig, XMemoryRetrieveConfig,
+    render_highlighted_source_html, vfs_ls,
 };
 
 /// Pure HTTP response produced by [`handle_http_request`], enabling deterministic testing without sockets.
@@ -2880,6 +2881,63 @@ fn handle_http_request_inner(wiki: &mut AgentWiki, raw_path: &str, now: Timestam
                 ("hits", JsonValue::Number(res.base.hits.len() as f64)),
                 ("rendered", JsonValue::String(res.base.rendered)),
             ]))
+        }
+        "/api/profile" => {
+            let cfg = StaticDynamicProfileConfig {
+                project_scope: query_param(query_str, "project"),
+                agent_id: query_param(query_str, "agent"),
+                ..StaticDynamicProfileConfig::default()
+            };
+            let prof = wiki.static_dynamic_profile(now, &cfg);
+            HttpResponse::json(&prof.to_json())
+        }
+        "/api/faq" => {
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let ps = query_param(query_str, "project");
+            if q.trim().is_empty() {
+                HttpResponse::json(&wiki.store.faqs().to_json())
+            } else {
+                let hits = wiki.match_faq(&q, ps.as_deref(), false, 5);
+                let arr: Vec<JsonValue> = hits
+                    .into_iter()
+                    .map(|h| {
+                        JsonValue::object(vec![
+                            ("id", JsonValue::String(h.entry.id)),
+                            ("question", JsonValue::String(h.entry.question)),
+                            ("answer", JsonValue::String(h.entry.answer)),
+                            ("score", JsonValue::Number(h.score)),
+                            ("short_circuited", JsonValue::Bool(h.short_circuited)),
+                        ])
+                    })
+                    .collect();
+                HttpResponse::json(&JsonValue::object(vec![("matches", JsonValue::Array(arr))]))
+            }
+        }
+        "/api/rewrite-query" => {
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let history: Vec<ConversationTurn> =
+                query_param(query_str, "history").map_or_default(|h| {
+                    h.split('|')
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| ConversationTurn::user(s.trim()))
+                        .collect()
+                });
+            let res = wiki.rewrite_query(&history, &q);
+            HttpResponse::json(&res.to_json())
+        }
+        "/api/memorilla-slots" => {
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let num_slots = query_param(query_str, "slots")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(12);
+            let cfg = MemorillaConfig {
+                num_slots,
+                project_scope: query_param(query_str, "project"),
+                agent_id: query_param(query_str, "agent"),
+                ..MemorillaConfig::default()
+            };
+            let pkt = wiki.memorilla_slots(&q, now, &cfg);
+            HttpResponse::json(&pkt.to_json())
         }
         "/api/graph" => {
             let mermaid = render_architecture_mermaid(&wiki.store, 32);

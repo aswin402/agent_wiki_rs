@@ -1,4 +1,4 @@
-//! CLI runner for the 46-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 47-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v0.23.0 (xMemory+MeMo+PageIndexV2)",
+        "AgentWiki v0.24.0 (Supermemory+QAnything+Memorilla)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 46-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 47-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -853,7 +853,7 @@ fn main() {
         "=== Track 44: v0.21.0 Lean MCP Profiles + Parallel Julia-1 Rerank + AWBN v2 Fast Cold-Start ==="
     );
     println!(
-        "  MCP Core (12 vs 125 tools): -{:.1}% schema bytes ({}) | Parallel Julia-1 (4 slots): {:.2}x faster ({})",
+        "  MCP Core (12 vs 130 tools): -{:.1}% schema bytes ({}) | Parallel Julia-1 (4 slots): {:.2}x faster ({})",
         t44.mcp_core_schema_savings * 100.0,
         t44.mcp_profiles_ok,
         t44.julia_parallel_speedup_x,
@@ -898,5 +898,28 @@ fn main() {
     println!(
         "  MeMo 5-Stage SFT JSONL:     {} | PageIndex v2 Split/Thin/ToC/MCTS+J1: {}",
         t46.memo_5stage_sft_export_ok, t46.pageindex_v2_split_thin_toc_mcts_ok
+    );
+
+    let t47 = &summary.track47_v0240_supermemory_qanything_memorilla;
+    println!();
+    println!(
+        "=== Track 47: v0.24.0 Supermemory Profiles/Router + QAnything FAQ/Rewrite/Threshold + Memorilla K-Slots ==="
+    );
+    println!(
+        "  Static/Dynamic Profile:     {} | Extends/Derives/Soft-Forget: {}",
+        t47.static_dynamic_profile_disjoint_ok, t47.extends_derives_soft_forget_ok
+    );
+    println!(
+        "  QAnything FAQ Direct-Hit:   {} ({:.1} us) | Rewrite (+{:.1}pp) & Threshold Gate: {}",
+        t47.faq_direct_hit_numeric_guard_harvest_ok,
+        t47.faq_direct_hit_us,
+        t47.rewrite_recall_gain_pp,
+        t47.query_rewrite_and_threshold_ok
+    );
+    println!(
+        "  Memorilla K-Slot Bridge:    {} ({:.2}x compression) | Proxy Memory Router & .awbin: {}",
+        t47.memorilla_k_slot_bridge_and_export_ok,
+        t47.memorilla_compression_ratio,
+        t47.proxy_memory_router_and_persistence_ok
     );
 }

@@ -53,6 +53,11 @@ pub enum EdgeKind {
     CoAccessed,
     /// Materialized `Cognee`-style `NodeSet` membership (`node --belongs_to_set--> NodeSet::name`).
     BelongsToSet,
+    /// Non-destructive `Supermemory`-style memory enrichment (`Enrichment --memory_extends--> Target`),
+    /// appending granular context/examples without superseding the base memory.
+    MemoryExtends,
+    /// Inferred secondary conclusion (`Derived --derives--> Source(s)`) preserving full provenance.
+    Derives,
 }
 
 impl EdgeKind {
@@ -76,6 +81,8 @@ impl EdgeKind {
             Self::SkillFailsUnder => 0.70,
             Self::DocDriftsFrom => 0.65,
             Self::BelongsToSet => 0.72,
+            Self::MemoryExtends => 1.28,
+            Self::Derives => 1.12,
             Self::Contradicts => 0.35,
         }
     }
@@ -108,6 +115,8 @@ impl EdgeKind {
             Self::MentionsEntity => "mentions_entity",
             Self::CoAccessed => "co_accessed",
             Self::BelongsToSet => "belongs_to_set",
+            Self::MemoryExtends => "memory_extends",
+            Self::Derives => "derives",
         }
     }
 }

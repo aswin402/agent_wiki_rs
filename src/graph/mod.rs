@@ -23,9 +23,10 @@ pub use algo::{
 };
 
 pub use belief_revision::{
-    ConflictAlert, MemAction, MemUpsertOutcome, MemoryHistoryEntry, MemoryHistoryReport,
-    RetainAction, RetainOutcome, active_conflicts, contract_node, mem_upsert, memory_history,
-    restore_expired_node, retain_node, set_node_immutable,
+    ConflictAlert, MemAction, MemUpsertOutcome, MemoryDeriveOutcome, MemoryExtendOutcome,
+    MemoryHistoryEntry, MemoryHistoryReport, RetainAction, RetainOutcome, active_conflicts,
+    contract_node, derive_memory, extend_memory, mem_upsert, memory_history, restore_expired_node,
+    retain_node, set_node_immutable,
 };
 pub use branch::{
     BranchDiffReport, BranchInfo, BranchMergeReport, BranchRegistry, BranchSnapshot,

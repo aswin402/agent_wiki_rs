@@ -27,9 +27,9 @@
     <br />
     <a href="docs/EXTERNAL_BENCHMARK_SHOWDOWN.md">External Showdown</a>
     &middot;
-    <a href="docs/BENCHMARK_LOG.md">46-Track Benchmarks</a>
+    <a href="docs/BENCHMARK_LOG.md">47-Track Benchmarks</a>
     &middot;
-    <a href="CHANGELOG.md">Changelog (v0.23.0)</a>
+    <a href="CHANGELOG.md">Changelog (v0.24.0)</a>
     &middot;
     <a href="https://github.com/aswin402/agent_wiki_rs/issues/new">Report Bug</a>
     &middot;
@@ -225,6 +225,7 @@ Measured deterministically across **42 adversarial evaluation tracks** (`forge r
 | **T44 — `v0.21.0` Lean MCP Profiles (`12` Core `-91.4%` schema + `wiki_dispatch`) / Parallel 4-Slot `Julia-1` Rerank / Direct-Typed `AWBN` v2 (`2.92×` load, `0.31×` JSON, Companion+WAL)** | — | — | — | **`-91.4%` MCP / `3.97×` Julia / `2.92×` (`0.31×`) `AWBN` v2** |
 | **T45 — `v0.22.0` `RAG-Anything` Modal+Filter / `Kotaemon` `ReWOO` DAG+`MindMap` / Verbatim Citation Guard / Zero-LLM Pseudo-HyDE / `Ragas` Multi-Turn, `AspectCritic` & 1–5 `RubricsScore` (`Julia-1`)** | — | — | — | **Exact / Exact / Exact / Exact / Exact (`+4/4` sep)** |
 | **T46 — `v0.23.0` `xMemory` Decouple+Split/Merge+Uncertainty Gate / MIT `MeMo` 3-Turn Interrogation (6× Noise) + 5-Stage SFT JSONL / `PageIndex` v2 (Split, Thin, PDF ToC Offset, `MCTS`+`Julia-1`)** | — | — | — | **Exact (`-76.4%` raw tok) / 0% Leak / 5/5 Stages / Exact** |
+| **T47 — `v0.24.0` `Supermemory` Dual `Static`/`Dynamic` Profile + `MemoryExtends`/`Derives`/Soft-Forget + `--inject-memory` Proxy / `QAnything` FAQ Direct-Hit (`19.2µs`) + `query_rewrite` (`+33.3pp`) + `score_threshold` / `Memorilla` $K$-Slot Bridge (`7.93×` comp)** | — | — | — | **Exact / `19.2µs` FAQ / `+33.3pp` Rewrite / `7.93×` $K$-Slots / Exact** |
 
 ### Real-World External Datasets, 4-Bit `Model2Vec` (`4.51 MB` RAM) & Live OpenAI Codex CLI A/B (`v0.5.0`)
 
@@ -280,7 +281,7 @@ bash benchmarks/run_live_codex_ab.sh /tmp/agent_wiki_ext_datasets /tmp/agent_wik
    ```sh
    cargo test
    ```
-4. Reproduce the full 46-track benchmark suite
+4. Reproduce the full 47-track benchmark suite
    ```sh
    forge run --release --bin agent-wiki-bench
    ```
@@ -597,8 +598,8 @@ Design ideas and algorithmic inspirations synthesized from across the AI agent &
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- MARKDOWN LINKS & IMAGES -->
-[release-shield]: https://img.shields.io/badge/version-v0.23.0-F97316?style=for-the-badge
-[release-url]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.23.0
+[release-shield]: https://img.shields.io/badge/version-v0.24.0-F97316?style=for-the-badge
+[release-url]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.24.0
 [repo-url]: https://github.com/aswin402/agent_wiki_rs
 [zero-deps-shield]: https://img.shields.io/badge/dependencies-0_crates-10B981?style=for-the-badge
 [contributors-shield]: https://img.shields.io/github/contributors/aswin402/agent_wiki_rs.svg?style=for-the-badge

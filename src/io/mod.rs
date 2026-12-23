@@ -105,8 +105,9 @@ pub use persistence::{
     save_snapshot,
 };
 pub use proxy::{
-    MAX_PROXY_BODY_BYTES, MAX_PROXY_HEADER_LINE_BYTES, MAX_PROXY_HEADERS, ProxyAction, ProxyConfig,
-    ProxyStats, process_proxy_request, serve_context_proxy, validate_upstream_url,
+    MAX_PROXY_BODY_BYTES, MAX_PROXY_HEADER_LINE_BYTES, MAX_PROXY_HEADERS, MemoryRouterConfig,
+    ProxyAction, ProxyConfig, ProxyStats, process_proxy_request, process_proxy_request_with_wiki,
+    serve_context_proxy, serve_memory_router_proxy, validate_upstream_url,
 };
 pub use session_commit::{
     MemoryDiffOp, SessionCommitReport, SessionTurnInput, commit_session,

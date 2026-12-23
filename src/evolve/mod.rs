@@ -24,6 +24,7 @@ pub mod mental_models;
 pub mod nudge;
 pub mod poison_guard;
 pub mod privacy;
+pub mod profile;
 pub mod ragas_metrics;
 pub mod scheduler;
 pub mod shield;
@@ -126,6 +127,11 @@ pub use poison_guard::{
     verify_execution_receipt,
 };
 pub use privacy::{PrivacyConfig, SanitizedText, sanitize_for_memory, sanitize_node_draft};
+pub use profile::{
+    DEFAULT_DYNAMIC_WINDOW_SECS, DYNAMIC_PROFILE_BLOCK_LABEL, ProfileBucket, ProfileBullet,
+    STATIC_PROFILE_BLOCK_LABEL, StaticDynamicProfile, StaticDynamicProfileConfig,
+    build_static_dynamic_profile, sync_static_dynamic_blocks,
+};
 pub use ragas_metrics::{
     AgentGoalReport, AspectCriticSpec, AspectCriticVerdict, ClaimVerification,
     FactualCorrectnessReport, FaithfulnessReport, FaithfulnessVerdict, MultiTurnMessage,

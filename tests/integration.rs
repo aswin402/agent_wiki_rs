@@ -705,6 +705,17 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert!(t46.memo_3turn_distractor_immunity_ok);
     assert!(t46.memo_5stage_sft_export_ok);
     assert!(t46.pageindex_v2_split_thin_toc_mcts_ok);
+
+    // Track 47: v0.24.0 Supermemory Profiles/Transitions/Router + QAnything FAQ/Rewrite/Threshold + Memorilla K-Slots.
+    let t47 = &summary.track47_v0240_supermemory_qanything_memorilla;
+    assert!(t47.static_dynamic_profile_disjoint_ok);
+    assert!(t47.extends_derives_soft_forget_ok);
+    assert!(t47.faq_direct_hit_numeric_guard_harvest_ok);
+    assert!(t47.rewrite_recall_gain_pp > 0.0);
+    assert!(t47.query_rewrite_and_threshold_ok);
+    assert!(t47.memorilla_compression_ratio >= 1.5);
+    assert!(t47.memorilla_k_slot_bridge_and_export_ok);
+    assert!(t47.proxy_memory_router_and_persistence_ok);
 }
 
 #[test]
@@ -3912,4 +3923,121 @@ fn v0230_xmemory_memo_pageindex_v2_http_e2e() {
     assert_eq!(r_pi.status, 200);
     assert!(r_pi.body.contains("\"reasoning_source\""));
     assert!(r_pi.body.contains("LedgerReplica"));
+}
+
+#[test]
+fn v0240_supermemory_qanything_memorilla_persistence_and_web_api_roundtrip() {
+    use agent_wiki_rs::io::web::handle_http_request;
+    use agent_wiki_rs::model::{MemoryCategory, MemoryTier};
+    use agent_wiki_rs::retrieval::FaqEntry;
+
+    let dir = temp_dir("v0240_e2e");
+    let json_path = dir.join("store.json");
+    let bin_path = dir.join("store.awbin");
+    let now = Timestamp(500_000);
+
+    let mut wiki = AgentWiki::new();
+    let core_id = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Core Runtime Invariant",
+                "Zero external crates and #![forbid(unsafe_code)] are mandatory.",
+                Timestamp(10_000),
+            )
+            .with_memory_category(MemoryCategory::Profile)
+            .with_immutable(true)
+            .with_trust(SourceTrust::HumanSpec, 0.98),
+        )
+        .expect("core")
+        .node_id;
+    let dyn_id = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Active Benchmark Tuning",
+                "Measuring Track 47 FAQ latency and Memorilla slot compression.",
+                Timestamp(499_500),
+            )
+            .with_memory_tier(MemoryTier::WorkingL1),
+        )
+        .expect("dyn")
+        .node_id;
+    let ext = wiki
+        .extend_memory(
+            core_id,
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Edition 2024 Requirement",
+                "Target Rust Edition 2024 with strict clippy::pedantic.",
+                now,
+            ),
+            "adds_edition",
+            now,
+        )
+        .expect("ext");
+    let drv = wiki
+        .derive_memory(
+            &[core_id, ext.extension_id],
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Supply Chain Zero Exposure",
+                "Zero crates eliminates third-party transitive dependency CVEs.",
+                now,
+            ),
+            "security_consequence",
+            now,
+        )
+        .expect("drv");
+    wiki.upsert_faq(FaqEntry::new(
+        "faq-crates",
+        "How many external crates does agent_wiki_rs use?",
+        "Zero external crates — 100% pure-std safe Rust.",
+        now,
+    ));
+
+    // JSON snapshot + `.awbin` binary snapshot lossless round-trip!
+    wiki.save(&json_path).expect("save json");
+    let _ = wiki.save_binary(&bin_path).expect("save awbin");
+    let mut from_json = AgentWiki::load(&json_path).expect("load json");
+    let from_bin = AgentWiki::load_binary(&bin_path).expect("load awbin");
+
+    assert_eq!(from_json.store.faqs().len(), 1);
+    assert_eq!(from_bin.store.faqs().len(), 1);
+    assert_eq!(from_bin.store.memory_extensions(core_id).len(), 1);
+    assert_eq!(from_bin.store.derived_from_sources(drv.derived_id).len(), 2);
+
+    // Web UI JSON APIs for v0.24.0
+    let r_prof = handle_http_request(&mut from_json, "GET", "/api/profile", now);
+    assert_eq!(r_prof.status, 200);
+    assert!(r_prof.body.contains("Core Runtime Invariant"));
+    assert!(r_prof.body.contains("Active Benchmark Tuning"));
+
+    let r_faq = handle_http_request(
+        &mut from_json,
+        "GET",
+        "/api/faq?q=How+many+external+crates+does+agent_wiki_rs+use",
+        now,
+    );
+    assert_eq!(r_faq.status, 200);
+    assert!(r_faq.body.contains("Zero external crates"));
+
+    let r_rw = handle_http_request(
+        &mut from_json,
+        "GET",
+        "/api/rewrite-query?history=Inspect+Redis+Cluster+latency&q=What+about+its+timeout",
+        now,
+    );
+    assert_eq!(r_rw.status, 200);
+    assert!(r_rw.body.contains("Redis Cluster"));
+
+    let r_mem = handle_http_request(
+        &mut from_json,
+        "GET",
+        "/api/memorilla-slots?q=Core+Runtime+Invariant&slots=4",
+        now,
+    );
+    assert_eq!(r_mem.status, 200);
+    assert!(r_mem.body.contains("\"slots\""));
+    assert!(dyn_id.raw() > 0);
 }

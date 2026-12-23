@@ -790,6 +790,12 @@ pub struct Node {
     pub index_fields: Vec<String>,
     /// Optional `Hyper-Extract` spatio-temporal coordinate / hierarchical region scope (`AutoSpatioTemporalGraph`).
     pub geo_location: Option<GeoLocation>,
+    /// Optional scheduled soft-forget timestamp (`Supermemory` `forgetAfter`, distinct from hard TTL `expires_at`).
+    pub forget_after: Option<Timestamp>,
+    /// Optional auditable reason why this node was soft-forgotten (`Supermemory` `forgetReason`).
+    pub forget_reason: Option<String>,
+    /// Timestamp when this node was explicitly soft-forgotten (`None` = active, recoverable via `unforget_node`).
+    pub forgotten_at: Option<Timestamp>,
     /// Monotonic version counter incremented on revision/refinement.
     pub version: u32,
 }
@@ -800,6 +806,19 @@ impl Node {
     pub const fn is_expired_at(&self, now: Timestamp) -> bool {
         match self.expires_at {
             Some(exp) => now.raw() >= exp.raw(),
+            None => false,
+        }
+    }
+
+    /// Returns `true` if this node is soft-forgotten (either explicitly via [`Self::forgotten_at`]
+    /// or via a scheduled [`Self::forget_after`] threshold elapsed by `now`).
+    #[must_use]
+    pub const fn is_forgotten_at(&self, now: Timestamp) -> bool {
+        if self.forgotten_at.is_some() {
+            return true;
+        }
+        match self.forget_after {
+            Some(t) => now.raw() >= t.raw(),
             None => false,
         }
     }
@@ -874,6 +893,10 @@ pub struct NodeDraft {
     pub index_fields: Vec<String>,
     /// Optional spatio-temporal coordinate / hierarchical region scope (`AutoSpatioTemporalGraph`).
     pub geo_location: Option<GeoLocation>,
+    /// Optional scheduled conditional soft-forgetting timestamp (`Supermemory` `forgetAfter`).
+    pub forget_after: Option<Timestamp>,
+    /// Optional auditable reason attached to soft-forgetting (`Supermemory` `forgetReason`).
+    pub forget_reason: Option<String>,
 }
 
 impl NodeDraft {
@@ -914,7 +937,21 @@ impl NodeDraft {
             memory_tier: MemoryTier::LongTermL2,
             index_fields: Vec::new(),
             geo_location: None,
+            forget_after: None,
+            forget_reason: None,
         }
+    }
+
+    /// Schedules conditional soft-forgetting after `forget_after` with an optional auditable `reason`
+    /// (`Supermemory`-inspired `forgetAfter` / `forgetReason`, recoverable via `unforget_node`).
+    #[must_use]
+    pub fn with_forget_after(mut self, forget_after: Timestamp, reason: impl Into<String>) -> Self {
+        self.forget_after = Some(forget_after);
+        let r = reason.into().trim().to_string();
+        if !r.is_empty() {
+            self.forget_reason = Some(r);
+        }
+        self
     }
 
     /// Attaches optional WGS84 coordinates and/or hierarchical region/zone spatial scope

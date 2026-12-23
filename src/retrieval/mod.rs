@@ -6,6 +6,7 @@ pub mod cognitive;
 pub mod compressor;
 pub mod criteria;
 pub mod deep_research;
+pub mod faq;
 pub mod filter;
 pub mod graph_rag;
 pub mod hypergraph_ppr;
@@ -13,12 +14,14 @@ pub mod leann;
 pub mod lexical;
 pub mod logic_form;
 pub mod memo;
+pub mod memorilla;
 pub mod memr3;
 pub mod model2vec;
 pub mod packer;
 pub mod pageindex;
 pub mod postprocess;
 pub mod query_cache;
+pub mod query_rewrite;
 pub mod rewoo;
 pub mod semantic;
 pub mod session_search;
@@ -49,6 +52,10 @@ pub use criteria::{
     RetrievalCriterion, StructuredExportField, StructuredExportSchema, export_structured_json,
 };
 pub use deep_research::{DeepResearchConfig, DeepResearchDossier, run_deep_research};
+pub use faq::{
+    DEFAULT_FAQ_MIN_SCORE, FaqEntry, FaqHarvestReport, FaqMatch, FaqRegistry,
+    harvest_faqs_from_episodes,
+};
 pub use filter::{FilterValue, MetadataFilter};
 pub use graph_rag::{
     CovariateClaim, GraphRagConfig, GraphRagMode, GraphRagResult, decompose_compound_query,
@@ -66,6 +73,11 @@ pub use memo::{
     InterrogationTurn, MemoDatasetExportReport, MemoInterrogateConfig, MemoInterrogationReport,
     MemoReflectionQaSample, ReflectionQaStage, export_memo_reflection_qa, memo_interrogate,
     memo_interrogate_parts,
+};
+pub use memorilla::{
+    MEMORILLA_EMBED_DIM, MemorillaConfig, MemorillaExportReport, MemorillaSlotPacket,
+    MemorillaVerificationSample, SemanticSlot, compress_to_semantic_slots,
+    export_memorilla_corpus_jsonl,
 };
 pub use memr3::{
     AbstentionVerdict, MemR3Action, MemR3Config, MemR3Result, MemR3RoundTrace,
@@ -87,6 +99,7 @@ pub use postprocess::{
     scroll_search_page,
 };
 pub use query_cache::{QueryCacheScope, SemanticCacheStats, SemanticQueryCache};
+pub use query_rewrite::{ConversationTurn, QueryRewriteResult, rewrite_followup_query};
 pub use rewoo::{
     CitationSpan, CitationVerificationReport, GhostCitation, PseudoHydeExpansion,
     RewooExecutionReport, RewooOp, RewooPlan, RewooStep, RewooStepOutput, execute_rewoo_plan,

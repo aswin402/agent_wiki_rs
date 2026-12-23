@@ -12,12 +12,13 @@ use agent_wiki_rs::evolve::{
     DispositionProfile, DistillConfig, DreamConfig, DriftConfig, FileBackRequest, GraphShapePolicy,
     InstinctConfig, JitRetrieveConfig, LifecycleConfig, LintConfig, LiveAbConfig, MemSkillEvalCase,
     MindConfig, PrivacyConfig, RagasEvalInput, ReferenceSession, RubricScale, SchedulerConfig,
-    SkillEvalCase, SkillFactoryConfig, SkillOptConfig, SleepCycleConfig, SubprocessDistillConfig,
-    TestsetGenConfig, TraceStep, VerificationCheck, accept_distilled_skill,
-    active_instincts_for_project, check_answer_leakage, draft_skill_from_reference,
-    extract_reference_from_episode, extract_reference_from_jsonl, filter_self_validating_checks,
-    parse_eval_suite_json, parse_live_ab_manifest_json, parse_paired_observations_json,
-    parse_swebench_tasks_json, run_subprocess_distillation_loop, sanitize_node_draft,
+    SkillEvalCase, SkillFactoryConfig, SkillOptConfig, SleepCycleConfig,
+    StaticDynamicProfileConfig, SubprocessDistillConfig, TestsetGenConfig, TraceStep,
+    VerificationCheck, accept_distilled_skill, active_instincts_for_project, check_answer_leakage,
+    draft_skill_from_reference, extract_reference_from_episode, extract_reference_from_jsonl,
+    filter_self_validating_checks, parse_eval_suite_json, parse_live_ab_manifest_json,
+    parse_paired_observations_json, parse_swebench_tasks_json, run_subprocess_distillation_loop,
+    sanitize_node_draft,
 };
 use agent_wiki_rs::graph::{
     CausalChainConfig, CertificationStatus, CertifiedMetric, CoAccessConfig, CommunityConfig,
@@ -31,13 +32,14 @@ use agent_wiki_rs::ingest::{
 };
 use agent_wiki_rs::io::{
     AgentFileConfig, Ed25519Keypair, EmbeddingModelPreset, HarnessTarget, JsonValue, JuliaClient,
-    LocalModelEmbedder, McpToolProfile, MemCubeExportConfig, MemFsConfig, PreCompactRequest,
-    ProxyConfig, SkillPackageConfig, SkillPackageTarget, SquashConfig, StagedFile, ToolObservation,
-    WalOp, WatchConfig, WatchState, WikiVerbosity, generate_harness_hooks_config,
-    generate_mcp_server_config, hash_to_hex, hook_observe, hook_pre_compact,
-    hook_session_end_with_observations, hook_session_start, list_staged_proposals,
-    parse_session_transcript_text, run_lsp_stdio, run_mcp_stdio_with_profile, serve_context_proxy,
-    serve_web_ui, wal_path_for, watch_loop,
+    LocalModelEmbedder, McpToolProfile, MemCubeExportConfig, MemFsConfig, MemoryRouterConfig,
+    PreCompactRequest, ProxyConfig, SkillPackageConfig, SkillPackageTarget, SquashConfig,
+    StagedFile, ToolObservation, WalOp, WatchConfig, WatchState, WikiVerbosity,
+    generate_harness_hooks_config, generate_mcp_server_config, hash_to_hex, hook_observe,
+    hook_pre_compact, hook_session_end_with_observations, hook_session_start,
+    list_staged_proposals, parse_session_transcript_text, run_lsp_stdio,
+    run_mcp_stdio_with_profile, serve_context_proxy, serve_memory_router_proxy, serve_web_ui,
+    wal_path_for, watch_loop,
 };
 use agent_wiki_rs::model::{
     AccessVisibility, AllenRelation, BlockEditOp, BlockVisibility, ClaimKey, CoreMemoryBlock,
@@ -45,12 +47,13 @@ use agent_wiki_rs::model::{
     OntologySchema, Opinion, ResolutionTier, SourceTrust, TeamRole, Timestamp,
 };
 use agent_wiki_rs::retrieval::{
-    AlignContextConfig, CanvasNodeKind, CanvasStatus, CompressConfig, DeepResearchConfig,
-    ExactDistanceMetric, FacetField, GraphRagConfig, GraphRagMode, LeannConfig, LeannSearchConfig,
-    MemR3Config, MemoInterrogateConfig, MetadataFilter, Model2VecModel, PageIndexConfig,
-    PageIndexTree, QueryRequest, RetrievalCriteria, ScrollCursor, SearchRecipe,
-    SessionSearchConfig, StructuredExportSchema, TurboBitWidth, TurboQuantConfig, VfsSearchConfig,
-    XMemoryConfig, XMemoryRetrieveConfig, render_session_hits_markdown,
+    AlignContextConfig, CanvasNodeKind, CanvasStatus, CompressConfig, ConversationTurn,
+    DeepResearchConfig, ExactDistanceMetric, FacetField, FaqEntry, GraphRagConfig, GraphRagMode,
+    LeannConfig, LeannSearchConfig, MemR3Config, MemoInterrogateConfig, MemorillaConfig,
+    MetadataFilter, Model2VecModel, PageIndexConfig, PageIndexTree, QueryRequest,
+    RetrievalCriteria, ScrollCursor, SearchRecipe, SessionSearchConfig, StructuredExportSchema,
+    TurboBitWidth, TurboQuantConfig, VfsSearchConfig, XMemoryConfig, XMemoryRetrieveConfig,
+    render_session_hits_markdown,
 };
 
 fn main() {
@@ -473,6 +476,14 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             }
             if args.iter().any(|a| a == "--show-expired") {
                 req = req.with_show_expired(true);
+            }
+            if args.iter().any(|a| a == "--show-forgotten") {
+                req = req.with_show_forgotten(true);
+            }
+            if let Some(min_s) =
+                flag_value(&args[2..], "--min-score").and_then(|s| s.parse::<f64>().ok())
+            {
+                req = req.with_score_threshold(min_s);
             }
             if let Some(crit_raw) = flag_value(&args[2..], "--criteria") {
                 req = req.with_criteria(RetrievalCriteria::parse_expr(crit_raw)?);
@@ -3539,19 +3550,39 @@ fn run() -> agent_wiki_rs::error::Result<()> {
         "proxy" => {
             let port = flag_value(&args[1..], "--port").unwrap_or("8787");
             let upstream = flag_value(&args[1..], "--upstream").unwrap_or("http://127.0.0.1:11434");
+            let inject_memory = args.iter().any(|a| a == "--inject-memory");
+            let capture_turns = args.iter().any(|a| a == "--capture-turns");
             let bind_addr = format!("127.0.0.1:{port}");
-            println!(
-                "Starting AgentWiki transparent headroom context proxy on http://{bind_addr} -> {upstream}"
-            );
-            let mut wiki = load_or_new(&db_path)?;
-            serve_context_proxy(
-                &ProxyConfig {
-                    bind_addr,
-                    upstream_base_url: upstream.to_string(),
-                    ..ProxyConfig::default()
-                },
-                &mut wiki.ccr,
-            )?;
+            let mut wiki = load_with_local_model(&db_path)?;
+            let proxy_cfg = ProxyConfig {
+                bind_addr: bind_addr.clone(),
+                upstream_base_url: upstream.to_string(),
+                ..ProxyConfig::default()
+            };
+            if inject_memory {
+                let router_cfg = MemoryRouterConfig {
+                    inject_memory: true,
+                    project_scope: flag_value(&args[1..], "--project").map(ToString::to_string),
+                    agent_id: flag_value(&args[1..], "--agent").map(ToString::to_string),
+                    memory_token_budget: flag_value(&args[1..], "--memory-budget")
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(600),
+                    capture_turns,
+                    score_threshold: flag_value(&args[1..], "--min-score")
+                        .and_then(|s| s.parse::<f64>().ok()),
+                    ..MemoryRouterConfig::default()
+                };
+                println!(
+                    "Starting AgentWiki transparent Memory Router proxy on http://{bind_addr} -> {upstream} (inject_memory=true, capture_turns={capture_turns}, budget={})",
+                    router_cfg.memory_token_budget
+                );
+                serve_memory_router_proxy(&proxy_cfg, &router_cfg, &mut wiki, now_ts)?;
+            } else {
+                println!(
+                    "Starting AgentWiki transparent headroom context proxy on http://{bind_addr} -> {upstream}"
+                );
+                serve_context_proxy(&proxy_cfg, &mut wiki.ccr)?;
+            }
         }
         "okf-attest" => {
             let sub = args.get(1).map_or("audit", String::as_str);
@@ -5617,6 +5648,273 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 println!("{}", res.base.rendered);
             }
         }
+        "extend" => {
+            if args.len() < 4 {
+                eprintln!("Usage: agent-wiki extend <target_node_id> <title> <body> [--label <l>]");
+                process::exit(2);
+            }
+            let target = NodeId(
+                args[1]
+                    .strip_prefix('n')
+                    .or_else(|| args[1].strip_prefix('N'))
+                    .unwrap_or(&args[1])
+                    .parse::<u64>()
+                    .unwrap_or(0),
+            );
+            let label = flag_value(&args[4..], "--label").unwrap_or("extends");
+            let mut wiki = load_or_new(&db_path)?;
+            let draft = NodeDraft::new(NodeKind::Fact, &args[2], &args[3], now_ts())
+                .with_trust(SourceTrust::AgentObserved, 0.88);
+            let out = wiki.extend_memory(target, draft, label, now_ts())?;
+            wiki.save(&db_path)?;
+            println!(
+                "Extended {} with {} via MemoryExtends edge {}",
+                out.target_id, out.extension_id, out.edge_id
+            );
+        }
+        "derive" => {
+            if args.len() < 4 {
+                eprintln!("Usage: agent-wiki derive <src1,src2,...> <title> <body> [--label <l>]");
+                process::exit(2);
+            }
+            let sources: Vec<NodeId> = args[1]
+                .split(',')
+                .filter_map(|s| {
+                    s.trim()
+                        .strip_prefix('n')
+                        .or_else(|| s.trim().strip_prefix('N'))
+                        .unwrap_or(s.trim())
+                        .parse::<u64>()
+                        .ok()
+                        .map(NodeId)
+                })
+                .collect();
+            let label = flag_value(&args[4..], "--label").unwrap_or("derives_from");
+            let mut wiki = load_or_new(&db_path)?;
+            let draft = NodeDraft::new(NodeKind::Fact, &args[2], &args[3], now_ts())
+                .with_trust(SourceTrust::AgentObserved, 0.90);
+            let out = wiki.derive_memory(&sources, draft, label, now_ts())?;
+            wiki.save(&db_path)?;
+            println!(
+                "Derived {} from {:?} via Derives edge {} (discounted_prob={:.3})",
+                out.derived_id, out.source_ids, out.edge_id, out.discounted_probability
+            );
+        }
+        "forget" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki forget <node_id> [--reason <msg>] [--after <unix_ts>]"
+                );
+                process::exit(2);
+            }
+            let nid = NodeId(
+                args[1]
+                    .strip_prefix('n')
+                    .or_else(|| args[1].strip_prefix('N'))
+                    .unwrap_or(&args[1])
+                    .parse::<u64>()
+                    .unwrap_or(0),
+            );
+            let reason = flag_value(&args[2..], "--reason").unwrap_or("soft-forgotten via CLI");
+            let mut wiki = load_or_new(&db_path)?;
+            if let Some(after) =
+                flag_value(&args[2..], "--after").and_then(|s| s.parse::<u64>().ok())
+            {
+                wiki.schedule_forget_memory(nid, Timestamp(after), reason)?;
+                println!("Scheduled soft-forget for {nid} at t={after} ({reason})");
+            } else {
+                wiki.soft_forget_memory(nid, reason, now_ts())?;
+                println!(
+                    "Soft-forgotten {nid} ({reason}) — recoverable with `agent-wiki unforget {nid}`"
+                );
+            }
+            wiki.save(&db_path)?;
+        }
+        "unforget" => {
+            if args.len() < 2 {
+                eprintln!("Usage: agent-wiki unforget <node_id>");
+                process::exit(2);
+            }
+            let nid = NodeId(
+                args[1]
+                    .strip_prefix('n')
+                    .or_else(|| args[1].strip_prefix('N'))
+                    .unwrap_or(&args[1])
+                    .parse::<u64>()
+                    .unwrap_or(0),
+            );
+            let mut wiki = load_or_new(&db_path)?;
+            let restored = wiki.unforget_memory(nid)?;
+            wiki.save(&db_path)?;
+            println!("Unforget {nid}: restored={restored}");
+        }
+        "profile" => {
+            let mut wiki = load_or_new(&db_path)?;
+            let cfg = StaticDynamicProfileConfig {
+                project_scope: flag_value(&args[1..], "--project").map(ToString::to_string),
+                agent_id: flag_value(&args[1..], "--agent").map(ToString::to_string),
+                dynamic_window_secs: flag_value(&args[1..], "--window")
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(agent_wiki_rs::evolve::DEFAULT_DYNAMIC_WINDOW_SECS),
+                ..StaticDynamicProfileConfig::default()
+            };
+            let prof = if args.iter().any(|a| a == "--sync-blocks") {
+                let p = wiki.sync_static_dynamic_profile_blocks(now_ts(), &cfg)?;
+                wiki.save(&db_path)?;
+                p
+            } else {
+                wiki.static_dynamic_profile(now_ts(), &cfg)
+            };
+            println!(
+                "StaticDynamicProfile ({}): static={} ({} tok), dynamic={} ({} tok)\n{}",
+                prof.namespace,
+                prof.static_facts.len(),
+                prof.static_tokens,
+                prof.dynamic_context.len(),
+                prof.dynamic_tokens,
+                prof.render_combined()
+            );
+        }
+        "faq" => {
+            let sub = args.get(1).map_or("list", String::as_str);
+            let mut wiki = load_or_new(&db_path)?;
+            match sub {
+                "upsert" => {
+                    if args.len() < 5 {
+                        eprintln!(
+                            "Usage: agent-wiki faq upsert <id> <question> <answer> [--variants v1|v2] [--project <p>]"
+                        );
+                        process::exit(2);
+                    }
+                    let mut entry = FaqEntry::new(&args[2], &args[3], &args[4], now_ts());
+                    if let Some(vs) = flag_value(&args[5..], "--variants") {
+                        entry = entry.with_variants(vs.split('|'));
+                    }
+                    if let Some(ps) = flag_value(&args[5..], "--project") {
+                        entry = entry.with_project_scope(ps);
+                    }
+                    let id = wiki.upsert_faq(entry);
+                    wiki.save(&db_path)?;
+                    println!("Upserted verified FAQ '{id}'");
+                }
+                "match" => {
+                    if args.len() < 3 {
+                        eprintln!("Usage: agent-wiki faq match <query> [--project <p>]");
+                        process::exit(2);
+                    }
+                    let ps = flag_value(&args[3..], "--project");
+                    let hits = wiki.match_faq(&args[2], ps, false, 5);
+                    if hits.is_empty() {
+                        println!("No FAQ matches for '{}'", args[2]);
+                    } else {
+                        for h in hits {
+                            println!(
+                                "[{}] score={:.3} short_circuit={} verified={} | Q: {} -> A: {}",
+                                h.entry.id,
+                                h.score,
+                                h.short_circuited,
+                                h.entry.verified,
+                                h.entry.question,
+                                h.entry.answer
+                            );
+                        }
+                    }
+                }
+                "harvest" => {
+                    let min_occ = flag_value(&args[2..], "--min-occ")
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(2);
+                    let auto_verify = args.iter().any(|a| a == "--verify");
+                    let rep = wiki.harvest_faqs(min_occ, auto_verify, now_ts());
+                    wiki.save(&db_path)?;
+                    println!(
+                        "Harvested {} FAQs from {} episodes (skipped_existing={}): {:?}",
+                        rep.faqs_harvested,
+                        rep.episodes_scanned,
+                        rep.skipped_existing,
+                        rep.harvested_ids
+                    );
+                }
+                _ => {
+                    println!("Stored FAQs ({}):", wiki.store.faqs().len());
+                    for e in wiki.store.faqs().entries() {
+                        println!(
+                            "  [{}] hits={} verified={} Q: {}",
+                            e.id, e.hit_count, e.verified, e.question
+                        );
+                    }
+                }
+            }
+        }
+        "rewrite-query" => {
+            if args.len() < 3 {
+                eprintln!(
+                    "Usage: agent-wiki rewrite-query <prior_turn1|prior_turn2> <followup_query>"
+                );
+                process::exit(2);
+            }
+            let wiki = load_or_new(&db_path)?;
+            let history: Vec<ConversationTurn> = args[1]
+                .split('|')
+                .map(|t| ConversationTurn::user(t.trim()))
+                .collect();
+            let res = wiki.rewrite_query(&history, &args[2]);
+            println!(
+                "Rewritten (changed={}, conf={:.2}, entities={:?}, reasons={:?}):\n  {}",
+                res.was_rewritten,
+                res.confidence,
+                res.resolved_entities,
+                res.reasons,
+                res.rewritten
+            );
+        }
+        "memorilla-slots" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki memorilla-slots <query> [--slots 12] [--project <p>] [--agent <a>]"
+                );
+                process::exit(2);
+            }
+            let wiki = load_or_new(&db_path)?;
+            let cfg = MemorillaConfig {
+                num_slots: flag_value(&args[2..], "--slots")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(12),
+                project_scope: flag_value(&args[2..], "--project").map(ToString::to_string),
+                agent_id: flag_value(&args[2..], "--agent").map(ToString::to_string),
+                ..MemorillaConfig::default()
+            };
+            let pkt = wiki.memorilla_slots(&args[1], now_ts(), &cfg);
+            println!(
+                "Memorilla K={} slots (compressed={} tok vs top-k={} tok, ratio={:.2}x, bridge_slots={}):\n{}",
+                pkt.slots.len(),
+                pkt.compressed_tokens,
+                pkt.raw_topk_tokens,
+                pkt.compression_ratio,
+                pkt.multi_hop_bridge_slots,
+                pkt.rendered_prompt
+            );
+        }
+        "memorilla-export" => {
+            let out_path = args
+                .get(1)
+                .filter(|a| !a.starts_with("--"))
+                .map(PathBuf::from);
+            let ps = flag_value(&args[1..], "--project");
+            let wiki = load_or_new(&db_path)?;
+            let rep = wiki.export_memorilla_jsonl(&[], now_ts(), ps);
+            if let Some(p) = out_path {
+                fs::write(&p, &rep.jsonl)?;
+                println!(
+                    "Exported {} Memorilla node embeddings (dim={}) to {}",
+                    rep.node_records,
+                    rep.embedding_dim,
+                    p.display()
+                );
+            } else {
+                println!("{}", rep.jsonl);
+            }
+        }
         "mcp" => {
             let profile = flag_value(&args[1..], "--profile")
                 .map_or_else(McpToolProfile::from_env, McpToolProfile::parse_str);
@@ -5718,7 +6016,7 @@ fn print_usage() {
            model2vec-quantize <hf_dir> <out.m2v4>                    Quantize HuggingFace Model2Vec .safetensors into compact 4-bit .m2v4 cache\n  \
            model2vec-pack <model|m2v4> <query> [budget]              Hybrid 4-bit Model2Vec + Extended RaBitQ-4bit HNSW + Hypergraph packing\n  \
            communities [--agent <id>] [--limit N]                    Inspect 2-level Attributed Community Hierarchy & zero-LLM extractive reports\n  \
-           search <query> [top_k] [--filter <expr>] [--max-per-source N] [--soft-project <f>] [--show-expired] [--criteria <expr>] Cognitive-spectral search\n  \
+           search <query> [top_k] [--filter <expr>] [--max-per-source N] [--soft-project <f>] [--show-expired] [--show-forgotten] [--min-score F] [--criteria <expr>] Cognitive-spectral search\n  \
            convert <file> [--out <out.md>] [--ingest]                Convert .docx/.xlsx/.pptx/.pdf/.html/.csv/.eml/.epub/.zip via pure-std MarkItDown\n  \
            leann-build [--out <path.leann>]                          Build zero-vector LEANN High-Degree-Pruned CSR index (>90% storage reduction)\n  \
            leann-search <query> [top_k] [--filter <expr>]            Run LEANN Two-Level AQ->EQ search with batched on-the-fly recomputation\n  \
@@ -5741,7 +6039,7 @@ fn print_usage() {
            chart-ask <query> [--dir <root>] [--symbol-intact]        Recall verified hash-pinned charts (auto-invalidates on file edit, auto-restores on revert)\n  \
            chart-prune [--dir <root>]                                Prune stale navigational charts whose backing files no longer match\n  \
            align-request <request.json> [--live-tail N]              Apply headroom Tool-Schema CacheAligner + Live-Zone-Only tool-output compression\n  \
-           proxy [--port 8787] [--upstream http://127.0.0.1:11434]   Run transparent local HTTP/1.1 LLM context-compression & KV-cache alignment proxy\n  \
+           proxy [--port 8787] [--upstream http://127.0.0.1:11434] [--inject-memory] [--capture-turns] Transparent HTTP/1.1 LLM context & Memory Router proxy\n  \
            lifecycle [--no-pin]                                      Run MemOS 3-tier MemLifecycle sweep (WorkingL1 <-> LongTermL2 <-> ActivationL3 + L3 pin)\n  \
            mem-read <file_or_text> [--title <t>] [--tier <tier>]     Unified multi-modal MemReader front door (redact -> SmartCrusher -> upsert -> queue)\n  \
            lineage <node_id_or_source_path>                          CocoInsight reverse/forward incremental dataflow lineage & delete-impact inspector\n  \
@@ -5792,6 +6090,15 @@ fn print_usage() {
            memo-ask <query> [--turns N] [--witness-url <url>]        MIT MeMo 3-turn Detective Witness Interrogation (distractor-immune witness brief)\n  \
            memo-export [out.jsonl] [--max N] [--agent <a>]           Compile 5-stage MeMo Reflection-QA ChatML SFT dataset from clean hypergraph\n  \
            pageindex-v2 <file.md> [query] [--toc-file <f>] [--julia] PageIndex v2 (split oversized, thin stubs, PDF ToC offset repair & MCTS search)\n  \
+           extend <node_id> <title> <body> [--label <l>]             Supermemory non-destructive MemoryExtends enrichment without superseding target\n  \
+           derive <src1,src2> <title> <body> [--label <l>]           Supermemory Derives inference with conservative Subjective Logic discounting\n  \
+           forget <node_id> [--reason <msg>] [--after <ts>]          Supermemory auditable soft-forget / scheduled forgetAfter (recoverable via unforget)\n  \
+           unforget <node_id>                                        Restore a soft-forgotten or forget-scheduled memory back to active visibility\n  \
+           profile [--project <p>] [--agent <a>] [--sync-blocks]     Supermemory dual Static vs Dynamic always-on context profile\n  \
+           faq <list|upsert|match|harvest> [...]                     QAnything first-class direct-hit FAQ registry & episode auto-harvest\n  \
+           rewrite-query <turn1|turn2> <followup>                    QAnything zero-LLM conversation-aware standalone query rewriter\n  \
+           memorilla-slots <query> [--slots 12] [--project <p>]      Memorilla query-conditioned K-slot orthogonal cross-attention bottleneck\n  \
+           memorilla-export [out.jsonl] [--project <p>]              Export active node embeddings + FactKG triples in Memorilla JSONL format\n  \
            okf-validate <bundle_dir>                                 Validate OKF v0.3 conformance (type, index.md, links, URIs)\n  \
            okf-import <bundle_dir>                                   Import OKF v0.3 bundle preserving resources & custom keys\n  \
            research <query> [--file-back] [budget]                   Run 3-pass DeepResearch with file:line citations & Mermaid\n  \
@@ -5819,7 +6126,7 @@ fn print_usage() {
            compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (drift, how-to guides, llms.txt, static HTML)\n  \
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp [--profile core|dev|full]                             Run stdio MCP JSON-RPC 2.0 server (12 Core / 24 Dev / 125 Full tools + lazy wiki_dispatch)\n\n\
-         Run `forge run --release --bin agent-wiki-bench` for the 46-track benchmark suite."
+           mcp [--profile core|dev|full]                             Run stdio MCP JSON-RPC 2.0 server (12 Core / 24 Dev / 130 Full tools + lazy wiki_dispatch)\n\n\
+         Run `forge run --release --bin agent-wiki-bench` for the 47-track benchmark suite."
     );
 }

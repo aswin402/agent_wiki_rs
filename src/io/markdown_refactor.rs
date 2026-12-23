@@ -619,6 +619,8 @@ pub fn export_graph_dot(store: &HypergraphStore, max_nodes: usize) -> String {
                 EdgeKind::Contradicts | EdgeKind::SkillFailsUnder => "dashed, color=\"#DC2626\"",
                 EdgeKind::Supersedes => "bold, color=\"#D97706\"",
                 EdgeKind::BelongsToSet => "dotted, color=\"#7C3AED\"",
+                EdgeKind::MemoryExtends => "solid, color=\"#059669\"",
+                EdgeKind::Derives => "dashed, color=\"#2563EB\"",
                 _ => "solid, color=\"#475569\"",
             };
             let _ = writeln!(

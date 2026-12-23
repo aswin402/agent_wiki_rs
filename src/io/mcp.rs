@@ -16,24 +16,24 @@ use crate::evolve::{
     JitRetrieveConfig, LifecycleConfig, LintConfig, MemSkillEvalCase, MemTaskScheduler, MindConfig,
     MultiTurnMessage, MultiTurnRole, MultiTurnSample, NudgeConfig, PlaybookDelta, PrivacyConfig,
     RagasEvalInput, ReferenceSession, RubricScale, ScheduledTaskKind, SchedulerConfig,
-    SkillEvalCase, SkillFactoryConfig, SkillOptConfig, SleepCycleConfig, StudentTrialTrace,
-    TaskPriority, TestsetGenConfig, ToolCallSpec, ToolCallTrace, TraceStep, TurnObservation,
-    VerificationCheck, active_instincts_for_project, apply_pitfall_patch,
-    apply_prospective_indexing, approve_pending_mutation, attach_drift_edges,
-    attach_receipt_to_node, audit_forged_reasoning, auto_tune_corpus, check_answer_leakage,
-    compile_mental_model, compile_source_into_wiki, curate_node_playbook, detect_doc_code_drift,
-    draft_skill_from_reference, enforce_shield_quarantine, evaluate_agent_goal_accuracy,
-    evaluate_aspect_critic, evaluate_ragas, evaluate_rubrics_score, evolve_instincts_to_skills,
-    evolve_memory_policy, evolve_target_gepa, extract_reference_from_episode,
-    extract_reference_from_jsonl, faithfulness_critic, file_back_synthesis,
-    filter_self_validating_checks, find_first_divergence, generate_eval_testset,
-    issue_execution_receipt, jit_retrieve_or_fallback, observe_instinct, optimize_skill_text,
-    predict_next_turn, prefetch_and_pin_hot_block, read_or_refresh_mental_model,
-    record_episode_feedback, refresh_stale_mental_models, reject_pending_mutation,
-    review_turn_and_nudge, rollback_mutation, run_dream_cycle, run_memory_lifecycle,
-    run_sleep_cycle, run_structural_lint, sanitize_for_memory, sanitize_node_draft,
-    scan_store_security, screen_retrieved_with_mind, synthesize_domain_skill,
-    verify_execution_receipt,
+    SkillEvalCase, SkillFactoryConfig, SkillOptConfig, SleepCycleConfig,
+    StaticDynamicProfileConfig, StudentTrialTrace, TaskPriority, TestsetGenConfig, ToolCallSpec,
+    ToolCallTrace, TraceStep, TurnObservation, VerificationCheck, active_instincts_for_project,
+    apply_pitfall_patch, apply_prospective_indexing, approve_pending_mutation, attach_drift_edges,
+    attach_receipt_to_node, audit_forged_reasoning, auto_tune_corpus, build_static_dynamic_profile,
+    check_answer_leakage, compile_mental_model, compile_source_into_wiki, curate_node_playbook,
+    detect_doc_code_drift, draft_skill_from_reference, enforce_shield_quarantine,
+    evaluate_agent_goal_accuracy, evaluate_aspect_critic, evaluate_ragas, evaluate_rubrics_score,
+    evolve_instincts_to_skills, evolve_memory_policy, evolve_target_gepa,
+    extract_reference_from_episode, extract_reference_from_jsonl, faithfulness_critic,
+    file_back_synthesis, filter_self_validating_checks, find_first_divergence,
+    generate_eval_testset, issue_execution_receipt, jit_retrieve_or_fallback, observe_instinct,
+    optimize_skill_text, predict_next_turn, prefetch_and_pin_hot_block,
+    read_or_refresh_mental_model, record_episode_feedback, refresh_stale_mental_models,
+    reject_pending_mutation, review_turn_and_nudge, rollback_mutation, run_dream_cycle,
+    run_memory_lifecycle, run_sleep_cycle, run_structural_lint, sanitize_for_memory,
+    sanitize_node_draft, scan_store_security, screen_retrieved_with_mind,
+    sync_static_dynamic_blocks, synthesize_domain_skill, verify_execution_receipt,
 };
 use crate::graph::{
     BusinessTerm, CausalChainConfig, CertificationStatus, CertifiedMetric, CoAccessConfig,
@@ -41,11 +41,12 @@ use crate::graph::{
     HypergraphStore, JoinWarning, MemAction, MemifyConfig, MergeStrategy, MotifPattern,
     StackGraphIndex, add_to_node_sets, analyze_impact, analyze_topology, chart_codebase_discovery,
     checkout_branch, cherry_pick_nodes, compute_dominators, condensation_and_cycle_breakers,
-    delete_branch, diff_branches, drain_consolidation_queue, enqueue_consolidation_candidates,
-    evaluate_datalog, find_motif_matches, find_spof, fork_branch, list_branches, list_node_sets,
-    mem_upsert, memory_history, merge_branch, nodes_in_set, parse_datalog_rules,
-    promote_co_accessed_edges, resolve_duplicate_entities, retain_data_point, retain_node,
-    run_memify_enrichment, trace_causal_chains, why_connected,
+    delete_branch, derive_memory, diff_branches, drain_consolidation_queue,
+    enqueue_consolidation_candidates, evaluate_datalog, extend_memory, find_motif_matches,
+    find_spof, fork_branch, list_branches, list_node_sets, mem_upsert, memory_history,
+    merge_branch, nodes_in_set, parse_datalog_rules, promote_co_accessed_edges,
+    resolve_duplicate_entities, retain_data_point, retain_node, run_memify_enrichment,
+    trace_causal_chains, why_connected,
 };
 use crate::ingest::{
     ChunkerConfig, CstKind, MarkItDown, MemReadConfig, MerkleFileLeaf, MerkleTree,
@@ -91,22 +92,23 @@ use crate::model::{
     TeamRole, Timestamp,
 };
 use crate::retrieval::{
-    AlignContextConfig, CanvasNodeKind, CanvasStatus, CcrCache, CompressConfig, DeepResearchConfig,
-    Embedder, ExactDistanceMetric, FacetField, GraphRagConfig, GraphRagMode, LeannConfig,
-    LeannCsrIndex, LeannSearchConfig, MemR3Config, MemoInterrogateConfig, MetadataFilter,
-    PackerConfig, PageIndexConfig, PageIndexForest, PageIndexTree, QueryRequest, RetrievalCriteria,
-    RetrievalEngine, ScrollCursor, SearchRecipe, SessionContextWindow, SessionSearchConfig,
-    StructuredExportSchema, TurboBitWidth, TurboQuantConfig, TurboQuantIndex, VfsSearchConfig,
-    WorkingCanvas, XMemoryConfig, XMemoryHierarchy, XMemoryRetrieveConfig,
-    align_and_compress_llm_request, auto_ask, auto_merge_parent_sections, build_timeline,
-    classify_query_intent, compute_facets, drill_down_pyramid, equipped_nodes_for_agent,
-    execute_rewoo_plan_parts, expand_sentence_windows, export_memo_reflection_qa,
-    export_structured_json, group_hits_by, hydrate_nodes, local_dense_embed,
-    memo_interrogate_parts, pack_context_dedup, plan_rewoo_for_query,
-    render_highlighted_source_html, render_session_hits_markdown, run_deep_research,
-    run_graph_rag_cached, run_memr3, run_planned_ask, run_rograg, scroll_search_page,
-    synthesize_pseudo_hyde_expansion, verify_and_align_citations, vfs_cat, vfs_grep, vfs_ls,
-    vfs_tree,
+    AlignContextConfig, CanvasNodeKind, CanvasStatus, CcrCache, CompressConfig, ConversationTurn,
+    DeepResearchConfig, Embedder, ExactDistanceMetric, FacetField, FaqEntry, GraphRagConfig,
+    GraphRagMode, LeannConfig, LeannCsrIndex, LeannSearchConfig, MemR3Config,
+    MemoInterrogateConfig, MemorillaConfig, MetadataFilter, PackerConfig, PageIndexConfig,
+    PageIndexForest, PageIndexTree, QueryRequest, RetrievalCriteria, RetrievalEngine, ScrollCursor,
+    SearchRecipe, SessionContextWindow, SessionSearchConfig, StructuredExportSchema, TurboBitWidth,
+    TurboQuantConfig, TurboQuantIndex, VfsSearchConfig, WorkingCanvas, XMemoryConfig,
+    XMemoryHierarchy, XMemoryRetrieveConfig, align_and_compress_llm_request, auto_ask,
+    auto_merge_parent_sections, build_timeline, classify_query_intent, compress_to_semantic_slots,
+    compute_facets, drill_down_pyramid, equipped_nodes_for_agent, execute_rewoo_plan_parts,
+    expand_sentence_windows, export_memo_reflection_qa, export_memorilla_corpus_jsonl,
+    export_structured_json, group_hits_by, harvest_faqs_from_episodes, hydrate_nodes,
+    local_dense_embed, memo_interrogate_parts, pack_context_dedup, plan_rewoo_for_query,
+    render_highlighted_source_html, render_session_hits_markdown, rewrite_followup_query,
+    run_deep_research, run_graph_rag_cached, run_memr3, run_planned_ask, run_rograg,
+    scroll_search_page, synthesize_pseudo_hyde_expansion, verify_and_align_citations, vfs_cat,
+    vfs_grep, vfs_ls, vfs_tree,
 };
 
 /// `CodeWiki v2.0`-inspired MCP file side-channel spillover: if `content` exceeds `max_inline_tokens`,
@@ -639,6 +641,19 @@ fn handle_tool_call(
                 .unwrap_or(false)
             {
                 req = req.with_show_expired(true);
+            }
+            if args
+                .and_then(|a| a.field("show_forgotten"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false)
+            {
+                req = req.with_show_forgotten(true);
+            }
+            if let Some(st) = args
+                .and_then(|a| a.field("score_threshold"))
+                .and_then(JsonValue::as_f64)
+            {
+                req = req.with_score_threshold(st);
             }
             if let Some(crit_raw) = args
                 .and_then(|a| a.field("criteria"))
@@ -2908,6 +2923,19 @@ fn handle_tool_call(
                 .unwrap_or(false)
             {
                 req = req.with_show_expired(true);
+            }
+            if args
+                .and_then(|a| a.field("show_forgotten"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false)
+            {
+                req = req.with_show_forgotten(true);
+            }
+            if let Some(st) = args
+                .and_then(|a| a.field("score_threshold"))
+                .and_then(JsonValue::as_f64)
+            {
+                req = req.with_score_threshold(st);
             }
             if let Some(crit_raw) = args
                 .and_then(|a| a.field("criteria"))
@@ -7838,6 +7866,337 @@ fn handle_tool_call(
             ])
             .to_json_string()
         }
+        "wiki_memory_transition" => {
+            let action = args
+                .and_then(|a| a.field("action"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("extend");
+            match action {
+                "extend" => {
+                    let target = args
+                        .and_then(|a| a.field("target_id"))
+                        .and_then(parse_node_id)
+                        .unwrap_or(crate::model::NodeId(0));
+                    let title = args
+                        .and_then(|a| a.field("title"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("Memory Extension");
+                    let body = args
+                        .and_then(|a| a.field("body"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let label = args
+                        .and_then(|a| a.field("label"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("extends");
+                    let draft = NodeDraft::new(crate::model::NodeKind::Fact, title, body, now)
+                        .with_trust(SourceTrust::AgentObserved, 0.88);
+                    match extend_memory(store, target, draft, label, now) {
+                        Ok(out) => JsonValue::object(vec![
+                            ("action", JsonValue::String("extend".to_string())),
+                            ("target_id", JsonValue::String(out.target_id.to_string())),
+                            (
+                                "extension_id",
+                                JsonValue::String(out.extension_id.to_string()),
+                            ),
+                            ("edge_id", JsonValue::String(out.edge_id.to_string())),
+                        ])
+                        .to_json_string(),
+                        Err(e) => {
+                            JsonValue::object(vec![("error", JsonValue::String(e.to_string()))])
+                                .to_json_string()
+                        }
+                    }
+                }
+                "derive" => {
+                    let sources: Vec<crate::model::NodeId> = args
+                        .and_then(|a| a.field("source_ids"))
+                        .and_then(JsonValue::as_array)
+                        .map_or_default(|arr| arr.iter().filter_map(parse_node_id).collect());
+                    let title = args
+                        .and_then(|a| a.field("title"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("Derived Memory");
+                    let body = args
+                        .and_then(|a| a.field("body"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let label = args
+                        .and_then(|a| a.field("label"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("derives_from");
+                    let draft = NodeDraft::new(crate::model::NodeKind::Fact, title, body, now)
+                        .with_trust(SourceTrust::AgentObserved, 0.90);
+                    match derive_memory(store, &sources, draft, label, now) {
+                        Ok(out) => JsonValue::object(vec![
+                            ("action", JsonValue::String("derive".to_string())),
+                            ("derived_id", JsonValue::String(out.derived_id.to_string())),
+                            ("edge_id", JsonValue::String(out.edge_id.to_string())),
+                            (
+                                "discounted_probability",
+                                JsonValue::Number(out.discounted_probability),
+                            ),
+                        ])
+                        .to_json_string(),
+                        Err(e) => {
+                            JsonValue::object(vec![("error", JsonValue::String(e.to_string()))])
+                                .to_json_string()
+                        }
+                    }
+                }
+                "forget" => {
+                    let nid = args
+                        .and_then(|a| a.field("node_id"))
+                        .and_then(parse_node_id)
+                        .unwrap_or(crate::model::NodeId(0));
+                    let reason = args
+                        .and_then(|a| a.field("reason"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("soft-forgotten via MCP");
+                    let res = if let Some(after) = args
+                        .and_then(|a| a.field("forget_after"))
+                        .and_then(JsonValue::as_u64)
+                    {
+                        store.schedule_forget_node(nid, Timestamp(after), reason)
+                    } else {
+                        store.soft_forget_node(nid, reason, now)
+                    };
+                    match res {
+                        Ok(ok) => JsonValue::object(vec![
+                            ("action", JsonValue::String("forget".to_string())),
+                            ("node_id", JsonValue::String(nid.to_string())),
+                            ("forgotten", JsonValue::Bool(ok)),
+                        ])
+                        .to_json_string(),
+                        Err(e) => {
+                            JsonValue::object(vec![("error", JsonValue::String(e.to_string()))])
+                                .to_json_string()
+                        }
+                    }
+                }
+                "unforget" => {
+                    let nid = args
+                        .and_then(|a| a.field("node_id"))
+                        .and_then(parse_node_id)
+                        .unwrap_or(crate::model::NodeId(0));
+                    match store.unforget_node(nid) {
+                        Ok(restored) => JsonValue::object(vec![
+                            ("action", JsonValue::String("unforget".to_string())),
+                            ("node_id", JsonValue::String(nid.to_string())),
+                            ("restored", JsonValue::Bool(restored)),
+                        ])
+                        .to_json_string(),
+                        Err(e) => {
+                            JsonValue::object(vec![("error", JsonValue::String(e.to_string()))])
+                                .to_json_string()
+                        }
+                    }
+                }
+                other => JsonValue::object(vec![(
+                    "error",
+                    JsonValue::String(format!("unknown action '{other}'")),
+                )])
+                .to_json_string(),
+            }
+        }
+        "wiki_profile" => {
+            let sync = args
+                .and_then(|a| a.field("sync_blocks"))
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let cfg = StaticDynamicProfileConfig {
+                project_scope: args
+                    .and_then(|a| a.field("project_scope"))
+                    .and_then(JsonValue::as_str)
+                    .map(ToString::to_string),
+                agent_id: args
+                    .and_then(|a| a.field("agent_id"))
+                    .and_then(JsonValue::as_str)
+                    .map(ToString::to_string),
+                dynamic_window_secs: args
+                    .and_then(|a| a.field("dynamic_window_secs"))
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(crate::evolve::DEFAULT_DYNAMIC_WINDOW_SECS),
+                ..StaticDynamicProfileConfig::default()
+            };
+            let prof = if sync {
+                sync_static_dynamic_blocks(store, now, &cfg)
+                    .unwrap_or_else(|_| build_static_dynamic_profile(store, now, &cfg))
+            } else {
+                build_static_dynamic_profile(store, now, &cfg)
+            };
+            prof.to_json().to_json_string()
+        }
+        "wiki_faq" => {
+            let action = args
+                .and_then(|a| a.field("action"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("match");
+            match action {
+                "upsert" => {
+                    let id = args
+                        .and_then(|a| a.field("id"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("faq");
+                    let q = args
+                        .and_then(|a| a.field("question"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let ans = args
+                        .and_then(|a| a.field("answer"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let mut entry = FaqEntry::new(id, q, ans, now)
+                        .with_variants(str_list(args.and_then(|a| a.field("variants"))))
+                        .with_tags(str_list(args.and_then(|a| a.field("tags"))));
+                    if let Some(ps) = args
+                        .and_then(|a| a.field("project_scope"))
+                        .and_then(JsonValue::as_str)
+                    {
+                        entry = entry.with_project_scope(ps);
+                    }
+                    let saved_id = store.faqs_mut().upsert(entry);
+                    JsonValue::object(vec![
+                        ("upserted_id", JsonValue::String(saved_id)),
+                        ("total_faqs", JsonValue::Number(store.faqs().len() as f64)),
+                    ])
+                    .to_json_string()
+                }
+                "harvest" => {
+                    let min_occ = args
+                        .and_then(|a| a.field("min_occurrences"))
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(2) as usize;
+                    let auto_verify = args
+                        .and_then(|a| a.field("auto_verify"))
+                        .and_then(JsonValue::as_bool)
+                        .unwrap_or(false);
+                    let rep = harvest_faqs_from_episodes(store, min_occ, auto_verify, now);
+                    JsonValue::object(vec![
+                        (
+                            "episodes_scanned",
+                            JsonValue::Number(rep.episodes_scanned as f64),
+                        ),
+                        (
+                            "faqs_harvested",
+                            JsonValue::Number(rep.faqs_harvested as f64),
+                        ),
+                        (
+                            "skipped_existing",
+                            JsonValue::Number(rep.skipped_existing as f64),
+                        ),
+                        (
+                            "harvested_ids",
+                            JsonValue::Array(
+                                rep.harvested_ids
+                                    .into_iter()
+                                    .map(JsonValue::String)
+                                    .collect(),
+                            ),
+                        ),
+                    ])
+                    .to_json_string()
+                }
+                "list" => store.faqs().to_json().to_json_string(),
+                _ => {
+                    let q = args
+                        .and_then(|a| a.field("query"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let ps = args
+                        .and_then(|a| a.field("project_scope"))
+                        .and_then(JsonValue::as_str);
+                    let top_k = args
+                        .and_then(|a| a.field("top_k"))
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(3) as usize;
+                    let hits = store.faqs().match_query(q, ps, false, None, top_k);
+                    let arr: Vec<JsonValue> = hits
+                        .into_iter()
+                        .map(|h| {
+                            JsonValue::object(vec![
+                                ("id", JsonValue::String(h.entry.id)),
+                                ("question", JsonValue::String(h.entry.question)),
+                                ("answer", JsonValue::String(h.entry.answer)),
+                                ("score", JsonValue::Number(h.score)),
+                                ("exact", JsonValue::Bool(h.exact)),
+                                ("short_circuited", JsonValue::Bool(h.short_circuited)),
+                            ])
+                        })
+                        .collect();
+                    JsonValue::object(vec![("matches", JsonValue::Array(arr))]).to_json_string()
+                }
+            }
+        }
+        "wiki_query_rewrite" => {
+            let query = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let history: Vec<ConversationTurn> = args
+                .and_then(|a| a.field("history"))
+                .and_then(JsonValue::as_array)
+                .map_or_default(|arr| {
+                    arr.iter()
+                        .filter_map(|item| {
+                            if let Some(s) = item.as_str() {
+                                Some(ConversationTurn::user(s))
+                            } else {
+                                let role = item
+                                    .field("role")
+                                    .and_then(JsonValue::as_str)
+                                    .unwrap_or("user");
+                                let content = item.field("content").and_then(JsonValue::as_str)?;
+                                Some(ConversationTurn {
+                                    role: role.to_string(),
+                                    content: content.to_string(),
+                                })
+                            }
+                        })
+                        .collect()
+                });
+            rewrite_followup_query(&history, query, Some(store))
+                .to_json()
+                .to_json_string()
+        }
+        "wiki_memorilla" => {
+            let mode = args
+                .and_then(|a| a.field("mode"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("slots");
+            let ps = args
+                .and_then(|a| a.field("project_scope"))
+                .and_then(JsonValue::as_str);
+            if mode == "export" {
+                let rep = export_memorilla_corpus_jsonl(store, &[], now, ps);
+                JsonValue::object(vec![
+                    ("node_records", JsonValue::Number(rep.node_records as f64)),
+                    ("embedding_dim", JsonValue::Number(rep.embedding_dim as f64)),
+                    ("jsonl", JsonValue::String(rep.jsonl)),
+                ])
+                .to_json_string()
+            } else {
+                let query = args
+                    .and_then(|a| a.field("query"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("");
+                let cfg = MemorillaConfig {
+                    num_slots: args
+                        .and_then(|a| a.field("num_slots"))
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(12) as usize,
+                    project_scope: ps.map(ToString::to_string),
+                    agent_id: args
+                        .and_then(|a| a.field("agent_id"))
+                        .and_then(JsonValue::as_str)
+                        .map(ToString::to_string),
+                    ..MemorillaConfig::default()
+                };
+                compress_to_semantic_slots(store, query, now, &cfg)
+                    .to_json()
+                    .to_json_string()
+            }
+        }
         "wiki_dispatch" => {
             let action = args
                 .and_then(|a| a.field("action"))
@@ -8516,6 +8875,26 @@ fn all_tool_specs() -> &'static [(&'static str, &'static str)] {
             "VectifyAI/PageIndex v2 tree engine: recursive oversized-node splitting, bottom-up tree thinning, PDF physical_index tracking + printed ToC offset auto-repair, and UCB1/MCTS + Julia-1 reasoned search.",
         ),
         (
+            "wiki_memory_transition",
+            "Supermemory-inspired graph transitions & auditable soft-forget: action='extend' (non-destructive MemoryExtends), 'derive' (Derives inference with Subjective Logic discounting), 'forget' (immediate or scheduled forgetAfter), or 'unforget'.",
+        ),
+        (
+            "wiki_profile",
+            "Supermemory-inspired dual Static vs Dynamic always-on context profile compiler (disjoint durable static prefix + rolling short-term dynamic focus, optional Core Memory Block sync).",
+        ),
+        (
+            "wiki_faq",
+            "QAnything-inspired first-class direct-hit FAQ registry bypassing chunking: action='upsert', 'match', 'list', or 'harvest' (auto-distill recurring verified Q&A pairs from successful episodes).",
+        ),
+        (
+            "wiki_query_rewrite",
+            "QAnything-inspired zero-LLM conversation-aware standalone query rewriter resolving pronouns, ordinals, locatives, and elliptical follow-ups against recent turns and corpus entities.",
+        ),
+        (
+            "wiki_memorilla",
+            "Memorilla-inspired (arXiv:2610.21375) 2-stage query-conditioned K-slot orthogonal cross-attention semantic bottleneck compressor (mode='slots') and active node embedding JSONL exporter (mode='export').",
+        ),
+        (
             "wiki_dispatch",
             "Lazy meta-router for all specialized tools in lean Core/Dev MCP profiles: pass action='search' with query to discover tools, action='list' to browse, or tool='<name>' with arguments={...} to execute any specialized tool on demand.",
         ),
@@ -8582,7 +8961,7 @@ mod tests {
     use crate::retrieval::RetrievalWeights;
 
     #[test]
-    fn mcp_manifest_has_125_tools_profiles_and_wiki_dispatch_execute_cleanly() {
+    fn mcp_manifest_has_130_tools_profiles_and_wiki_dispatch_execute_cleanly() {
         let mut store = HypergraphStore::new();
         let mut engine = RetrievalEngine::new(RetrievalWeights::default());
         let mut manifest = SyncManifest::default();
@@ -8598,7 +8977,7 @@ mod tests {
             .field("tools")
             .and_then(JsonValue::as_array)
             .expect("tools array");
-        assert_eq!(tools_arr.len(), 125);
+        assert_eq!(tools_arr.len(), 130);
 
         let core_val = tool_manifest_for_profile(&store, McpToolProfile::Core);
         let core_arr = core_val
@@ -8995,5 +9374,81 @@ mod tests {
             r#"{"tool":"wiki_pageindex_v2","arguments":{"title":"Spec","markdown":"[Page 5]\n# Architecture\nDeferred revenue amortization schedule.\n","query":"amortization","printed_toc":"- Architecture ... 1"}}"#,
         );
         assert!(pi_res.contains("\"detected_page_offset\":4"));
+
+        let prof_res = call(
+            &mut store,
+            &mut engine,
+            &mut manifest,
+            &mut ccr,
+            &mut events,
+            &mut sched,
+            &mut pstats,
+            &mut dedup,
+            &mut canvases,
+            "wiki_dispatch",
+            r#"{"tool":"wiki_profile","arguments":{"sync_blocks":true}}"#,
+        );
+        assert!(prof_res.contains("\"static\""));
+        assert!(prof_res.contains("\"dynamic\""));
+
+        let faq_up = call(
+            &mut store,
+            &mut engine,
+            &mut manifest,
+            &mut ccr,
+            &mut events,
+            &mut sched,
+            &mut pstats,
+            &mut dedup,
+            &mut canvases,
+            "wiki_dispatch",
+            r#"{"tool":"wiki_faq","arguments":{"action":"upsert","id":"faq-mcp","question":"What build tool is used?","answer":"Use forge instead of cargo."}}"#,
+        );
+        assert!(faq_up.contains("\"upserted_id\":\"faq-mcp\""));
+
+        let faq_m = call(
+            &mut store,
+            &mut engine,
+            &mut manifest,
+            &mut ccr,
+            &mut events,
+            &mut sched,
+            &mut pstats,
+            &mut dedup,
+            &mut canvases,
+            "wiki_dispatch",
+            r#"{"tool":"wiki_faq","arguments":{"action":"match","query":"What build tool is used?"}}"#,
+        );
+        assert!(faq_m.contains("\"short_circuited\":true"));
+
+        let rw_res = call(
+            &mut store,
+            &mut engine,
+            &mut manifest,
+            &mut ccr,
+            &mut events,
+            &mut sched,
+            &mut pstats,
+            &mut dedup,
+            &mut canvases,
+            "wiki_dispatch",
+            r#"{"tool":"wiki_query_rewrite","arguments":{"history":["Compare Redis Cluster and PostgreSQL WAL."],"query":"What about its timeout?"}}"#,
+        );
+        assert!(rw_res.contains("Redis Cluster"));
+
+        let mem_res = call(
+            &mut store,
+            &mut engine,
+            &mut manifest,
+            &mut ccr,
+            &mut events,
+            &mut sched,
+            &mut pstats,
+            &mut dedup,
+            &mut canvases,
+            "wiki_dispatch",
+            r#"{"tool":"wiki_memorilla","arguments":{"mode":"slots","query":"billing timeout","num_slots":4}}"#,
+        );
+        assert!(mem_res.contains("\"slots\""));
     }
 }

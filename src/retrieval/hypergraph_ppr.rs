@@ -102,7 +102,9 @@ impl SignalEdgeWeights {
             | EdgeKind::WikiLink
             | EdgeKind::MentionsEntity
             | EdgeKind::CoAccessed
-            | EdgeKind::Supports => self.semantic_boost,
+            | EdgeKind::Supports
+            | EdgeKind::MemoryExtends
+            | EdgeKind::Derives => self.semantic_boost,
             EdgeKind::Supersedes | EdgeKind::NextPassage | EdgeKind::EpisodeTrace => {
                 self.temporal_boost
             }

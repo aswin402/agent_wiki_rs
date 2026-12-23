@@ -18,7 +18,7 @@ use crate::model::{
     Opinion, Participant, ParticipantRole, TeamRegistry, TemporalQuery, TierContent, Timestamp,
     apply_block_edit,
 };
-use crate::retrieval::CustomCategoryRegistry;
+use crate::retrieval::{CustomCategoryRegistry, FaqRegistry};
 
 /// Outcome classification for an executed agent episode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -178,6 +178,8 @@ pub struct HypergraphStore {
     semantic_catalog: SemanticCatalog,
     /// Compiled standing [`MentalModelRegistry`] (`hindsight`-inspired pre-computed views with auto-staleness).
     mental_models: MentalModelRegistry,
+    /// Persisted first-class direct-hit [`FaqRegistry`] (`QAnything`-inspired verified Q&A pairs).
+    faqs: FaqRegistry,
     /// Bounded ring of recent `(revision, NodeId)` node mutations enabling `O(delta)` incremental index sync.
     dirty_node_log: Vec<(u64, NodeId)>,
     /// Minimum revision strictly covered by `dirty_node_log`; older revisions trigger a full rebuild.
@@ -495,6 +497,24 @@ impl HypergraphStore {
         self.revision = self.revision.saturating_add(1);
     }
 
+    /// Returns the persisted first-class direct-hit [`FaqRegistry`].
+    #[must_use]
+    pub const fn faqs(&self) -> &FaqRegistry {
+        &self.faqs
+    }
+
+    /// Mutably accesses the persisted [`FaqRegistry`] and bumps store revision.
+    pub fn faqs_mut(&mut self) -> &mut FaqRegistry {
+        self.revision = self.revision.saturating_add(1);
+        &mut self.faqs
+    }
+
+    /// Replaces the persisted [`FaqRegistry`] (snapshot loader) and bumps store revision.
+    pub fn set_faqs(&mut self, faqs: FaqRegistry) {
+        self.faqs = faqs;
+        self.revision = self.revision.saturating_add(1);
+    }
+
     /// `MemLifecycle` TTL sweep: archives all active/candidate nodes whose `expires_at <= now`.
     ///
     /// Returns the list of newly expired [`NodeId`]s.
@@ -643,6 +663,9 @@ impl HypergraphStore {
             memory_tier: draft.memory_tier,
             index_fields: draft.index_fields,
             geo_location: draft.geo_location,
+            forget_after: draft.forget_after,
+            forget_reason: draft.forget_reason,
+            forgotten_at: None,
             version: 1,
         };
         self.nodes.insert(id, node);
@@ -733,9 +756,10 @@ impl HypergraphStore {
             .values()
             .filter(|n| {
                 let status_ok = match query {
-                    TemporalQuery::Current(_) => {
-                        n.status == NodeStatus::Active
-                            || (include_candidates && n.status == NodeStatus::Candidate)
+                    TemporalQuery::Current(now) => {
+                        (n.status == NodeStatus::Active
+                            || (include_candidates && n.status == NodeStatus::Candidate))
+                            && !n.is_forgotten_at(now)
                     }
                     TemporalQuery::PointInTime { .. } => {
                         !matches!(n.status, NodeStatus::Disputed | NodeStatus::Archived)
@@ -747,6 +771,142 @@ impl HypergraphStore {
             })
             .map(|n| n.id)
             .collect()
+    }
+
+    /// Soft-forgets `id` immediately with an auditable `reason` (`Supermemory`-inspired
+    /// `isForgotten` / `forgetReason`), keeping the node recoverable via [`Self::unforget_node`].
+    /// Refuses with [`WikiError::InvalidInput`] if `node.immutable` is set.
+    pub fn soft_forget_node(
+        &mut self,
+        id: NodeId,
+        reason: impl Into<String>,
+        now: Timestamp,
+    ) -> Result<bool> {
+        let Some(node) = self.nodes.get(&id) else {
+            return Err(WikiError::NodeNotFound(id));
+        };
+        if node.immutable {
+            return Err(WikiError::InvalidInput(format!(
+                "cannot soft-forget immutable node {id} ('{}')",
+                node.title
+            )));
+        }
+        let reason_str = reason.into().trim().to_string();
+        if let Some(n) = self.nodes.get_mut(&id) {
+            n.forgotten_at = Some(now);
+            if !reason_str.is_empty() {
+                n.forget_reason = Some(reason_str);
+            }
+            n.version = n.version.saturating_add(1);
+        }
+        self.revision = self.revision.saturating_add(1);
+        self.record_dirty_node(id);
+        Ok(true)
+    }
+
+    /// Schedules conditional soft-forgetting for `id` starting at `forget_after` with an
+    /// auditable `reason` (`Supermemory` `forgetAfter` / `forgetReason`).
+    pub fn schedule_forget_node(
+        &mut self,
+        id: NodeId,
+        forget_after: Timestamp,
+        reason: impl Into<String>,
+    ) -> Result<bool> {
+        let Some(node) = self.nodes.get(&id) else {
+            return Err(WikiError::NodeNotFound(id));
+        };
+        if node.immutable {
+            return Err(WikiError::InvalidInput(format!(
+                "cannot schedule soft-forget on immutable node {id} ('{}')",
+                node.title
+            )));
+        }
+        let reason_str = reason.into().trim().to_string();
+        if let Some(n) = self.nodes.get_mut(&id) {
+            n.forget_after = Some(forget_after);
+            if !reason_str.is_empty() {
+                n.forget_reason = Some(reason_str);
+            }
+            n.version = n.version.saturating_add(1);
+        }
+        self.revision = self.revision.saturating_add(1);
+        self.record_dirty_node(id);
+        Ok(true)
+    }
+
+    /// Restores a soft-forgotten or forget-scheduled node back to normal visibility,
+    /// clearing `forgotten_at`, `forget_after`, and `forget_reason`.
+    pub fn unforget_node(&mut self, id: NodeId) -> Result<bool> {
+        let Some(node) = self.nodes.get(&id) else {
+            return Err(WikiError::NodeNotFound(id));
+        };
+        let was_forgotten = node.forgotten_at.is_some() || node.forget_after.is_some();
+        if !was_forgotten {
+            return Ok(false);
+        }
+        if let Some(n) = self.nodes.get_mut(&id) {
+            n.forgotten_at = None;
+            n.forget_after = None;
+            n.forget_reason = None;
+            n.version = n.version.saturating_add(1);
+        }
+        self.revision = self.revision.saturating_add(1);
+        self.record_dirty_node(id);
+        Ok(true)
+    }
+
+    /// Returns all enrichment nodes that extend `target` via [`EdgeKind::MemoryExtends`].
+    #[must_use]
+    pub fn memory_extensions(&self, target: NodeId) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        for &eid in self.incident_edges(target) {
+            if let Some(edge) = self.edges.get(&eid)
+                && edge.kind == EdgeKind::MemoryExtends
+            {
+                let is_target = edge
+                    .participants
+                    .iter()
+                    .any(|p| p.node == target && p.role == ParticipantRole::Object);
+                if is_target {
+                    for p in &edge.participants {
+                        if p.node != target
+                            && p.role == ParticipantRole::Subject
+                            && !out.contains(&p.node)
+                        {
+                            out.push(p.node);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Returns all provenance source nodes from which `derived` was inferred via [`EdgeKind::Derives`].
+    #[must_use]
+    pub fn derived_from_sources(&self, derived: NodeId) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        for &eid in self.incident_edges(derived) {
+            if let Some(edge) = self.edges.get(&eid)
+                && edge.kind == EdgeKind::Derives
+            {
+                let is_derived = edge
+                    .participants
+                    .iter()
+                    .any(|p| p.node == derived && p.role == ParticipantRole::Subject);
+                if is_derived {
+                    for p in &edge.participants {
+                        if p.node != derived
+                            && p.role == ParticipantRole::Source
+                            && !out.contains(&p.node)
+                        {
+                            out.push(p.node);
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Finds the active `Newer` replacement chain for a superseded node via `Supersedes` hyperedges.

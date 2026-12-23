@@ -526,6 +526,15 @@ fn encode_node_v2(n: &Node, out: &mut Vec<u8>) {
     if n.claim_key.is_some() {
         mask |= 1 << 21;
     }
+    if n.forget_after.is_some() {
+        mask |= 1 << 22;
+    }
+    if n.forget_reason.is_some() {
+        mask |= 1 << 23;
+    }
+    if n.forgotten_at.is_some() {
+        mask |= 1 << 24;
+    }
     write_varint(u64::from(mask), out);
 
     if (mask & (1 << 0)) != 0 {
@@ -635,6 +644,15 @@ fn encode_node_v2(n: &Node, out: &mut Vec<u8>) {
         write_str(&c.predicate, out);
         write_str(&c.scope, out);
         write_str(&c.value, out);
+    }
+    if let Some(fa) = n.forget_after {
+        write_varint(fa.raw(), out);
+    }
+    if let Some(ref fr) = n.forget_reason {
+        write_str(fr, out);
+    }
+    if let Some(fat) = n.forgotten_at {
+        write_varint(fat.raw(), out);
     }
 }
 
@@ -828,6 +846,21 @@ fn decode_node_v2(
     } else {
         None
     };
+    let forget_after = if (mask & (1 << 22)) != 0 {
+        Some(Timestamp(read_varint(buf, cur)?))
+    } else {
+        None
+    };
+    let forget_reason = if (mask & (1 << 23)) != 0 {
+        Some(read_str(buf, cur)?)
+    } else {
+        None
+    };
+    let forgotten_at = if (mask & (1 << 24)) != 0 {
+        Some(Timestamp(read_varint(buf, cur)?))
+    } else {
+        None
+    };
 
     let mut draft = NodeDraft::new(kind, title, body, tx_from)
         .with_digest(digest)
@@ -878,6 +911,9 @@ fn decode_node_v2(
         node.memory_tier = memory_tier;
         node.index_fields = index_fields;
         node.geo_location = geo_location;
+        node.forget_after = forget_after;
+        node.forget_reason = forget_reason;
+        node.forgotten_at = forgotten_at;
     }
     id_map.insert(old_id, new_id);
     Ok(())
@@ -1126,6 +1162,8 @@ const fn edge_kind_to_u8(k: EdgeKind) -> u8 {
         EdgeKind::MentionsEntity => 21,
         EdgeKind::CoAccessed => 22,
         EdgeKind::BelongsToSet => 23,
+        EdgeKind::MemoryExtends => 24,
+        EdgeKind::Derives => 25,
     }
 }
 const fn u8_to_edge_kind(b: u8) -> EdgeKind {
@@ -1153,6 +1191,8 @@ const fn u8_to_edge_kind(b: u8) -> EdgeKind {
         21 => EdgeKind::MentionsEntity,
         22 => EdgeKind::CoAccessed,
         23 => EdgeKind::BelongsToSet,
+        24 => EdgeKind::MemoryExtends,
+        25 => EdgeKind::Derives,
         _ => EdgeKind::WikiLink,
     }
 }
