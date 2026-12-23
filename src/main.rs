@@ -47,9 +47,10 @@ use agent_wiki_rs::model::{
 use agent_wiki_rs::retrieval::{
     AlignContextConfig, CanvasNodeKind, CanvasStatus, CompressConfig, DeepResearchConfig,
     ExactDistanceMetric, FacetField, GraphRagConfig, GraphRagMode, LeannConfig, LeannSearchConfig,
-    MemR3Config, MetadataFilter, Model2VecModel, PageIndexTree, QueryRequest, RetrievalCriteria,
-    ScrollCursor, SearchRecipe, SessionSearchConfig, StructuredExportSchema, TurboBitWidth,
-    TurboQuantConfig, VfsSearchConfig, render_session_hits_markdown,
+    MemR3Config, MemoInterrogateConfig, MetadataFilter, Model2VecModel, PageIndexConfig,
+    PageIndexTree, QueryRequest, RetrievalCriteria, ScrollCursor, SearchRecipe,
+    SessionSearchConfig, StructuredExportSchema, TurboBitWidth, TurboQuantConfig, VfsSearchConfig,
+    XMemoryConfig, XMemoryRetrieveConfig, render_session_hits_markdown,
 };
 
 fn main() {
@@ -5466,6 +5467,156 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 );
             }
         }
+        "xmemory" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki xmemory <query> [--budget N] [--agent <a>] [--project <p>]"
+                );
+                process::exit(2);
+            }
+            let query = &args[1];
+            let budget = flag_value(&args[2..], "--budget")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(600);
+            let agent = flag_value(&args[2..], "--agent");
+            let project = flag_value(&args[2..], "--project");
+            let wiki = load_with_local_model(&db_path)?;
+            let res = wiki.xmemory_retrieve(
+                query,
+                project,
+                agent,
+                now_ts(),
+                &XMemoryConfig::default(),
+                &XMemoryRetrieveConfig {
+                    token_budget: budget,
+                    ..XMemoryRetrieveConfig::default()
+                },
+            );
+            println!("{}", res.rendered);
+            println!(
+                "Stats: themes={}, components={}, expanded_raw={}, U={:.2}->{:.2} [{}], tokens={}, savings={:.1}%",
+                res.selected_themes.len(),
+                res.selected_components.len(),
+                res.expanded_messages.len(),
+                res.uncertainty_before_expansion,
+                res.uncertainty_after_expansion,
+                res.uncertainty_source,
+                res.tokens_used,
+                res.token_savings_ratio * 100.0
+            );
+        }
+        "memo-ask" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki memo-ask <query> [--turns N] [--witness-url <http://127.0.0.1:8082/v1/chat/completions>] [--agent <a>]"
+                );
+                process::exit(2);
+            }
+            let query = &args[1];
+            let max_turns = flag_value(&args[2..], "--turns")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(3);
+            let mut wiki = load_with_local_model(&db_path)?;
+            let rep = wiki.memo_interrogate(
+                query,
+                now_ts(),
+                &MemoInterrogateConfig {
+                    max_turns,
+                    agent_id: flag_value(&args[2..], "--agent").map(ToString::to_string),
+                    witness_llm_url: flag_value(&args[2..], "--witness-url")
+                        .map(ToString::to_string),
+                    ..MemoInterrogateConfig::default()
+                },
+            );
+            println!("{}", rep.witness_brief);
+        }
+        "memo-export" => {
+            let out_path = args
+                .get(1)
+                .filter(|a| !a.starts_with("--"))
+                .map(PathBuf::from);
+            let max_samples = flag_value(&args[1..], "--max")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(200);
+            let agent = flag_value(&args[1..], "--agent");
+            let wiki = load_or_new(&db_path)?;
+            let ds = wiki.export_memo_reflection_qa(max_samples, agent, now_ts());
+            if let Some(p) = out_path {
+                fs::write(&p, &ds.jsonl)?;
+                println!(
+                    "Exported {} MeMo 5-stage Reflection-QA ChatML samples to {} (skipped_governance={}, stages={:?})",
+                    ds.samples.len(),
+                    p.display(),
+                    ds.nodes_skipped_governance,
+                    ds.stage_counts
+                );
+            } else {
+                print!("{}", ds.jsonl);
+            }
+        }
+        "pageindex-v2" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki pageindex-v2 <file.md> [query] [--max-node-tokens N] [--min-node-tokens N] [--toc-file <toc.txt>] [--julia <url>]"
+                );
+                process::exit(2);
+            }
+            let path = PathBuf::from(&args[1]);
+            let md = fs::read_to_string(&path)?;
+            let title = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Document")
+                .to_string();
+            let query = args
+                .get(2)
+                .filter(|a| !a.starts_with("--"))
+                .map_or("", String::as_str);
+            let cfg = PageIndexConfig {
+                max_tokens_per_node: flag_value(&args[2..], "--max-node-tokens")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(600),
+                min_tokens_per_node: flag_value(&args[2..], "--min-node-tokens")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(20),
+                enable_tree_thinning: true,
+                enable_recursive_split: true,
+            };
+            let (tree, stats) = PageIndexTree::from_markdown_with_config(&title, &md, &cfg);
+            println!(
+                "PageIndex v2 Built '{}': raw={}, split={}, thinned={}, final={}, physical_pages={}",
+                title,
+                stats.raw_nodes,
+                stats.nodes_split,
+                stats.nodes_thinned,
+                stats.final_nodes,
+                stats.physical_pages_detected
+            );
+            if let Some(toc_file) = flag_value(&args[2..], "--toc-file") {
+                let toc_txt = fs::read_to_string(toc_file)?;
+                let tr = tree.verify_toc_and_repair(&toc_txt);
+                println!(
+                    "ToC Verification: offset={:+}, verified={}, repaired={}, unmatched={}",
+                    tr.detected_page_offset,
+                    tr.verified_count,
+                    tr.repaired_count,
+                    tr.unmatched_count
+                );
+            }
+            if query.is_empty() {
+                println!("{}", tree.render_toc());
+            } else {
+                let mut wiki = AgentWiki::new();
+                if let Some(j_url) = flag_value(&args[2..], "--julia")
+                    .map(ToString::to_string)
+                    .or_else(|| env::var("AGENT_WIKI_JULIA_URL").ok())
+                {
+                    wiki.attach_julia_client(JuliaClient::new(j_url));
+                }
+                let res = wiki.pageindex_reasoned_search(&tree, query, 4, 800, 16);
+                println!("{}", res.base.rendered);
+            }
+        }
         "mcp" => {
             let profile = flag_value(&args[1..], "--profile")
                 .map_or_else(McpToolProfile::from_env, McpToolProfile::parse_str);
@@ -5637,6 +5788,10 @@ fn print_usage() {
            verify-citations <text_or_file> [--agent <a>]             Kotaemon + R2R verbatim sentence-span citation aligner & ghost-citation guard\n  \
            mindmap [topic] [--limit N]                               Render deterministic hierarchical Mermaid mindmap around topic\n  \
            rubric-eval <query> <response> [--context <c>] [--julia]  Ragas 1..5 RubricsScore & AspectCritic (native Julia-1 /v1/systemone acceleration)\n  \
+           xmemory <query> [--budget N] [--agent <a>] [--project]    xMemory 4-tier Decouple->Aggregate hierarchy & uncertainty-gated top-down retrieval\n  \
+           memo-ask <query> [--turns N] [--witness-url <url>]        MIT MeMo 3-turn Detective Witness Interrogation (distractor-immune witness brief)\n  \
+           memo-export [out.jsonl] [--max N] [--agent <a>]           Compile 5-stage MeMo Reflection-QA ChatML SFT dataset from clean hypergraph\n  \
+           pageindex-v2 <file.md> [query] [--toc-file <f>] [--julia] PageIndex v2 (split oversized, thin stubs, PDF ToC offset repair & MCTS search)\n  \
            okf-validate <bundle_dir>                                 Validate OKF v0.3 conformance (type, index.md, links, URIs)\n  \
            okf-import <bundle_dir>                                   Import OKF v0.3 bundle preserving resources & custom keys\n  \
            research <query> [--file-back] [budget]                   Run 3-pass DeepResearch with file:line citations & Mermaid\n  \
@@ -5664,7 +5819,7 @@ fn print_usage() {
            compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (drift, how-to guides, llms.txt, static HTML)\n  \
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp [--profile core|dev|full]                             Run stdio MCP JSON-RPC 2.0 server (12 Core / 24 Dev / 122 Full tools + lazy wiki_dispatch)\n\n\
-         Run `forge run --release --bin agent-wiki-bench` for the 45-track benchmark suite."
+           mcp [--profile core|dev|full]                             Run stdio MCP JSON-RPC 2.0 server (12 Core / 24 Dev / 125 Full tools + lazy wiki_dispatch)\n\n\
+         Run `forge run --release --bin agent-wiki-bench` for the 46-track benchmark suite."
     );
 }

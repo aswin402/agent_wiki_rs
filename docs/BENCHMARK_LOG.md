@@ -1,6 +1,6 @@
-# Iterative Benchmark Log (`v1` → `v36`)
+# Iterative Benchmark Log (`v1` → `v37`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 45-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 46-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
@@ -44,6 +44,17 @@ Every architectural decision in `agent_wiki_rs` was verified through a repeatabl
 | **T43: `v0.20.0` Asymmetric `llama.cpp` Embedding Presets + `RaBitQ-4bit` MRL + `Julia-1` System-1 (`66.7%→100.0%` Zero-Overlap R@1, `8.0×` Batch HTTP, `21.3×` RAM vs FP32, `66µs` `.rq4` Cold Load, 7 Presets+`/embedding`, `Julia-1` Route/MIND/MemR³/Rerank)** | — | — | — | — | — | — | — | — | — | **`66.7→100%` / `8.0×` / `21.3×` (`66µs`) / Exact / Exact** |
 | **T44: `v0.21.0` Lean MCP Profiles (`12` Core `-91.2%` schema + `wiki_dispatch`), Parallel `Julia-1` 4-Slot Rerank (`3.83×` + sticky 501), Direct-Typed `AWBN` v2 (`3.25×` faster load, `0.31×` JSON, Companion+WAL Exact)** | — | — | — | — | — | — | — | — | — | **`-91.2%` MCP / `3.83×` Julia / `3.25×` (`0.31×`) `AWBN` v2** |
 | **T45: `v0.22.0` `RAG-Anything` Modal+Filter, `Kotaemon` `ReWOO` DAG+`MindMap`, Verbatim Citation Guard+`<mark>` HTML, Zero-LLM Pseudo-HyDE, `Ragas` Order-Invariant Multi-Turn + `AspectCritic` + 1–5 `RubricsScore` (Native `Julia-1` `/v1/systemone`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact (`+4/4` sep)** |
+| **T46: `v0.23.0` `xMemory` Decouple→Aggregate + Sparsity-Semantics Split/Merge + Uncertainty Gate (`-76.4%` raw tok), MIT `MeMo` 3-Turn Interrogation (6× Noise) + 5-Stage SFT JSONL, `PageIndex` v2 (Split, Thin, PDF ToC Offset, `MCTS`+`Julia-1`)** | — | — | — | — | — | — | — | — | — | **Exact (`-76.4%` tok) / 0% Leak / 5/5 Stages / Exact** |
+
+## v36 → v37 (`v0.22.0` → `v0.23.0`): `xMemory` Decouple→Aggregate & Uncertainty Gating, MIT `MeMo` 3-Turn Interrogation + 5-Stage SFT Exporter & `VectifyAI/PageIndex` v2 (Track 46)
+
+Synthesized `xMemory` (`arXiv:2602.02007`), MIT/NUS `MeMo` (`arXiv:2605.15156`), and full `VectifyAI/PageIndex` v2 while keeping MCP `--profile core` strictly at **12 tools** (`2,694 bytes`, **`-91.4%`** vs **`125`-tool** Full `31,373 bytes`):
+
+- **Diagnosed & Fixed via Live 2,232-Node Dogfooding + Real `Julia-1-Q8_0.gguf`:**
+  1. **`xMemory` $O(N^2) \rightarrow O(N)$ Inverted Posting Speedup (`43.9×` faster!):** Initial live run of `agent-wiki xmemory` on our 2,232-node codebase took `188.4 s` due to naive pairwise component/theme cosine loops; replacing them with rare-term inverted postings + linear centroid cohesion dropped end-to-end live `xMemory + Julia-1` runtime to **`4.29 s`** (`expanded_raw=0`, `U=0.00->0.00 [julia_systemone]`).
+  2. **`MeMo` Balanced 5-Stage SFT Quotas:** Initial `memo-export --max 50` filled Stages 1 & 3 before Stages 2/4/5; balanced per-stage quotas now emit exact `10 / 10 / 10 / 10 / 10` across all 5 stages while excluding private/revoked nodes.
+  3. **`PageIndex` v2 Top-Level Chapter Protection:** Protected level-1 chapters (`pid == 0`) from stub thinning so short executive intros stay intact in `verify_toc_and_repair` (`+4` front-matter offset auto-repaired, `142.2 ms` live with `Julia-1` MCTS hitting `#1 Financial Architecture > Part 1 [p.6, score=0.986]`).
+- **All Gates Green:** **176/176** tests (`145` unit + `31` integration), **46/46** benchmark tracks green, `2,232`-node live self-audit `AgentShield PASS (0 findings)`, zero warnings.
 
 ## v35 → v36 (`v0.21.0` → `v0.22.0`): `RAG-Anything` Modality Extraction, `Kotaemon` `ReWOO` & `MindMap`, Verbatim Citation Guard, Zero-LLM Pseudo-HyDE & `Ragas` Multi-Turn / `RubricsScore` (`Julia-1`) (Track 45)
 

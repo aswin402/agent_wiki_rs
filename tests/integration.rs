@@ -697,6 +697,14 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert!(t45.pseudo_hyde_expansion_ok);
     assert!(t45.ragas_multiturn_aspect_and_rubrics_ok);
     assert!(t45.rubric_level_separation >= 3);
+
+    // Track 46: v0.23.0 xMemory + MIT MeMo + PageIndex v2.
+    let t46 = &summary.track46_v0230_xmemory_memo_pageindex_v2;
+    assert!(t46.xmemory_token_savings >= 0.45);
+    assert!(t46.xmemory_decouple_rebalance_and_gate_ok);
+    assert!(t46.memo_3turn_distractor_immunity_ok);
+    assert!(t46.memo_5stage_sft_export_ok);
+    assert!(t46.pageindex_v2_split_thin_toc_mcts_ok);
 }
 
 #[test]
@@ -3821,4 +3829,87 @@ fn v0220_modal_rewoo_citations_hyde_and_rubrics_http_e2e() {
         r_hl.body
             .contains("<mark class=\"cite-hit\">port 9443</mark>")
     );
+}
+
+#[test]
+fn v0230_xmemory_memo_pageindex_v2_http_e2e() {
+    let now = Timestamp(65_000);
+    let mut wiki = AgentWiki::new();
+    let e1 = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Entity,
+                "LedgerReplica",
+                "Coordinates synchronous Raft quorum replication across Frankfurt and Dublin.",
+                now,
+            )
+            .with_tags(["storage"])
+            .with_trust(SourceTrust::HumanSpec, 0.96),
+        )
+        .expect("e1")
+        .node_id;
+    let f1 = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "LedgerReplica Failover SLA",
+                "LedgerReplica promotes Dublin standby within 15 seconds when Frankfurt drops.",
+                now,
+            )
+            .with_tags(["storage"])
+            .with_trust(SourceTrust::VerifiedTest, 0.96),
+        )
+        .expect("f1")
+        .node_id;
+    let _ = wiki.link(
+        agent_wiki_rs::model::EdgeKind::Evidence,
+        "governs",
+        vec![
+            agent_wiki_rs::model::Participant::new(
+                e1,
+                agent_wiki_rs::model::ParticipantRole::Subject,
+            ),
+            agent_wiki_rs::model::Participant::new(
+                f1,
+                agent_wiki_rs::model::ParticipantRole::Object,
+            ),
+        ],
+        1.0,
+        now,
+    );
+
+    let r_xm = handle_http_request(
+        &mut wiki,
+        "GET",
+        "/api/xmemory?q=LedgerReplica+Dublin+failover",
+        now,
+    );
+    assert_eq!(r_xm.status, 200);
+    assert!(r_xm.body.contains("\"uncertainty_before\""));
+    assert!(r_xm.body.contains("LedgerReplica"));
+
+    let r_mi = handle_http_request(
+        &mut wiki,
+        "GET",
+        "/api/memo-interrogate?q=LedgerReplica+Dublin+failover+15+seconds",
+        now,
+    );
+    assert_eq!(r_mi.status, 200);
+    assert!(r_mi.body.contains("\"turns\":3"));
+    assert!(r_mi.body.contains("15 seconds"));
+
+    let r_me = handle_http_request(&mut wiki, "GET", "/api/memo-export?max=40", now);
+    assert_eq!(r_me.status, 200);
+    assert!(r_me.body.contains("fact_extraction"));
+    assert!(r_me.body.contains("cross_document_synthesis"));
+
+    let r_pi = handle_http_request(
+        &mut wiki,
+        "GET",
+        "/api/pageindex-v2?q=LedgerReplica+Dublin+failover",
+        now,
+    );
+    assert_eq!(r_pi.status, 200);
+    assert!(r_pi.body.contains("\"reasoning_source\""));
+    assert!(r_pi.body.contains("LedgerReplica"));
 }

@@ -988,7 +988,26 @@ pub struct RagAnythingKotaemonR2rRagasV0220Summary {
     pub rubric_level_separation: usize,
 }
 
-/// Complete 45-track benchmark summary.
+/// Track 46 (`v0.23.0`): `xMemory` (`arXiv:2602.02007`) 4-Tier Decouple-Before-Aggregate
+/// Hierarchy & Uncertainty-Gated Expansion, MIT `MeMo` (`arXiv:2605.15156`) 3-Turn Detective
+/// Witness Interrogation (under 6× distractor noise) + 5-Stage Reflection-QA SFT Compiler, and
+/// `VectifyAI/PageIndex` v2 (Oversized Splitting, Tree Thinning, PDF `verify_toc` Offset Repair
+/// & `UCB1`/`MCTS` + `Julia-1` Reasoned Descent).
+#[derive(Debug, Clone)]
+pub struct XMemoryMemoPageIndexV2V0230Summary {
+    /// Fraction of raw echoing tokens saved by `xMemory` semantic backbone vs flat raw retrieval.
+    pub xmemory_token_savings: f64,
+    /// Echo deduplication, Sparsity–Semantics Split/Merge, and uncertainty-gated expansion verified.
+    pub xmemory_decouple_rebalance_and_gate_ok: bool,
+    /// 3-turn `MeMo` witness interrogation resists 6× fake distractors with zero distractor leakage.
+    pub memo_3turn_distractor_immunity_ok: bool,
+    /// 5-stage `MeMo` Reflection-QA `ChatML` `.jsonl` compiler emits all 5 stages & excludes private nodes.
+    pub memo_5stage_sft_export_ok: bool,
+    /// `PageIndex` v2 recursive split, stub thinning, PDF `+4` `ToC` offset repair & `MCTS`+`Julia-1` verified.
+    pub pageindex_v2_split_thin_toc_mcts_ok: bool,
+}
+
+/// Complete 46-track benchmark summary.
 #[derive(Debug, Clone)]
 pub struct BenchmarkSummary {
     /// Track 1 rows.
@@ -1085,9 +1104,11 @@ pub struct BenchmarkSummary {
     pub track44_v0210_ergonomics_and_speed: AgentErgonomicsAndSpeedV0210Summary,
     /// Track 45 `v0.22.0` `RAG-Anything` Modality Extraction, `Kotaemon` `ReWOO` & `MindMap`, Verbatim Citation Guard, Pseudo-HyDE & `Ragas` Multi-Turn / `RubricsScore`.
     pub track45_v0220_rag_anything_kotaemon_r2r_ragas: RagAnythingKotaemonR2rRagasV0220Summary,
+    /// Track 46 `v0.23.0` `xMemory` Decouple->Aggregate & Uncertainty Gating, MIT `MeMo` 3-Turn Interrogation + 5-Stage SFT Export & `PageIndex` v2.
+    pub track46_v0230_xmemory_memo_pageindex_v2: XMemoryMemoPageIndexV2V0230Summary,
 }
 
-/// Runs the entire 45-track benchmark suite comparing baselines against `AgentWiki`.
+/// Runs the entire 46-track benchmark suite comparing baselines against `AgentWiki`.
 #[must_use]
 pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSummary {
     let track1_multihop = run_track1_multihop(weights, label);
@@ -1143,6 +1164,8 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
     let track44_v0210_ergonomics_and_speed = run_track44_v0210_ergonomics_and_speed();
     let track45_v0220_rag_anything_kotaemon_r2r_ragas =
         run_track45_v0220_rag_anything_kotaemon_r2r_ragas(weights);
+    let track46_v0230_xmemory_memo_pageindex_v2 =
+        run_track46_v0230_xmemory_memo_pageindex_v2(weights);
 
     BenchmarkSummary {
         track1_multihop,
@@ -1191,6 +1214,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         track43_v0200_llamacpp_embed_and_julia,
         track44_v0210_ergonomics_and_speed,
         track45_v0220_rag_anything_kotaemon_r2r_ragas,
+        track46_v0230_xmemory_memo_pageindex_v2,
     }
 }
 
@@ -14850,7 +14874,7 @@ fn run_track44_v0210_ergonomics_and_speed() -> AgentErgonomicsAndSpeedV0210Summa
     let full_bytes = full_json.to_json_string().len();
     let mcp_core_schema_savings = 1.0 - (core_bytes as f64 / full_bytes.max(1) as f64);
     let mcp_profiles_ok =
-        core_n == 12 && dev_n == 24 && full_n == 122 && mcp_core_schema_savings >= 0.85;
+        core_n == 12 && dev_n == 24 && full_n == 125 && mcp_core_schema_savings >= 0.85;
 
     // 2. Parallel `Julia-1` Reranking (`std::thread::scope` 4 workers vs 1 worker) + Sticky 501 Bypass
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind track44 server");
@@ -15531,5 +15555,341 @@ flowchart LR
         pseudo_hyde_expansion_ok,
         ragas_multiturn_aspect_and_rubrics_ok,
         rubric_level_separation,
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn run_track46_v0230_xmemory_memo_pageindex_v2(
+    weights: RetrievalWeights,
+) -> XMemoryMemoPageIndexV2V0230Summary {
+    use crate::AgentWiki;
+    use crate::io::JuliaClient;
+    use crate::model::{
+        AccessPolicy, ClaimKey, EdgeKind, NodeDraft, NodeKind, Participant, ParticipantRole,
+        SourceTrust, Timestamp,
+    };
+    use crate::retrieval::{
+        MemoInterrogateConfig, PageIndexConfig, PageIndexTree, XMemoryConfig, XMemoryHierarchy,
+        XMemoryMessage, XMemoryRetrieveConfig,
+    };
+    use std::fmt::Write as _;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    // 1. xMemory: Decouple echoes -> Sparsity-Semantics Rebalance -> Uncertainty-Gated Top-Down
+    let mut xm = XMemoryHierarchy::new();
+    let xm_cfg = XMemoryConfig {
+        max_theme_size: 4,
+        ..XMemoryConfig::default()
+    };
+    let mut msgs = Vec::new();
+    for (i, echo_prefix) in [
+        "Always use forge instead of cargo for building and testing this Rust repository.",
+        "Reminder: always use forge instead of cargo for building and testing this Rust repository.",
+        "Please always use forge instead of cargo for building and testing this Rust repository.",
+        "Note: always use forge instead of cargo for building and testing this Rust repository.",
+        "Team rule: always use forge instead of cargo for building and testing this Rust repository.",
+        "Again, always use forge instead of cargo for building and testing this Rust repository.",
+        "Make sure to always use forge instead of cargo for building and testing this Rust repository.",
+    ]
+    .iter()
+    .enumerate()
+    {
+        msgs.push(XMemoryMessage {
+            id: format!("rust_echo_{i}"),
+            session_id: format!("sess_{i}"),
+            speaker: "user".to_string(),
+            text: (*echo_prefix).to_string(),
+            timestamp: Timestamp(100 + i as u64 * 10),
+            source_node_id: None,
+        });
+    }
+    msgs.push(XMemoryMessage {
+        id: "rust_detail".to_string(),
+        session_id: "sess_8".to_string(),
+        speaker: "user".to_string(),
+        text: "Always use forge instead of cargo for building this Rust repository. Before tagging run `forge clippy --all-targets -- -D warnings` expecting exit code 0.".to_string(),
+        timestamp: Timestamp(200),
+        source_node_id: None,
+    });
+    for (idx, txt) in [
+        "PostgreSQL cluster runs in eu-west with max_connections set to 200.",
+        "PostgreSQL nightly snapshots rotate at 02:00 UTC to encrypted object storage.",
+        "PostgreSQL read replicas lag stays below 120ms under peak checkout load.",
+        "Tailwind CSS tokens define dark slate surfaces and focus ring spacing.",
+        "Next.js App Router streams dashboard widgets with Suspense boundaries.",
+    ]
+    .iter()
+    .enumerate()
+    {
+        msgs.push(XMemoryMessage {
+            id: format!("topic_{idx}"),
+            session_id: format!("sess_{}", 10 + idx),
+            speaker: "user".to_string(),
+            text: (*txt).to_string(),
+            timestamp: Timestamp(300 + idx as u64 * 10),
+            source_node_id: None,
+        });
+    }
+    let xm_ing = xm.ingest_messages(&msgs, &xm_cfg);
+    let r_easy = xm.retrieve_top_down(
+        "Should we use forge or cargo for building this Rust repository?",
+        &XMemoryRetrieveConfig::default(),
+        None,
+    );
+    let r_detail = xm.retrieve_top_down(
+        "What exact command and flag checks warnings with exit code 0?",
+        &XMemoryRetrieveConfig {
+            uncertainty_expand_threshold: 0.15,
+            ..XMemoryRetrieveConfig::default()
+        },
+        None,
+    );
+    let xmemory_token_savings = r_easy.token_savings_ratio;
+    let xmemory_decouple_rebalance_and_gate_ok = xm_ing.echoes_collapsed >= 5
+        && xm.themes.len() >= 2
+        && r_easy.expanded_messages.is_empty()
+        && xmemory_token_savings >= 0.45
+        && r_detail.rendered.contains("clippy")
+        && r_detail.uncertainty_after_expansion <= r_detail.uncertainty_before_expansion;
+
+    // 2. MIT MeMo: 3-Turn Detective Interrogation (under 6x fake distractors!) + 5-Stage SFT Export
+    let now = Timestamp(46_000);
+    let mut wiki = AgentWiki::with_weights(weights);
+    let svc = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Entity,
+                "LedgerReplica",
+                "Coordinates synchronous Raft quorum replication across Frankfurt and Dublin.",
+                now,
+            )
+            .with_tags(["storage"])
+            .with_trust(SourceTrust::HumanSpec, 0.96),
+        )
+        .expect("svc")
+        .node_id;
+    let failover = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "LedgerReplica Failover SLA",
+                "LedgerReplica promotes the Dublin standby within 15 seconds when Frankfurt quorum drops.",
+                now,
+            )
+            .with_claim(ClaimKey::new("ledger_replica", "failover_sla", "prod", "15s"))
+            .with_tags(["storage"])
+            .with_trust(SourceTrust::VerifiedTest, 0.97),
+        )
+        .expect("failover")
+        .node_id;
+    let wal_chk = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "LedgerReplica WAL Integrity",
+                "LedgerReplica verifies SHA-256 frame checksums on every write-ahead log segment.",
+                now,
+            )
+            .with_claim(ClaimKey::new(
+                "ledger_replica",
+                "wal_checksum",
+                "prod",
+                "sha256",
+            ))
+            .with_tags(["storage"])
+            .with_trust(SourceTrust::VerifiedTest, 0.96),
+        )
+        .expect("wal_chk")
+        .node_id;
+    let _ = wiki.link(
+        EdgeKind::Evidence,
+        "governs",
+        vec![
+            Participant::new(svc, ParticipantRole::Subject),
+            Participant::new(failover, ParticipantRole::Object),
+        ],
+        1.0,
+        now,
+    );
+    let _ = wiki.link(
+        EdgeKind::Evidence,
+        "verifies",
+        vec![
+            Participant::new(svc, ParticipantRole::Subject),
+            Participant::new(wal_chk, ParticipantRole::Object),
+        ],
+        1.0,
+        now,
+    );
+    let _priv = wiki
+        .retain(
+            NodeDraft::new(
+                NodeKind::Fact,
+                "Alice Private Token",
+                "Private vault rotation secret for alice only.",
+                now,
+            )
+            .with_access(AccessPolicy::private("alice")),
+        )
+        .expect("priv");
+    // Inject 24 noisy fake distractors (6x corpus noise!)
+    for i in 0..24 {
+        let _ = wiki.retain(NodeDraft::new(
+            NodeKind::Fact,
+            format!("Lisbon Weather Distractor {i}"),
+            format!("Lisbon afternoon forecast shows {i} knots coastal wind and sunny cafes."),
+            now,
+        ));
+    }
+    let memo_rep = wiki.memo_interrogate(
+        "How does LedgerReplica handle Dublin failover SLA and SHA-256 WAL checksums?",
+        now,
+        &MemoInterrogateConfig::default(),
+    );
+    let memo_3turn_distractor_immunity_ok = !memo_rep.abstained
+        && memo_rep.turns.len() == 3
+        && memo_rep.cited_nodes.contains(&failover)
+        && memo_rep.cited_nodes.contains(&wal_chk)
+        && memo_rep.witness_brief.contains("15 seconds")
+        && !memo_rep.witness_brief.contains("Lisbon")
+        && memo_rep.confidence >= 0.70;
+
+    let sft = wiki.export_memo_reflection_qa(80, Some("bob"), now);
+    let memo_5stage_sft_export_ok = sft.stage_counts.len() == 5
+        && sft.nodes_skipped_governance >= 1
+        && !sft.jsonl.contains("Alice Private Token")
+        && sft.jsonl.contains("\"messages\"");
+
+    // 3. VectifyAI/PageIndex v2: Oversized Splitting, Tree Thinning, PDF +4 ToC Repair & MCTS + Julia-1
+    let mut doc = String::from(
+        "[Page 5]\n# Overview\nBrief executive intro.\n\n## Stub\nOk.\n\n[Page 6]\n# Financial Architecture\n",
+    );
+    for i in 0..8 {
+        let _ = write!(
+            doc,
+            "Paragraph {i} specifies deferred subscription revenue recognition and quarterly cash amortization rules across enterprise accounts.\n\n"
+        );
+    }
+    doc.push_str(
+        "[Page 9]\n# Security Model\nMutual TLS with Ed25519 certificates and RFC 6962 Merkle transparency logs.\n",
+    );
+    let (tree, pi_stats) = PageIndexTree::from_markdown_with_config(
+        "AnnualReport.pdf",
+        &doc,
+        &PageIndexConfig {
+            max_tokens_per_node: 90,
+            min_tokens_per_node: 10,
+            enable_tree_thinning: true,
+            enable_recursive_split: true,
+        },
+    );
+    let toc_rep = tree.verify_toc_and_repair(
+        "- Overview ........ 1\n- Financial Architecture ........ 2\n- Security Model ........ 5\n- Appendix Z Phantom ........ 99\n",
+    );
+
+    // Loopback `Julia-1` `/v1/systemone` server for `PageIndex` v2 reasoned MCTS descent!
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind track46 server");
+    let addr = listener.local_addr().expect("addr");
+    let stop = Arc::new(AtomicBool::new(false));
+    let j_hits = Arc::new(AtomicUsize::new(0));
+    let stop_srv = Arc::clone(&stop);
+    let hits_srv = Arc::clone(&j_hits);
+
+    let srv = std::thread::spawn(move || {
+        for stream_res in listener.incoming() {
+            if stop_srv.load(Ordering::SeqCst) {
+                break;
+            }
+            let Ok(mut stream) = stream_res else {
+                continue;
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut buf = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            let mut hend: Option<usize> = None;
+            let mut clen = 0_usize;
+            loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&chunk[..n]);
+                        if hend.is_none()
+                            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            hend = Some(pos + 4);
+                            for line in String::from_utf8_lossy(&buf[..pos]).lines() {
+                                if let Some(v) =
+                                    line.to_ascii_lowercase().strip_prefix("content-length:")
+                                {
+                                    clen = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                        if let Some(h) = hend
+                            && buf.len() >= h + clen
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+            let Some(h) = hend else {
+                continue;
+            };
+            let body = String::from_utf8_lossy(&buf[h..(h + clen).min(buf.len())]).to_string();
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            let raw_score = if body.contains("amortization") {
+                2.94
+            } else {
+                0.30
+            };
+            let ok_body =
+                format!(r#"{{"answers":{{"rel":{{"type":"score","score":{raw_score}}}}}}}"#);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                ok_body.len(),
+                ok_body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let j_client = JuliaClient::new(format!("http://{addr}"));
+    let mcts = tree.search_reasoned(
+        "deferred subscription revenue amortization schedule",
+        3,
+        300,
+        12,
+        Some(&j_client),
+    );
+    stop.store(true, Ordering::SeqCst);
+    let _ = TcpStream::connect(addr);
+    let _ = srv.join();
+
+    let pageindex_v2_split_thin_toc_mcts_ok = pi_stats.nodes_split >= 1
+        && pi_stats.nodes_thinned >= 1
+        && pi_stats.physical_pages_detected >= 3
+        && toc_rep.detected_page_offset == 4
+        && toc_rep.verified_count == 3
+        && toc_rep.repaired_count == 3
+        && toc_rep.unmatched_count == 1
+        && mcts.reasoning_source == "julia_systemone"
+        && j_hits.load(Ordering::SeqCst) >= 1
+        && mcts
+            .base
+            .hits
+            .first()
+            .is_some_and(|h| h.breadcrumb.contains("Financial Architecture"));
+
+    XMemoryMemoPageIndexV2V0230Summary {
+        xmemory_token_savings,
+        xmemory_decouple_rebalance_and_gate_ok,
+        memo_3turn_distractor_immunity_ok,
+        memo_5stage_sft_export_ok,
+        pageindex_v2_split_thin_toc_mcts_ok,
     }
 }

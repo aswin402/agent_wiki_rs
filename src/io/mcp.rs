@@ -93,14 +93,16 @@ use crate::model::{
 use crate::retrieval::{
     AlignContextConfig, CanvasNodeKind, CanvasStatus, CcrCache, CompressConfig, DeepResearchConfig,
     Embedder, ExactDistanceMetric, FacetField, GraphRagConfig, GraphRagMode, LeannConfig,
-    LeannCsrIndex, LeannSearchConfig, MemR3Config, MetadataFilter, PackerConfig, PageIndexForest,
-    PageIndexTree, QueryRequest, RetrievalCriteria, RetrievalEngine, ScrollCursor, SearchRecipe,
-    SessionContextWindow, SessionSearchConfig, StructuredExportSchema, TurboBitWidth,
-    TurboQuantConfig, TurboQuantIndex, VfsSearchConfig, WorkingCanvas,
+    LeannCsrIndex, LeannSearchConfig, MemR3Config, MemoInterrogateConfig, MetadataFilter,
+    PackerConfig, PageIndexConfig, PageIndexForest, PageIndexTree, QueryRequest, RetrievalCriteria,
+    RetrievalEngine, ScrollCursor, SearchRecipe, SessionContextWindow, SessionSearchConfig,
+    StructuredExportSchema, TurboBitWidth, TurboQuantConfig, TurboQuantIndex, VfsSearchConfig,
+    WorkingCanvas, XMemoryConfig, XMemoryHierarchy, XMemoryRetrieveConfig,
     align_and_compress_llm_request, auto_ask, auto_merge_parent_sections, build_timeline,
     classify_query_intent, compute_facets, drill_down_pyramid, equipped_nodes_for_agent,
-    execute_rewoo_plan_parts, expand_sentence_windows, export_structured_json, group_hits_by,
-    hydrate_nodes, local_dense_embed, pack_context_dedup, plan_rewoo_for_query,
+    execute_rewoo_plan_parts, expand_sentence_windows, export_memo_reflection_qa,
+    export_structured_json, group_hits_by, hydrate_nodes, local_dense_embed,
+    memo_interrogate_parts, pack_context_dedup, plan_rewoo_for_query,
     render_highlighted_source_html, render_session_hits_markdown, run_deep_research,
     run_graph_rag_cached, run_memr3, run_planned_ask, run_rograg, scroll_search_page,
     synthesize_pseudo_hyde_expansion, verify_and_align_citations, vfs_cat, vfs_grep, vfs_ls,
@@ -7605,6 +7607,237 @@ fn handle_tool_call(
                 }
             }
         }
+        "wiki_xmemory" => {
+            let query = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let agent_id = args
+                .and_then(|a| a.field("agent_id"))
+                .and_then(JsonValue::as_str);
+            let project = args
+                .and_then(|a| a.field("project_scope"))
+                .and_then(JsonValue::as_str);
+            let token_budget = args
+                .and_then(|a| a.field("token_budget"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(600) as usize;
+            let build_cfg = XMemoryConfig::default();
+            let ret_cfg = XMemoryRetrieveConfig {
+                token_budget,
+                ..XMemoryRetrieveConfig::default()
+            };
+            let hm = XMemoryHierarchy::from_store(store, project, agent_id, now, &build_cfg);
+            let res = hm.retrieve_top_down(query, &ret_cfg, engine.julia_client.as_deref());
+            JsonValue::object(vec![
+                ("themes_total", JsonValue::Number(hm.themes.len() as f64)),
+                (
+                    "components_total",
+                    JsonValue::Number(hm.components.len() as f64),
+                ),
+                (
+                    "episodes_total",
+                    JsonValue::Number(hm.episodes.len() as f64),
+                ),
+                (
+                    "selected_themes",
+                    JsonValue::Number(res.selected_themes.len() as f64),
+                ),
+                (
+                    "selected_components",
+                    JsonValue::Number(res.selected_components.len() as f64),
+                ),
+                (
+                    "expanded_messages",
+                    JsonValue::Number(res.expanded_messages.len() as f64),
+                ),
+                (
+                    "triggered_expansion",
+                    JsonValue::Bool(res.triggered_expansion),
+                ),
+                (
+                    "uncertainty_before",
+                    JsonValue::Number(res.uncertainty_before_expansion),
+                ),
+                (
+                    "uncertainty_after",
+                    JsonValue::Number(res.uncertainty_after_expansion),
+                ),
+                (
+                    "uncertainty_source",
+                    JsonValue::String(res.uncertainty_source),
+                ),
+                ("tokens_used", JsonValue::Number(res.tokens_used as f64)),
+                (
+                    "token_savings_ratio",
+                    JsonValue::Number(res.token_savings_ratio),
+                ),
+                ("rendered", JsonValue::String(res.rendered)),
+            ])
+            .to_json_string()
+        }
+        "wiki_memo" => {
+            let mode = args
+                .and_then(|a| a.field("mode"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("interrogate");
+            let agent_id = args
+                .and_then(|a| a.field("agent_id"))
+                .and_then(JsonValue::as_str);
+            if mode.eq_ignore_ascii_case("export_qa") {
+                let max_samples = args
+                    .and_then(|a| a.field("max_samples"))
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(100) as usize;
+                let ds = export_memo_reflection_qa(store, max_samples, agent_id, now);
+                let stages_obj = JsonValue::Object(
+                    ds.stage_counts
+                        .into_iter()
+                        .map(|(k, v)| (k, JsonValue::Number(v as f64)))
+                        .collect(),
+                );
+                JsonValue::object(vec![
+                    ("sample_count", JsonValue::Number(ds.samples.len() as f64)),
+                    (
+                        "nodes_skipped_governance",
+                        JsonValue::Number(ds.nodes_skipped_governance as f64),
+                    ),
+                    ("stage_counts", stages_obj),
+                    ("jsonl", JsonValue::String(ds.jsonl)),
+                ])
+                .to_json_string()
+            } else {
+                let query = args
+                    .and_then(|a| a.field("query"))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("");
+                let cfg = MemoInterrogateConfig {
+                    max_turns: args
+                        .and_then(|a| a.field("max_turns"))
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(3) as usize,
+                    agent_id: agent_id.map(ToString::to_string),
+                    project_scope: args
+                        .and_then(|a| a.field("project_scope"))
+                        .and_then(JsonValue::as_str)
+                        .map(ToString::to_string),
+                    witness_llm_url: args
+                        .and_then(|a| a.field("witness_llm_url"))
+                        .and_then(JsonValue::as_str)
+                        .map(ToString::to_string),
+                    ..MemoInterrogateConfig::default()
+                };
+                let rep = memo_interrogate_parts(store, engine, query, now, &cfg);
+                JsonValue::object(vec![
+                    ("turns", JsonValue::Number(rep.turns.len() as f64)),
+                    (
+                        "cited_nodes",
+                        JsonValue::Array(
+                            rep.cited_nodes
+                                .into_iter()
+                                .map(|id| JsonValue::String(id.to_string()))
+                                .collect(),
+                        ),
+                    ),
+                    (
+                        "distractors_rejected",
+                        JsonValue::Number(rep.total_distractors_rejected as f64),
+                    ),
+                    ("anchor_coverage", JsonValue::Number(rep.anchor_coverage)),
+                    ("confidence", JsonValue::Number(rep.confidence)),
+                    ("abstained", JsonValue::Bool(rep.abstained)),
+                    (
+                        "used_external_witness",
+                        JsonValue::Bool(rep.used_external_witness),
+                    ),
+                    ("witness_brief", JsonValue::String(rep.witness_brief)),
+                ])
+                .to_json_string()
+            }
+        }
+        "wiki_pageindex_v2" => {
+            let title = args
+                .and_then(|a| a.field("title"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("Document");
+            let markdown = args
+                .and_then(|a| a.field("markdown"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let query = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let max_tokens = args
+                .and_then(|a| a.field("max_tokens_per_node"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(600) as usize;
+            let min_tokens = args
+                .and_then(|a| a.field("min_tokens_per_node"))
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(20) as usize;
+            let cfg = PageIndexConfig {
+                max_tokens_per_node: max_tokens,
+                min_tokens_per_node: min_tokens,
+                enable_tree_thinning: true,
+                enable_recursive_split: true,
+            };
+            let (tree, stats) = PageIndexTree::from_markdown_with_config(title, markdown, &cfg);
+            let toc_val = args
+                .and_then(|a| a.field("printed_toc"))
+                .and_then(JsonValue::as_str)
+                .map_or(JsonValue::Null, |toc| {
+                    let tr = tree.verify_toc_and_repair(toc);
+                    JsonValue::object(vec![
+                        (
+                            "detected_page_offset",
+                            JsonValue::Number(tr.detected_page_offset as f64),
+                        ),
+                        (
+                            "verified_count",
+                            JsonValue::Number(tr.verified_count as f64),
+                        ),
+                        (
+                            "repaired_count",
+                            JsonValue::Number(tr.repaired_count as f64),
+                        ),
+                        (
+                            "unmatched_count",
+                            JsonValue::Number(tr.unmatched_count as f64),
+                        ),
+                    ])
+                });
+            let res = tree.search_reasoned(
+                query,
+                args.and_then(|a| a.field("top_k"))
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(4) as usize,
+                args.and_then(|a| a.field("token_budget"))
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(800) as usize,
+                16,
+                engine.julia_client.as_deref(),
+            );
+            JsonValue::object(vec![
+                ("raw_nodes", JsonValue::Number(stats.raw_nodes as f64)),
+                ("nodes_split", JsonValue::Number(stats.nodes_split as f64)),
+                (
+                    "nodes_thinned",
+                    JsonValue::Number(stats.nodes_thinned as f64),
+                ),
+                ("final_nodes", JsonValue::Number(stats.final_nodes as f64)),
+                (
+                    "physical_pages_detected",
+                    JsonValue::Number(stats.physical_pages_detected as f64),
+                ),
+                ("toc_verification", toc_val),
+                ("mcts_rollouts", JsonValue::Number(res.mcts_rollouts as f64)),
+                ("reasoning_source", JsonValue::String(res.reasoning_source)),
+                ("hits", JsonValue::Number(res.base.hits.len() as f64)),
+                ("rendered", JsonValue::String(res.base.rendered)),
+            ])
+            .to_json_string()
+        }
         "wiki_dispatch" => {
             let action = args
                 .and_then(|a| a.field("action"))
@@ -8271,6 +8504,18 @@ fn all_tool_specs() -> &'static [(&'static str, &'static str)] {
             "Ragas (2025-2026) multi-turn AgentGoalAccuracy (order-invariant), declarative AspectCritic, and 1..5 RubricsScore evaluator with native Julia-1 /v1/systemone score-head acceleration and deterministic offline fallback.",
         ),
         (
+            "wiki_xmemory",
+            "xMemory (arXiv:2602.02007) 4-tier Decouple-Before-Aggregate hierarchy (Raw->Episode->Component->Theme) with Sparsity-Semantics split/merge and uncertainty-gated top-down expansion.",
+        ),
+        (
+            "wiki_memo",
+            "MIT MeMo (arXiv:2605.15156) 3-turn Detective Witness Interrogation engine (distractor-immune, optional local witness LLM) and 5-stage Reflection-QA ChatML SFT dataset compiler (mode='interrogate'|'export_qa').",
+        ),
+        (
+            "wiki_pageindex_v2",
+            "VectifyAI/PageIndex v2 tree engine: recursive oversized-node splitting, bottom-up tree thinning, PDF physical_index tracking + printed ToC offset auto-repair, and UCB1/MCTS + Julia-1 reasoned search.",
+        ),
+        (
             "wiki_dispatch",
             "Lazy meta-router for all specialized tools in lean Core/Dev MCP profiles: pass action='search' with query to discover tools, action='list' to browse, or tool='<name>' with arguments={...} to execute any specialized tool on demand.",
         ),
@@ -8337,7 +8582,7 @@ mod tests {
     use crate::retrieval::RetrievalWeights;
 
     #[test]
-    fn mcp_manifest_has_122_tools_profiles_and_wiki_dispatch_execute_cleanly() {
+    fn mcp_manifest_has_125_tools_profiles_and_wiki_dispatch_execute_cleanly() {
         let mut store = HypergraphStore::new();
         let mut engine = RetrievalEngine::new(RetrievalWeights::default());
         let mut manifest = SyncManifest::default();
@@ -8353,7 +8598,7 @@ mod tests {
             .field("tools")
             .and_then(JsonValue::as_array)
             .expect("tools array");
-        assert_eq!(tools_arr.len(), 122);
+        assert_eq!(tools_arr.len(), 125);
 
         let core_val = tool_manifest_for_profile(&store, McpToolProfile::Core);
         let core_arr = core_val
@@ -8689,5 +8934,66 @@ mod tests {
             r#"{"tool":"wiki_rubric_eval","arguments":{"mode":"rubric","query":"What port?","response":"Gateway uses port 9443 with mutual TLS.","contexts":["Gateway uses port 9443 with mutual TLS."]}}"#,
         );
         assert!(rub_res.contains("\"level_index\":5") || rub_res.contains("\"level_index\":4"));
+
+        // 8. v0.23.0 tools invoked via wiki_dispatch (Core stays strictly 12 tools!)
+        let xm_res = call(
+            &mut store,
+            &mut engine,
+            &mut manifest,
+            &mut ccr,
+            &mut events,
+            &mut sched,
+            &mut pstats,
+            &mut dedup,
+            &mut canvases,
+            "wiki_dispatch",
+            r#"{"tool":"wiki_xmemory","arguments":{"query":"billing timeout"}}"#,
+        );
+        assert!(xm_res.contains("\"uncertainty_before\""));
+
+        let mm_res = call(
+            &mut store,
+            &mut engine,
+            &mut manifest,
+            &mut ccr,
+            &mut events,
+            &mut sched,
+            &mut pstats,
+            &mut dedup,
+            &mut canvases,
+            "wiki_dispatch",
+            r#"{"tool":"wiki_memo","arguments":{"mode":"interrogate","query":"billing timeout"}}"#,
+        );
+        assert!(mm_res.contains("\"witness_brief\""));
+
+        let mq_res = call(
+            &mut store,
+            &mut engine,
+            &mut manifest,
+            &mut ccr,
+            &mut events,
+            &mut sched,
+            &mut pstats,
+            &mut dedup,
+            &mut canvases,
+            "wiki_dispatch",
+            r#"{"tool":"wiki_memo","arguments":{"mode":"export_qa","max_samples":20}}"#,
+        );
+        assert!(mq_res.contains("\"stage_counts\""));
+
+        let pi_res = call(
+            &mut store,
+            &mut engine,
+            &mut manifest,
+            &mut ccr,
+            &mut events,
+            &mut sched,
+            &mut pstats,
+            &mut dedup,
+            &mut canvases,
+            "wiki_dispatch",
+            r#"{"tool":"wiki_pageindex_v2","arguments":{"title":"Spec","markdown":"[Page 5]\n# Architecture\nDeferred revenue amortization schedule.\n","query":"amortization","printed_toc":"- Architecture ... 1"}}"#,
+        );
+        assert!(pi_res.contains("\"detected_page_offset\":4"));
     }
 }

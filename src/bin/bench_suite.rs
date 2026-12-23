@@ -1,4 +1,4 @@
-//! CLI runner for the 45-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 46-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v0.22.0 (Modal+ReWOO+Citations+Rubrics)",
+        "AgentWiki v0.23.0 (xMemory+MeMo+PageIndexV2)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 45-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 46-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -853,7 +853,7 @@ fn main() {
         "=== Track 44: v0.21.0 Lean MCP Profiles + Parallel Julia-1 Rerank + AWBN v2 Fast Cold-Start ==="
     );
     println!(
-        "  MCP Core (12 vs 122 tools): -{:.1}% schema bytes ({}) | Parallel Julia-1 (4 slots): {:.2}x faster ({})",
+        "  MCP Core (12 vs 125 tools): -{:.1}% schema bytes ({}) | Parallel Julia-1 (4 slots): {:.2}x faster ({})",
         t44.mcp_core_schema_savings * 100.0,
         t44.mcp_profiles_ok,
         t44.julia_parallel_speedup_x,
@@ -882,5 +882,21 @@ fn main() {
         t45.pseudo_hyde_expansion_ok,
         t45.ragas_multiturn_aspect_and_rubrics_ok,
         t45.rubric_level_separation
+    );
+
+    let t46 = &summary.track46_v0230_xmemory_memo_pageindex_v2;
+    println!();
+    println!(
+        "=== Track 46: v0.23.0 xMemory Decouple/Uncertainty + MIT MeMo Interrogation/SFT + PageIndex v2 ==="
+    );
+    println!(
+        "  xMemory Decouple+Gate:      {} (Token Savings vs Raw: {:.1}%) | MeMo 3-Turn 6x Noise: {}",
+        t46.xmemory_decouple_rebalance_and_gate_ok,
+        t46.xmemory_token_savings * 100.0,
+        t46.memo_3turn_distractor_immunity_ok
+    );
+    println!(
+        "  MeMo 5-Stage SFT JSONL:     {} | PageIndex v2 Split/Thin/ToC/MCTS+J1: {}",
+        t46.memo_5stage_sft_export_ok, t46.pageindex_v2_split_thin_toc_mcts_ok
     );
 }

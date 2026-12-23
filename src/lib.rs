@@ -125,21 +125,24 @@ use crate::retrieval::{
     Embedder, ExactDistanceMetric, ExactVerifyReport, ExpandedSentenceWindow, FacetField,
     FacetReport, ForestSearchResult, GraphRagConfig, GraphRagResult, GroupBucket,
     IntentClassification, LeannConfig, LeannCsrIndex, LeannSearchConfig, LeannSearchStats,
-    LeannStorageStats, LogicExpr, LogicFormResult, MemR3Config, MemR3Result, MetadataFilter,
-    PackerConfig, PageIndexForest, PageIndexTree, PlannedQueryResult, PseudoHydeExpansion,
-    PyramidDrillDown, QueryRequest, RetrievalEngine, RetrievalResult, RetrievalWeights,
-    RewooExecutionReport, RewooPlan, ScrollCursor, ScrollPage, SemanticCacheStats,
-    SessionContextWindow, SessionHit, SessionSearchConfig, StructuredExportSchema, SubgraphConfig,
-    SubgraphExtraction, TimelineWindow, TurboQuantConfig, TurboQuantIndex, TurboQuantStats,
-    TurboSyncReport, VfsEntry, VfsGrepHit, VfsSearchConfig, VfsSearchResult, WorkingCanvas,
-    align_and_compress_llm_request, auto_ask, auto_merge_parent_sections, build_timeline,
-    can_agent_read_node_rbac, classify_query_intent, compute_facets, drill_down_pyramid,
-    equipped_nodes_for_agent, execute_logic_form, execute_rewoo_plan, expand_sentence_windows,
-    export_structured_json, extract_pcst_and_paths, group_hits_by, hydrate_nodes,
-    local_dense_embed, pack_context_dedup, plan_rewoo_for_query, render_mindmap_markdown,
-    run_deep_research, run_graph_rag, run_graph_rag_cached, run_memr3, run_memr3_with_embedder,
-    run_planned_ask, run_rograg, scroll_search_page, synthesize_pseudo_hyde_expansion,
-    verify_and_align_citations, vfs_cat, vfs_grep, vfs_ls, vfs_recursive_search, vfs_tree,
+    LeannStorageStats, LogicExpr, LogicFormResult, MemR3Config, MemR3Result,
+    MemoDatasetExportReport, MemoInterrogateConfig, MemoInterrogationReport, MetadataFilter,
+    PackerConfig, PageIndexBuildStats, PageIndexConfig, PageIndexForest, PageIndexReasonedResult,
+    PageIndexTree, PlannedQueryResult, PseudoHydeExpansion, PyramidDrillDown, QueryRequest,
+    RetrievalEngine, RetrievalResult, RetrievalWeights, RewooExecutionReport, RewooPlan,
+    ScrollCursor, ScrollPage, SemanticCacheStats, SessionContextWindow, SessionHit,
+    SessionSearchConfig, StructuredExportSchema, SubgraphConfig, SubgraphExtraction,
+    TimelineWindow, TurboQuantConfig, TurboQuantIndex, TurboQuantStats, TurboSyncReport, VfsEntry,
+    VfsGrepHit, VfsSearchConfig, VfsSearchResult, WorkingCanvas, XMemoryConfig, XMemoryHierarchy,
+    XMemoryRetrieveConfig, XMemoryRetrieveResult, align_and_compress_llm_request, auto_ask,
+    auto_merge_parent_sections, build_timeline, can_agent_read_node_rbac, classify_query_intent,
+    compute_facets, drill_down_pyramid, equipped_nodes_for_agent, execute_logic_form,
+    execute_rewoo_plan, expand_sentence_windows, export_memo_reflection_qa, export_structured_json,
+    extract_pcst_and_paths, group_hits_by, hydrate_nodes, local_dense_embed, memo_interrogate,
+    pack_context_dedup, plan_rewoo_for_query, render_mindmap_markdown, run_deep_research,
+    run_graph_rag, run_graph_rag_cached, run_memr3, run_memr3_with_embedder, run_planned_ask,
+    run_rograg, scroll_search_page, synthesize_pseudo_hyde_expansion, verify_and_align_citations,
+    vfs_cat, vfs_grep, vfs_ls, vfs_recursive_search, vfs_tree,
 };
 
 /// High-level facade combining the bi-temporal hypergraph store, sync manifest, CCR cache,
@@ -3288,6 +3291,95 @@ impl AgentWiki {
             response,
             contexts,
             rubric,
+            self.engine.julia_client.as_deref(),
+        )
+    }
+
+    // -----------------------------------------------------------------------
+    // v0.23.0: xMemory 4-Tier Decouple->Aggregate Uncertainty-Gated Hierarchy,
+    // MIT MeMo 3-Turn Detective Witness Interrogation + 5-Stage SFT Exporter,
+    // & VectifyAI/PageIndex v2 (Split, Thin, Physical-Page TOC Repair, MCTS)
+    // -----------------------------------------------------------------------
+
+    /// Compiles a living 4-tier `xMemory` hierarchy (`Raw -> Episode -> Atomic Component -> Theme`)
+    /// from accessible active nodes in `self.store`, running Sparsity–Semantic Faithfulness Split/Merge.
+    #[must_use]
+    pub fn build_xmemory(
+        &self,
+        project_scope: Option<&str>,
+        agent_id: Option<&str>,
+        now: Timestamp,
+        cfg: &XMemoryConfig,
+    ) -> XMemoryHierarchy {
+        XMemoryHierarchy::from_store(&self.store, project_scope, agent_id, now, cfg)
+    }
+
+    /// Runs `xMemory` top-down uncertainty-gated retrieval over the store (automatically using
+    /// attached `Julia-1` `/v1/systemone` evidence-sufficiency when available).
+    #[must_use]
+    pub fn xmemory_retrieve(
+        &self,
+        query: &str,
+        project_scope: Option<&str>,
+        agent_id: Option<&str>,
+        now: Timestamp,
+        build_cfg: &XMemoryConfig,
+        ret_cfg: &XMemoryRetrieveConfig,
+    ) -> XMemoryRetrieveResult {
+        let h = self.build_xmemory(project_scope, agent_id, now, build_cfg);
+        h.retrieve_top_down(query, ret_cfg, self.engine.julia_client.as_deref())
+    }
+
+    /// Runs MIT `MeMo`'s 3-turn Detective Witness Interrogation protocol (`Decompose/Ground ->
+    /// Cross-Examine/Disambiguate -> Verified Cited Witness Brief`) resistant to distractor noise.
+    pub fn memo_interrogate(
+        &mut self,
+        query: &str,
+        now: Timestamp,
+        cfg: &MemoInterrogateConfig,
+    ) -> MemoInterrogationReport {
+        memo_interrogate(self, query, now, cfg)
+    }
+
+    /// Compiles active, governance-clean hypergraph knowledge into a 5-stage `MeMo` Reflection-QA
+    /// `ChatML` `.jsonl` SFT training dataset (excluding private, revoked, disputed, or expired nodes).
+    #[must_use]
+    pub fn export_memo_reflection_qa(
+        &self,
+        max_samples: usize,
+        agent_id: Option<&str>,
+        now: Timestamp,
+    ) -> MemoDatasetExportReport {
+        export_memo_reflection_qa(&self.store, max_samples, agent_id, now)
+    }
+
+    /// Builds a `VectifyAI/PageIndex` v2 hierarchical document tree with recursive oversized-node
+    /// splitting, bottom-up tree thinning, and PDF physical page tracking.
+    #[must_use]
+    pub fn pageindex_v2(
+        title: impl Into<String>,
+        markdown: &str,
+        cfg: &PageIndexConfig,
+    ) -> (PageIndexTree, PageIndexBuildStats) {
+        PageIndexTree::from_markdown_with_config(title, markdown, cfg)
+    }
+
+    /// Runs `VectifyAI/PageIndex` v2 `UCB1`/`MCTS` reasoning-guided tree descent over `tree`,
+    /// automatically leveraging attached `Julia-1` `/v1/systemone` summary branch scoring when present.
+    #[must_use]
+    pub fn pageindex_reasoned_search(
+        &self,
+        tree: &PageIndexTree,
+        query: &str,
+        top_k: usize,
+        token_budget: usize,
+        max_rollouts: usize,
+    ) -> PageIndexReasonedResult {
+        tree.search_reasoned(
+            query,
+            top_k,
+            token_budget,
+            max_rollouts,
             self.engine.julia_client.as_deref(),
         )
     }

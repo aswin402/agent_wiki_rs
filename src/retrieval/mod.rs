@@ -12,6 +12,7 @@ pub mod hypergraph_ppr;
 pub mod leann;
 pub mod lexical;
 pub mod logic_form;
+pub mod memo;
 pub mod memr3;
 pub mod model2vec;
 pub mod packer;
@@ -28,6 +29,7 @@ pub mod turboquant;
 pub mod vector_index;
 pub mod vfs;
 pub mod working_canvas;
+pub mod xmemory;
 
 pub use auto_router::{
     AutoAskReport, IntentClassification, PlannedQueryResult, QueryTargetScope, ScopedHit,
@@ -60,6 +62,11 @@ pub use lexical::{Embedder, LexicalIndex, NoopEmbedder};
 pub use logic_form::{
     LogicExpr, LogicFormResult, TraverseDir, compile_logic_form, execute_logic_form, run_rograg,
 };
+pub use memo::{
+    InterrogationTurn, MemoDatasetExportReport, MemoInterrogateConfig, MemoInterrogationReport,
+    MemoReflectionQaSample, ReflectionQaStage, export_memo_reflection_qa, memo_interrogate,
+    memo_interrogate_parts,
+};
 pub use memr3::{
     AbstentionVerdict, MemR3Action, MemR3Config, MemR3Result, MemR3RoundTrace,
     assess_evidence_abstention, run_memr3, run_memr3_with_embedder,
@@ -70,8 +77,9 @@ pub use packer::{
     pack_context, pack_context_dedup, pack_context_for_agent,
 };
 pub use pageindex::{
-    ForestDocumentEntry, ForestHit, ForestSearchResult, PageIndexForest, PageIndexHit,
-    PageIndexSearchResult, PageIndexTree, PageSectionNode,
+    ForestDocumentEntry, ForestHit, ForestSearchResult, PageIndexBuildStats, PageIndexConfig,
+    PageIndexForest, PageIndexHit, PageIndexReasonedResult, PageIndexSearchResult, PageIndexTree,
+    PageSectionNode, TocEntry, TocVerificationReport,
 };
 pub use postprocess::{
     AutoMergeReport, ExpandedSentenceWindow, FacetField, FacetReport, GroupBucket, ScrollCursor,
@@ -113,4 +121,9 @@ pub use working_canvas::{
     CanvasDrillDown, CanvasEdge, CanvasNode, CanvasNodeKind, CanvasStatus, PyramidDrillDown,
     PyramidLayer, PyramidLayerView, WorkingCanvas, can_agent_read_node_rbac, drill_down_pyramid,
     equipped_nodes_for_agent,
+};
+pub use xmemory::{
+    XMemoryComponent, XMemoryConfig, XMemoryEpisode, XMemoryHierarchy, XMemoryIngestReport,
+    XMemoryMessage, XMemoryRebalanceReport, XMemoryRetrieveConfig, XMemoryRetrieveResult,
+    XMemoryTheme,
 };

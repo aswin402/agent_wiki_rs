@@ -33,9 +33,10 @@ use crate::io::{AgentFileConfig, EmbeddingModelPreset, SquashConfig};
 use crate::model::{NodeId, NodeKind, NodeStatus, ResolutionTier, Timestamp};
 use crate::retrieval::{
     CitationSpan, DeepResearchConfig, ExactDistanceMetric, FacetField, GraphRagConfig,
-    GraphRagMode, LeannSearchConfig, MemR3Config, MetadataFilter, PageIndexTree, QueryRequest,
-    ScrollCursor, SearchRecipe, SessionSearchConfig, StructuredExportField, StructuredExportSchema,
-    TurboBitWidth, TurboQuantConfig, render_highlighted_source_html, vfs_ls,
+    GraphRagMode, LeannSearchConfig, MemR3Config, MemoInterrogateConfig, MetadataFilter,
+    PageIndexConfig, PageIndexTree, QueryRequest, ScrollCursor, SearchRecipe, SessionSearchConfig,
+    StructuredExportField, StructuredExportSchema, TurboBitWidth, TurboQuantConfig, XMemoryConfig,
+    XMemoryRetrieveConfig, render_highlighted_source_html, vfs_ls,
 };
 
 /// Pure HTTP response produced by [`handle_http_request`], enabling deterministic testing without sockets.
@@ -2742,6 +2743,142 @@ fn handle_http_request_inner(wiki: &mut AgentWiki, raw_path: &str, now: Timestam
                 ("normalized_score", JsonValue::Number(rep.normalized_score)),
                 ("source", JsonValue::String(rep.source)),
                 ("rationale", JsonValue::String(rep.rationale)),
+            ]))
+        }
+        "/api/xmemory" => {
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let agent = query_param(query_str, "agent");
+            let budget = query_param(query_str, "budget")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(600)
+                .clamp(100, 8000);
+            let res = wiki.xmemory_retrieve(
+                &q,
+                None,
+                agent.as_deref(),
+                now,
+                &XMemoryConfig::default(),
+                &XMemoryRetrieveConfig {
+                    token_budget: budget,
+                    ..XMemoryRetrieveConfig::default()
+                },
+            );
+            HttpResponse::json(&JsonValue::object(vec![
+                (
+                    "selected_themes",
+                    JsonValue::Number(res.selected_themes.len() as f64),
+                ),
+                (
+                    "selected_components",
+                    JsonValue::Number(res.selected_components.len() as f64),
+                ),
+                (
+                    "expanded_messages",
+                    JsonValue::Number(res.expanded_messages.len() as f64),
+                ),
+                (
+                    "triggered_expansion",
+                    JsonValue::Bool(res.triggered_expansion),
+                ),
+                (
+                    "uncertainty_before",
+                    JsonValue::Number(res.uncertainty_before_expansion),
+                ),
+                (
+                    "uncertainty_after",
+                    JsonValue::Number(res.uncertainty_after_expansion),
+                ),
+                (
+                    "token_savings_ratio",
+                    JsonValue::Number(res.token_savings_ratio),
+                ),
+                ("rendered", JsonValue::String(res.rendered)),
+            ]))
+        }
+        "/api/memo-interrogate" => {
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let agent = query_param(query_str, "agent");
+            let rep = wiki.memo_interrogate(
+                &q,
+                now,
+                &MemoInterrogateConfig {
+                    agent_id: agent,
+                    ..MemoInterrogateConfig::default()
+                },
+            );
+            HttpResponse::json(&JsonValue::object(vec![
+                ("turns", JsonValue::Number(rep.turns.len() as f64)),
+                (
+                    "cited_count",
+                    JsonValue::Number(rep.cited_nodes.len() as f64),
+                ),
+                (
+                    "distractors_rejected",
+                    JsonValue::Number(rep.total_distractors_rejected as f64),
+                ),
+                ("anchor_coverage", JsonValue::Number(rep.anchor_coverage)),
+                ("confidence", JsonValue::Number(rep.confidence)),
+                ("abstained", JsonValue::Bool(rep.abstained)),
+                ("witness_brief", JsonValue::String(rep.witness_brief)),
+            ]))
+        }
+        "/api/memo-export" => {
+            let max_s = query_param(query_str, "max")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(100)
+                .clamp(5, 1000);
+            let agent = query_param(query_str, "agent");
+            let ds = wiki.export_memo_reflection_qa(max_s, agent.as_deref(), now);
+            HttpResponse::json(&JsonValue::object(vec![
+                ("sample_count", JsonValue::Number(ds.samples.len() as f64)),
+                (
+                    "nodes_skipped_governance",
+                    JsonValue::Number(ds.nodes_skipped_governance as f64),
+                ),
+                (
+                    "stage_counts",
+                    JsonValue::Object(
+                        ds.stage_counts
+                            .into_iter()
+                            .map(|(k, v)| (k, JsonValue::Number(v as f64)))
+                            .collect(),
+                    ),
+                ),
+            ]))
+        }
+        "/api/pageindex-v2" => {
+            let q = query_param(query_str, "q").unwrap_or_default();
+            let node_id = query_param(query_str, "node")
+                .and_then(|s| s.trim_start_matches(['n', 'N']).parse::<u64>().ok())
+                .map(NodeId);
+            let (title, md) = node_id.and_then(|nid| wiki.store.node(nid)).map_or_else(
+                || {
+                    let all_md = wiki
+                        .store
+                        .nodes()
+                        .filter(|n| n.status == NodeStatus::Active)
+                        .take(20)
+                        .map(|n| format!("# {}\n{}\n", n.title, n.content.full))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    ("WikiCorpus".to_string(), all_md)
+                },
+                |n| (n.title.clone(), n.content.full.clone()),
+            );
+            let (tree, stats) = AgentWiki::pageindex_v2(&title, &md, &PageIndexConfig::default());
+            let res = wiki.pageindex_reasoned_search(&tree, &q, 4, 800, 16);
+            HttpResponse::json(&JsonValue::object(vec![
+                ("title", JsonValue::String(title)),
+                ("raw_nodes", JsonValue::Number(stats.raw_nodes as f64)),
+                ("nodes_split", JsonValue::Number(stats.nodes_split as f64)),
+                (
+                    "nodes_thinned",
+                    JsonValue::Number(stats.nodes_thinned as f64),
+                ),
+                ("final_nodes", JsonValue::Number(stats.final_nodes as f64)),
+                ("reasoning_source", JsonValue::String(res.reasoning_source)),
+                ("hits", JsonValue::Number(res.base.hits.len() as f64)),
+                ("rendered", JsonValue::String(res.base.rendered)),
             ]))
         }
         "/api/graph" => {

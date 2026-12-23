@@ -6,6 +6,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.23.0] - 2026-12-23
+
+Major **Next-Generation Memory & Vectorless Tree Reasoning Release (`xMemory` Decouple→Aggregate + Uncertainty-Gated Retrieval, MIT `MeMo` 3-Turn Detective Interrogation + 5-Stage SFT Compiler, and `VectifyAI/PageIndex` v2)** — synthesizing the core breakthroughs from **`xMemory`** (`arXiv:2602.02007`), **MIT/NUS `MeMo`** (`arXiv:2605.15156`), and **`VectifyAI/PageIndex`** in 100% pure-`std` safe Rust (`0` external crates, `#![forbid(unsafe_code)]`, **176/176** tests, **46/46** benchmark tracks green, `AgentShield PASS 0 findings`) while holding MCP `--profile core` strictly at **12 tools** (`-91.4%` schema bytes vs `125`-tool Full!).
+
+### ✨ New `v0.23.0` Capabilities
+
+- **`xMemory` (`arXiv:2602.02007`) Living 4-Tier Decouple-Before-Aggregate Hierarchy & Uncertainty-Gated Top-Down Retrieval (`src/retrieval/xmemory.rs`, CLI `xmemory`, MCP `wiki_xmemory`, Web `/api/xmemory`):**
+  - Decouples raw dialogue streams (`Level 0 Raw Messages → Level 1 Local Episodes → Level 2 Atomic Memory Components → Level 3 Dynamic Themes`), collapsing echoing turns via $O(1)$-amortized inverted term-posting lookups while strictly preserving distinguishing concrete numeric literals.
+  - Optimizes the **Sparsity–Semantic Faithfulness objective** ($J(\mathcal{T}) = \alpha \cdot \text{Cohesion} - \beta \cdot \text{Overlap} - \lambda \cdot \text{Imbalance}$) with retroactive **Split**, **Merge**, and **Component Reassignment**.
+  - **Top-Down Uncertainty-Gated Expansion:** Selects a diverse MMR semantic backbone first, evaluates reader uncertainty $U(q, \mathcal{B})$ (slot entropy + specificity gaps + optional **`Julia-1`** `/v1/systemone` evidence-sufficiency), and **only drills down to raw messages when expansion measurably lowers uncertainty ($\Delta U \ge \epsilon$)** — saving **`76.4%`** raw tokens in Track 46!
+- **MIT / NUS `MeMo` (`arXiv:2605.15156`) 3-Turn Detective Witness Interrogation Engine & 5-Stage Reflection-QA SFT Compiler (`src/retrieval/memo.rs`, CLI `memo-ask`/`memo-export`, MCP `wiki_memo`, Web `/api/memo-interrogate`/`/api/memo-export`):**
+  - **3-Turn Detective Interrogation (`memo_interrogate`):** *Turn 1 Decompose & Ground → Turn 2 Bridge-Entity Cross-Examination & Distractor Rejection → Turn 3 Faithfulness-Audited Cited Witness Brief* (optionally plugging into a local loopback `llama.cpp`/Ollama Memory Model witness via `/v1/chat/completions`), achieving **0% distractor leakage under 6× fake-distractor noise** in Track 46.
+  - **5-Stage Reflection-QA ChatML `.jsonl` SFT Compiler (`export_memo_reflection_qa`):** Compiles governance-clean hypergraph knowledge (strictly excluding private/revoked/disputed/expired nodes) into balanced per-stage quotas across all 5 `MeMo` stages (*Fact Extraction*, *Multi-Fact Consolidation*, *Self-Contained Verification*, *Entity Surfacing*, *Cross-Document Synthesis*).
+- **Full `VectifyAI/PageIndex` v2 Engine (`src/retrieval/pageindex.rs`, CLI `pageindex-v2`, MCP `wiki_pageindex_v2`, Web `/api/pageindex-v2`):**
+  - **Recursive Oversized-Node Splitting (`max_tokens_per_node`)** preserving fenced code blocks & pipe tables atomically, **Bottom-Up Tree Thinning (`min_tokens_per_node`)** protecting top-level chapters (`pid == 0`), **PDF `physical_index` Page Tracking + `verify_toc_and_repair`** (median front-matter offset auto-repair + phantom-entry detection), and **`UCB1`/`MCTS` Reasoning-Guided Tree Search (`search_reasoned`)** with optional **`Julia-1`** `/v1/systemone` summary branch scoring.
+
+### 📊 Verification, 46-Track Benchmark & Live `Julia-1-Q8_0.gguf` Results (`v0.23.0`)
+
+- **Track 46 (`v0.23.0`):** `xMemory Decouple+Gate` `true` (**`76.4%`** raw token savings) | `MeMo 3-Turn 6× Noise` `true` | `MeMo 5-Stage SFT JSONL` `true` | `PageIndex v2 Split/Thin/ToC/MCTS+J1` `true`.
+- **Live Real-Repo Dogfooding & Performance Optimization (`2,232` nodes + live `Julia-1-Q8_0.gguf`):**
+  - Replaced $O(N^2)$ component/theme scans in `xMemory` with inverted term-posting indices, cutting live 2,232-node `xmemory + Julia-1` time **`43.9×`** (`188.4 s → 4.29 s`, `U=0.00->0.00 [julia_systemone], expanded_raw=0`).
+  - `PageIndex v2 + live Julia-1`: **`142.2 ms`**, `split=1, thinned=1, ToC offset=+4 (3/3 repaired, 1 phantom caught)`, `#1 Financial Architecture > Part 1 [L9-L11, p.6, score=0.986]`.
+  - `memo-export --max 50`: balanced `10 / 10 / 10 / 10 / 10` across all 5 Reflection-QA stages.
+  - Live MCP `--profile core` = **12 tools** (`2,694 bytes`, **`-91.4%`** vs **`125`-tool** Full `31,373 bytes`); `AgentShield PASS (0 findings)`.
+- **176/176** tests (`145` unit + `31` integration) and **46/46** benchmark tracks green, zero `clippy::pedantic` or `rustdoc` warnings.
+
+---
+
 ## [0.22.0] - 2026-12-23
 
 Major **Multimodal Structural Extraction, `ReWOO` Dependency-DAG Execution, Verbatim Citation Verification, Zero-LLM Pseudo-HyDE & `Ragas` Multi-Turn / `RubricsScore` Release** — synthesizing the highest-impact non-overlapping capabilities from **`HKUDS/RAG-Anything`**, **`Cinnamon/kotaemon`**, **`SciPhi-AI/R2R`**, and **`vibrantlabsai/ragas` (2025–2026)** in 100% pure-`std` safe Rust (`0` external crates, `#![forbid(unsafe_code)]`, **172/172** tests, **45/45** benchmark tracks green, `AgentShield PASS 0 findings`), while keeping MCP `--profile core` strictly at **12** tools (`-91.2%` schema bytes vs `122`-tool Full!).
