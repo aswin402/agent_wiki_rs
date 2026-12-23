@@ -1,6 +1,6 @@
-# Iterative Benchmark Log (`v1` → `v33`)
+# Iterative Benchmark Log (`v1` → `v34`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 42-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 43-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
@@ -41,6 +41,21 @@ Every architectural decision in `agent_wiki_rs` was verified through a repeatabl
 | **T40: `v0.17.0` Hardening, Interned Incremental IR, `.awbin` & 2026 Anti-Poisoning / Cognitive Frontier (LSP/CSRF/SSRF/MCP Sandbox, Interned Incr Lex `15µs`, `.awbin` `0.52×`+SHA-256, Taint+`PoEM`+`MIND`, `StateMem`+`Kumiho`, `JAM`+`MemSkill`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact (`15µs`, 25K `1.03ms`) / Exact (`0.52×`) / Exact / Exact / Exact** |
 | **T41: `v0.18.0` `Semantica` + `LlamaIndex` + `pgContext` + `Graphiti` Frontier (Allen-13+Decisions+v14, Semi-Naive `Datalog`+Proofs, Focal+EdgeInval+Recipes, `SentenceWindow`+`AutoMerge`+`LongContextReorder`, Exact FP32 ANN+Live ACL, `Facets`+`Group-By`+Keyset `Scroll`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
 | **T42: `v0.19.0` `auto-ontology` + `Hindsight` + `Hyper-Extract` + `graphrag-rs` Frontier (Steiner SQL Join+FanOut+`check_answerable`, `MentalModel` $O(1)$ `2µs`+`CARA`, YAML $n$-ary+Haversine Spatial, Allen-13 Causal+Anchors+Dynamic Signal Weights, Schema `v15`+`.awbin`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact (`2µs`) / Exact / Exact / Exact** |
+| **T43: `v0.20.0` Asymmetric `llama.cpp` Embedding Presets + `RaBitQ-4bit` MRL + `Julia-1` System-1 (`66.7%→100.0%` Zero-Overlap R@1, `8.0×` Batch HTTP, `21.3×` RAM vs FP32, `66µs` `.rq4` Cold Load, 7 Presets+`/embedding`, `Julia-1` Route/MIND/MemR³/Rerank)** | — | — | — | — | — | — | — | — | — | **`66.7→100%` / `8.0×` / `21.3×` (`66µs`) / Exact / Exact** |
+
+## v33 → v34 (`v0.19.0` → `v0.20.0`): Asymmetric Batched `llama.cpp` Embedding Presets (`JinaV5Nano` / `EmbeddingGemma300m` / `Qwen3` / `Harrier` / `mdbr-leaf-ir` / `NomicV2`) + `RaBitQ-4bit` MRL Compression + `SupersonicLabs/Julia-1` System-1 Decision & Reranking Sidecar (Track 43)
+
+Added native asymmetric query/document prefixing, chunked batch indexing, Matryoshka (`MRL`) truncation + L2 renormalization, `.rq4` `RaBitQ-4bit` binary caching, and **`SupersonicLabs/Julia-1`** (`POST /v1/systemone` + `POST /v1/rerank`) System-1 integration across `Auto-Router`, `MIND`, `MemR³`, and Stage 3B-ii reranking — verified over a real pure-`std` `TcpListener` loopback `llama-server` across **43/43 tracks** (`165/165` tests, 0 warnings, `117`-tool live MCP server, `AgentShield PASS 0 findings`):
+
+- **Diagnosed & Fixed During Track 43 Verification Loop:**
+  1. `RetrievalEngine::search_cached` originally lacked embedder-fingerprint & `Julia-1` state in `mode_tag` and invoked `embed_query` twice on a cache miss (once for cache lookup and once inside `search`); adding `:emb={fp}:julia={bool}` to `mode_tag`, checking exact string hits before HTTP embedding (`0` calls on exact hit), and forwarding `precomputed_q_emb` into `search_with_embedder_inner` cut cache-miss HTTP calls by `50%` while ensuring airtight cache isolation when hot-swapping models.
+  2. `run_memr3` previously checked only `local_embedder` (`Model2Vec`) and skipped `remote_embedder`; routing `remote_embedder` first ensures `MemR³` reflective loops benefit from attached `llama.cpp`/Ollama models automatically.
+- **Verified Track 43 Release Results:**
+  - **Zero-Lexical-Overlap Paraphrase Recall@1:** Pure lexical baseline **`66.7%`** → Asymmetric `EmbeddingGemma300m` + MRL `768d → 256d` + `RaBitQ-4bit` **`100.0%`** (**`+33.3 pp`** lift).
+  - **Batched Indexing HTTP Efficiency:** `24` docs indexed in `3` batched requests (`batch_size = 8`) = **`8.0×`** fewer HTTP round-trips with exact wire-verified `title: ... | text:` & `task: search result | query:` prefixes.
+  - **Memory & Cold-Start Efficiency:** MRL `256d` + `RaBitQ-4bit` uses **`144 B/vec`** vs `3,072 B/vec` (`768d` FP32) = **`21.3×`** smaller RAM footprint, and `.rq4` cold reload takes **`66 µs`** with **`0`** HTTP calls.
+  - **`SupersonicLabs/Julia-1` System-1:** Verified `/v1/systemone` 7-intent routing (`TemporalHistory` `p=0.93`), subtle zero-keyword `MIND` injection blocking, `MemR³` sufficiency abstention, Stage 3B-ii `/v1/rerank` Rank #1 lift, and zero-error offline fallback.
+  - **Zero Core Regressions:** Track 1 `100% / 0.944 / 0.953`, Track 2 `100% / 100% / 100% / 1.000`, Track 3 `100% / 0.000 / 2.377`, Track 4 `88.3% / 85.0% / 5.62 / 0.7ep`, Track 6 `5K: 1,079 µs | 10K: 1,327 µs`, Track 40 `16 µs` incremental lex & `0.52×` `.awbin`, Track 42 `2 µs` standing `MentalModel`.
 
 ## v32 → v33 (`v0.18.0` → `v0.19.0`): `NVIDIA/auto-ontology` Semantic SQL Layer & Steiner Join Planner, `Hindsight` Standing `MentalModel`s & `CARA` Dispositions, `Hyper-Extract` YAML $n$-ary Templates & WGS84 Spatial Filtering, and `graphrag-rs` Allen-13 Causal Chains + Dynamic Multi-Signal Edge Weighting (Track 42)
 

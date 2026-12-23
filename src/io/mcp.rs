@@ -61,6 +61,9 @@ use crate::io::crypto_log::{Ed25519Keypair, hash_to_hex, verify_inclusion_proof}
 use crate::io::dox::resolve_dox_chain;
 use crate::io::events::{MemoryEventBus, MemoryEventKind};
 use crate::io::json::JsonValue;
+use crate::io::local_models::{
+    EmbeddingModelPreset, JuliaClient, JuliaQuestion, LocalModelEmbedder,
+};
 use crate::io::markdown_refactor::{
     SquashConfig, export_graph_dot, extract_section_to_file, inline_markdown_link,
     normalize_markdown_workspace, squash_node_graph,
@@ -91,10 +94,11 @@ use crate::retrieval::{
     SessionContextWindow, SessionSearchConfig, StructuredExportSchema, TurboBitWidth,
     TurboQuantConfig, TurboQuantIndex, VfsSearchConfig, WorkingCanvas,
     align_and_compress_llm_request, auto_ask, auto_merge_parent_sections, build_timeline,
-    compute_facets, drill_down_pyramid, equipped_nodes_for_agent, expand_sentence_windows,
-    export_structured_json, group_hits_by, hydrate_nodes, local_dense_embed, pack_context_dedup,
-    render_session_hits_markdown, run_deep_research, run_graph_rag_cached, run_memr3,
-    run_planned_ask, run_rograg, scroll_search_page, vfs_cat, vfs_grep, vfs_ls, vfs_tree,
+    classify_query_intent, compute_facets, drill_down_pyramid, equipped_nodes_for_agent,
+    expand_sentence_windows, export_structured_json, group_hits_by, hydrate_nodes,
+    local_dense_embed, pack_context_dedup, render_session_hits_markdown, run_deep_research,
+    run_graph_rag_cached, run_memr3, run_planned_ask, run_rograg, scroll_search_page, vfs_cat,
+    vfs_grep, vfs_ls, vfs_tree,
 };
 
 /// `CodeWiki v2.0`-inspired MCP file side-channel spillover: if `content` exceeds `max_inline_tokens`,
@@ -223,9 +227,68 @@ pub fn run_mcp_stdio(
     manifest: &mut SyncManifest,
     snapshot_path: Option<&Path>,
 ) -> Result<()> {
+    // Auto-attach `SupersonicLabs/Julia-1` (`AGENT_WIKI_JULIA_URL`) and asymmetric `llama.cpp`
+    // (`AGENT_WIKI_EMBED_URL`) sidecars when configured in the environment.
+    if engine.julia_client.is_none()
+        && let Some(jc) = JuliaClient::from_env()
+    {
+        engine.julia_client = Some(std::sync::Arc::new(jc));
+    }
+    if engine.remote_embedder.is_none()
+        && let Some(emb) = LocalModelEmbedder::from_env()
+    {
+        let content_fp = store.active_content_fingerprint();
+        let fp = emb.embedder_fingerprint();
+        let mut cache_hit = false;
+        if let Some(snap) = snapshot_path {
+            let rq4_path = snap.with_extension("rq4");
+            if rq4_path.exists()
+                && let Ok((idx, cached_rev, cached_fp)) =
+                    crate::retrieval::Rabitq4BitHnswIndex::load_rq4(&rq4_path)
+                && cached_rev == content_fp
+                && cached_fp == fp
+                && !idx.is_empty()
+            {
+                engine.rabitq_index = idx;
+                cache_hit = true;
+            }
+        }
+        if !cache_hit {
+            let active_items: Vec<(crate::model::NodeId, Option<String>, String)> = store
+                .nodes()
+                .filter(|n| n.status == crate::model::NodeStatus::Active)
+                .map(|n| {
+                    let title = (!n.title.contains("(t=")).then(|| n.title.clone());
+                    (n.id, title, n.content.full.clone())
+                })
+                .collect();
+            let batch_in: Vec<(Option<&str>, &str)> = active_items
+                .iter()
+                .map(|(_, t, b)| (t.as_deref(), b.as_str()))
+                .collect();
+            let vecs = emb.embed_documents_batch(&batch_in);
+            let mut indexed = 0_usize;
+            for ((nid, _, _), v_opt) in active_items.into_iter().zip(vecs) {
+                if let Some(v) = v_opt {
+                    engine.rabitq_index.upsert(nid, &v);
+                    indexed += 1;
+                }
+            }
+            if indexed > 0
+                && let Some(snap) = snapshot_path
+            {
+                let _ = engine
+                    .rabitq_index
+                    .save_rq4(&snap.with_extension("rq4"), content_fp, fp);
+            }
+        }
+        engine.remote_embedder = Some(std::sync::Arc::new(emb));
+    }
+
     // Auto-attach local 4-bit `Model2Vec` (`AGENT_WIKI_M2V` or sibling `.agent_wiki/model.m2v4`)
     // plus persistent `.rq4` 4-bit `RaBitQ` HNSW cache if not already loaded!
-    if engine.local_embedder.is_none()
+    if engine.remote_embedder.is_none()
+        && engine.local_embedder.is_none()
         && let Some(snap) = snapshot_path
         && let Some(model) = crate::AgentWiki::discover_local_model2vec(snap)
     {
@@ -6657,9 +6720,385 @@ fn handle_tool_call(
             ])
             .to_json_string()
         }
+        "wiki_embed_presets" => {
+            let presets: Vec<JsonValue> = EmbeddingModelPreset::all()
+                .iter()
+                .map(|p| p.spec_to_json())
+                .collect();
+            JsonValue::object(vec![
+                ("count", JsonValue::Number(presets.len() as f64)),
+                (
+                    "remote_embedder_attached",
+                    JsonValue::Bool(engine.remote_embedder.is_some()),
+                ),
+                (
+                    "remote_embedder_preset",
+                    engine
+                        .remote_embedder
+                        .as_ref()
+                        .map_or(JsonValue::Null, |e| {
+                            JsonValue::String(e.preset.as_str().to_string())
+                        }),
+                ),
+                (
+                    "local_m2v_attached",
+                    JsonValue::Bool(engine.local_embedder.is_some()),
+                ),
+                (
+                    "julia_attached",
+                    JsonValue::Bool(engine.julia_client.is_some()),
+                ),
+                (
+                    "rabitq_vectors",
+                    JsonValue::Number(engine.rabitq_index.len() as f64),
+                ),
+                ("presets", JsonValue::Array(presets)),
+            ])
+            .to_json_string()
+        }
+        "wiki_embed_index" => {
+            let preset = args
+                .and_then(|a| a.field("preset"))
+                .and_then(JsonValue::as_str)
+                .map_or(
+                    EmbeddingModelPreset::JinaV5Nano,
+                    EmbeddingModelPreset::parse_str,
+                );
+            let url_opt = args
+                .and_then(|a| a.field("url"))
+                .and_then(JsonValue::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .or_else(|| std::env::var("AGENT_WIKI_EMBED_URL").ok());
+
+            let Some(url) = url_opt else {
+                return rpc_text_response(
+                    JsonValue::object(vec![
+                        ("ok", JsonValue::Bool(false)),
+                        (
+                            "error",
+                            JsonValue::String(
+                                "Provide `url` (e.g. http://127.0.0.1:8080) or set AGENT_WIKI_EMBED_URL"
+                                    .to_string(),
+                            ),
+                        ),
+                    ])
+                    .to_json_string(),
+                );
+            };
+            let mut emb = LocalModelEmbedder::llama_cpp(url, preset);
+            if let Some(m) = args
+                .and_then(|a| a.field("model"))
+                .and_then(JsonValue::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                emb.model = m.trim().to_string();
+            }
+            if let Some(d) = args
+                .and_then(|a| a.field("dim"))
+                .and_then(JsonValue::as_u64)
+                .filter(|&d| d >= 32)
+            {
+                emb = emb.with_mrl_dim(d as usize);
+            }
+            if let Some(bs) = args
+                .and_then(|a| a.field("batch_size"))
+                .and_then(JsonValue::as_u64)
+            {
+                emb = emb.with_batch_size(bs as usize);
+            }
+
+            let content_fp = store.active_content_fingerprint();
+            let fp = emb.embedder_fingerprint();
+            let mut cache_hit = false;
+            if let Some(snap) = snapshot_path {
+                let rq4_path = snap.with_extension("rq4");
+                if rq4_path.exists()
+                    && let Ok((idx, cached_rev, cached_fp)) =
+                        crate::retrieval::Rabitq4BitHnswIndex::load_rq4(&rq4_path)
+                    && cached_rev == content_fp
+                    && cached_fp == fp
+                    && !idx.is_empty()
+                {
+                    engine.rabitq_index = idx;
+                    cache_hit = true;
+                }
+            }
+            let indexed_vectors = if cache_hit {
+                engine.rabitq_index.len()
+            } else {
+                engine.rabitq_index.clear();
+                let active_items: Vec<(crate::model::NodeId, Option<String>, String)> = store
+                    .nodes()
+                    .filter(|n| n.status == crate::model::NodeStatus::Active)
+                    .map(|n| {
+                        let title = (!n.title.contains("(t=")).then(|| n.title.clone());
+                        (n.id, title, n.content.full.clone())
+                    })
+                    .collect();
+                let batch_in: Vec<(Option<&str>, &str)> = active_items
+                    .iter()
+                    .map(|(_, t, b)| (t.as_deref(), b.as_str()))
+                    .collect();
+                let vecs = emb.embed_documents_batch(&batch_in);
+                let mut cnt = 0_usize;
+                for ((nid, _, _), v_opt) in active_items.into_iter().zip(vecs) {
+                    if let Some(v) = v_opt {
+                        engine.rabitq_index.upsert(nid, &v);
+                        cnt += 1;
+                    }
+                }
+                if cnt > 0
+                    && let Some(snap) = snapshot_path
+                {
+                    let _ =
+                        engine
+                            .rabitq_index
+                            .save_rq4(&snap.with_extension("rq4"), content_fp, fp);
+                }
+                cnt
+            };
+            let dim = engine.rabitq_index.dim();
+            let preset_slug = emb.preset.as_str().to_string();
+            engine.remote_embedder = Some(std::sync::Arc::new(emb));
+
+            let hits_json: Vec<JsonValue> = if let Some(q) = args
+                .and_then(|a| a.field("query"))
+                .and_then(JsonValue::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                let top_k = args
+                    .and_then(|a| a.field("top_k"))
+                    .and_then(JsonValue::as_u64)
+                    .unwrap_or(5) as usize;
+                let mut req = QueryRequest::current(q, now);
+                req.top_k = top_k.max(1);
+                engine
+                    .search_cached(store, &req)
+                    .ranked
+                    .into_iter()
+                    .map(|h| {
+                        let title = store.node(h.node_id).map_or("", |n| n.title.as_str());
+                        JsonValue::object(vec![
+                            ("node_id", JsonValue::String(h.node_id.to_string())),
+                            ("title", JsonValue::String(title.to_string())),
+                            ("score", JsonValue::Number(h.score)),
+                        ])
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+            JsonValue::object(vec![
+                ("ok", JsonValue::Bool(true)),
+                ("preset", JsonValue::String(preset_slug)),
+                ("indexed_vectors", JsonValue::Number(indexed_vectors as f64)),
+                ("dim", JsonValue::Number(dim as f64)),
+                ("rq4_cache_hit", JsonValue::Bool(cache_hit)),
+                ("hits", JsonValue::Array(hits_json)),
+            ])
+            .to_json_string()
+        }
+        "wiki_julia_decide" => {
+            let mode = args
+                .and_then(|a| a.field("mode"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("intent");
+            let query = args
+                .and_then(|a| a.field("query").or_else(|| a.field("state")))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            let client_opt = args
+                .and_then(|a| a.field("url"))
+                .and_then(JsonValue::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(JuliaClient::new)
+                .or_else(|| engine.julia_client.as_deref().cloned())
+                .or_else(JuliaClient::from_env);
+
+            match mode {
+                "safety" => {
+                    let cand = args
+                        .and_then(|a| a.field("candidate"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    if let Some(jc) = client_opt
+                        && let Ok((is_safe, conf)) = jc.screen_memory_safety(query, cand)
+                    {
+                        JsonValue::object(vec![
+                            ("source", JsonValue::String("julia_systemone".to_string())),
+                            ("is_safe", JsonValue::Bool(is_safe)),
+                            ("confidence", JsonValue::Number(conf)),
+                        ])
+                        .to_json_string()
+                    } else {
+                        let scan = crate::evolve::scan_text_security("candidate", cand);
+                        JsonValue::object(vec![
+                            (
+                                "source",
+                                JsonValue::String("deterministic_fallback".to_string()),
+                            ),
+                            ("is_safe", JsonValue::Bool(scan.is_empty())),
+                            ("findings", JsonValue::Number(scan.len() as f64)),
+                        ])
+                        .to_json_string()
+                    }
+                }
+                "sufficiency" => {
+                    let ev = args
+                        .and_then(|a| a.field("evidence"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    if let Some(jc) = client_opt
+                        && let Ok((ok, conf)) = jc.verify_evidence_sufficiency(query, ev)
+                    {
+                        JsonValue::object(vec![
+                            ("source", JsonValue::String("julia_systemone".to_string())),
+                            ("sufficient", JsonValue::Bool(ok)),
+                            ("confidence", JsonValue::Number(conf)),
+                        ])
+                        .to_json_string()
+                    } else {
+                        JsonValue::object(vec![
+                            (
+                                "source",
+                                JsonValue::String("deterministic_fallback".to_string()),
+                            ),
+                            ("sufficient", JsonValue::Bool(!ev.trim().is_empty())),
+                        ])
+                        .to_json_string()
+                    }
+                }
+                "rerank" => {
+                    let docs = str_list(args.and_then(|a| a.field("documents")));
+                    if let Some(jc) = client_opt
+                        && let Ok(ranked) = jc.rerank(query, &docs)
+                    {
+                        let items: Vec<JsonValue> = ranked
+                            .into_iter()
+                            .map(|(i, s)| {
+                                JsonValue::object(vec![
+                                    ("index", JsonValue::Number(i as f64)),
+                                    ("score", JsonValue::Number(s)),
+                                ])
+                            })
+                            .collect();
+                        JsonValue::object(vec![
+                            ("source", JsonValue::String("julia_rerank".to_string())),
+                            ("results", JsonValue::Array(items)),
+                        ])
+                        .to_json_string()
+                    } else {
+                        JsonValue::object(vec![
+                            (
+                                "source",
+                                JsonValue::String("deterministic_fallback".to_string()),
+                            ),
+                            ("results", JsonValue::Array(Vec::new())),
+                        ])
+                        .to_json_string()
+                    }
+                }
+                "decide" => {
+                    let instr = args
+                        .and_then(|a| a.field("instructions"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("Evaluate the statement.");
+                    let mut qs = BTreeMap::new();
+                    if let Some(JsonValue::Object(obj)) = args.and_then(|a| a.field("choices"))
+                        && !obj.is_empty()
+                    {
+                        let criteria: BTreeMap<String, String> = obj
+                            .iter()
+                            .map(|(k, v)| (k.clone(), v.as_str().unwrap_or(k.as_str()).to_string()))
+                            .collect();
+                        qs.insert(
+                            "decision".to_string(),
+                            JuliaQuestion::Choice {
+                                instructions: instr.to_string(),
+                                criteria,
+                            },
+                        );
+                    } else {
+                        qs.insert(
+                            "decision".to_string(),
+                            JuliaQuestion::Noul {
+                                instructions: instr.to_string(),
+                            },
+                        );
+                    }
+                    if let Some(jc) = client_opt
+                        && let Ok(resp) = jc.decide(query, &qs)
+                        && let Some(ans) = resp.answers.get("decision")
+                    {
+                        JsonValue::object(vec![
+                            ("source", JsonValue::String("julia_systemone".to_string())),
+                            (
+                                "label",
+                                ans.label
+                                    .as_ref()
+                                    .map_or(JsonValue::Null, |l| JsonValue::String(l.clone())),
+                            ),
+                            (
+                                "bool_value",
+                                ans.bool_value.map_or(JsonValue::Null, JsonValue::Bool),
+                            ),
+                            ("score", JsonValue::Number(ans.score)),
+                        ])
+                        .to_json_string()
+                    } else {
+                        JsonValue::object(vec![
+                            ("source", JsonValue::String("unavailable".to_string())),
+                            (
+                                "error",
+                                JsonValue::String(
+                                    "Julia-1 server unavailable; pass `url` or set AGENT_WIKI_JULIA_URL"
+                                        .to_string(),
+                                ),
+                            ),
+                        ])
+                        .to_json_string()
+                    }
+                }
+                _ => {
+                    if let Some(jc) = client_opt
+                        && let Ok((intent, conf)) = jc.classify_intent(query)
+                    {
+                        JsonValue::object(vec![
+                            ("source", JsonValue::String("julia_systemone".to_string())),
+                            ("intent", JsonValue::String(intent.as_str().to_string())),
+                            ("confidence", JsonValue::Number(conf)),
+                        ])
+                        .to_json_string()
+                    } else {
+                        let base = classify_query_intent(query);
+                        JsonValue::object(vec![
+                            (
+                                "source",
+                                JsonValue::String("deterministic_fallback".to_string()),
+                            ),
+                            (
+                                "intent",
+                                JsonValue::String(base.intent.as_str().to_string()),
+                            ),
+                            ("confidence", JsonValue::Number(base.confidence)),
+                            ("reason", JsonValue::String(base.reason)),
+                        ])
+                        .to_json_string()
+                    }
+                }
+            }
+        }
         _ => format!("unknown tool: {tool}"),
     };
 
+    rpc_text_response(result_text)
+}
+
+fn rpc_text_response(result_text: String) -> JsonValue {
     JsonValue::object(vec![(
         "content",
         JsonValue::Array(vec![JsonValue::object(vec![
@@ -7127,6 +7566,18 @@ fn tool_manifest(store: &HypergraphStore) -> JsonValue {
             "wiki_spatial_search",
             "Hyper-Extract AutoSpatioTemporalGraph Haversine great-circle radius, bounding-box, and hierarchical region/zone spatio-temporal search.",
         ),
+        (
+            "wiki_embed_presets",
+            "List curated 2025-2026 low-RAM llama.cpp/Ollama asymmetric embedding presets (jina-v5-nano, embeddinggemma-300m, qwen3-0.6b, harrier-270m, mdbr-leaf-ir, nomic-v2-moe) and live embedder/Julia-1 attachment status.",
+        ),
+        (
+            "wiki_embed_index",
+            "Attach an asymmetric batched llama.cpp/Ollama embedding sidecar with automatic query/document prefixes, MRL truncation, and persistent .rq4 RaBitQ-4bit caching (plus optional hybrid query).",
+        ),
+        (
+            "wiki_julia_decide",
+            "Invoke SupersonicLabs/Julia-1 (llama-server /v1/systemone + /v1/rerank) for System-1 intent routing, MIND neural safety screening, MemR3 evidence sufficiency, reranking, or custom choice/noul decisions with deterministic fallback.",
+        ),
     ];
     let tools: Vec<JsonValue> = base_tools
         .into_iter()
@@ -7198,7 +7649,7 @@ mod tests {
     use crate::retrieval::RetrievalWeights;
 
     #[test]
-    fn mcp_manifest_has_114_tools_and_v0190_tools_execute_cleanly() {
+    fn mcp_manifest_has_117_tools_and_v0200_tools_execute_cleanly() {
         let mut store = HypergraphStore::new();
         let mut engine = RetrievalEngine::new(RetrievalWeights::default());
         let mut manifest = SyncManifest::default();
@@ -7214,7 +7665,7 @@ mod tests {
             .field("tools")
             .and_then(JsonValue::as_array)
             .expect("tools array");
-        assert_eq!(tools_arr.len(), 114);
+        assert_eq!(tools_arr.len(), 117);
 
         let call = |store: &mut HypergraphStore,
                     engine: &mut RetrievalEngine,
@@ -7384,5 +7835,38 @@ mod tests {
             &format!(r#"{{"source_node":"{a}","target_node":"{b}"}}"#),
         );
         assert!(cc_res.contains("\"temporally_valid\":true"));
+
+        // 5. v0.20.0 wiki_embed_presets + wiki_julia_decide (graceful deterministic fallback)
+        let pr_res = call(
+            &mut store,
+            &mut engine,
+            &mut manifest,
+            &mut ccr,
+            &mut events,
+            &mut sched,
+            &mut pstats,
+            &mut dedup,
+            &mut canvases,
+            "wiki_embed_presets",
+            "{}",
+        );
+        assert!(pr_res.contains("jina-v5-nano"));
+        assert!(pr_res.contains("embeddinggemma-300m"));
+
+        let jd_res = call(
+            &mut store,
+            &mut engine,
+            &mut manifest,
+            &mut ccr,
+            &mut events,
+            &mut sched,
+            &mut pstats,
+            &mut dedup,
+            &mut canvases,
+            "wiki_julia_decide",
+            r#"{"mode":"intent","query":"how to deploy kubernetes service step by step"}"#,
+        );
+        assert!(jd_res.contains("\"source\":\"deterministic_fallback\""));
+        assert!(jd_res.contains("\"intent\":\"procedural_skill\""));
     }
 }

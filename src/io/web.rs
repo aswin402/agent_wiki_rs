@@ -29,7 +29,7 @@ use crate::io::mermaid::{
     render_subgraph_mermaid, render_workflow_mermaid,
 };
 use crate::io::wal::inspect_wal;
-use crate::io::{AgentFileConfig, SquashConfig};
+use crate::io::{AgentFileConfig, EmbeddingModelPreset, SquashConfig};
 use crate::model::{NodeId, NodeKind, NodeStatus, ResolutionTier, Timestamp};
 use crate::retrieval::{
     DeepResearchConfig, ExactDistanceMetric, FacetField, GraphRagConfig, GraphRagMode,
@@ -2595,6 +2595,32 @@ fn handle_http_request_inner(wiki: &mut AgentWiki, raw_path: &str, now: Timestam
             HttpResponse::json(&JsonValue::object(vec![
                 ("count", JsonValue::Number(hits.len() as f64)),
                 ("hits", JsonValue::Array(hits)),
+            ]))
+        }
+        "/api/embed-presets" => {
+            let presets: Vec<JsonValue> = EmbeddingModelPreset::all()
+                .iter()
+                .map(|p| p.spec_to_json())
+                .collect();
+            HttpResponse::json(&JsonValue::object(vec![
+                ("count", JsonValue::Number(presets.len() as f64)),
+                (
+                    "remote_embedder_attached",
+                    JsonValue::Bool(wiki.engine.remote_embedder.is_some()),
+                ),
+                (
+                    "local_m2v_attached",
+                    JsonValue::Bool(wiki.engine.local_embedder.is_some()),
+                ),
+                (
+                    "julia_attached",
+                    JsonValue::Bool(wiki.engine.julia_client.is_some()),
+                ),
+                (
+                    "rabitq_vectors",
+                    JsonValue::Number(wiki.engine.rabitq_index.len() as f64),
+                ),
+                ("presets", JsonValue::Array(presets)),
             ]))
         }
         "/api/graph" => {

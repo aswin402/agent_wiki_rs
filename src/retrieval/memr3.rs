@@ -116,8 +116,8 @@ pub struct MemR3Result {
     pub rendered: String,
 }
 
-/// Runs the `MemR³` reflective evidence-gap loop using any attached 4-bit `Model2Vec` embedder
-/// or the default zero-dependency embedder.
+/// Runs the `MemR³` reflective evidence-gap loop using any attached local `llama.cpp`/Ollama
+/// embedder, 4-bit `Model2Vec` embedder, or the default zero-dependency embedder.
 pub fn run_memr3(
     engine: &mut RetrievalEngine,
     store: &HypergraphStore,
@@ -125,7 +125,9 @@ pub fn run_memr3(
     now: Timestamp,
     cfg: &MemR3Config,
 ) -> MemR3Result {
-    if let Some(m) = engine.local_embedder.clone() {
+    if let Some(r) = engine.remote_embedder.clone() {
+        run_memr3_with_embedder(engine, store, query, now, cfg, r.as_ref())
+    } else if let Some(m) = engine.local_embedder.clone() {
         run_memr3_with_embedder(engine, store, query, now, cfg, m.as_ref())
     } else {
         run_memr3_with_embedder(engine, store, query, now, cfg, &NoopEmbedder)

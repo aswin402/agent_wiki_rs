@@ -63,7 +63,10 @@ pub use hooks::{
 };
 pub use http::HttpEmbedder;
 pub use json::JsonValue;
-pub use local_models::{EmbedApiKind, HttpQueryRewriter, HttpReranker, LocalModelEmbedder};
+pub use local_models::{
+    EmbedApiKind, EmbeddingModelPreset, EmbeddingPresetSpec, HttpQueryRewriter, HttpReranker,
+    JuliaClient, JuliaDecisionAnswer, JuliaDecisionResponse, JuliaQuestion, LocalModelEmbedder,
+};
 pub use lsp::{LspSession, read_lsp_message, run_lsp_stdio, write_lsp_message};
 pub use markdown::export_markdown_wiki;
 pub use markdown_refactor::{

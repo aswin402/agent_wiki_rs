@@ -1,4 +1,4 @@
-//! CLI runner for the 41-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 43-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v0.19.0 (AutoOntology+Hindsight+HyperExtract+Causal)",
+        "AgentWiki v0.20.0 (LlamaCpp-Asymmetric-Embed+Julia-1)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 42-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 43-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -825,5 +825,25 @@ fn main() {
         "  Allen13 Causal+Anchors+Sig: {} | Schema v15 + .awbin RoundTr: {}",
         t42.graphrag_allen13_causal_chains_anchors_and_signal_weights_ok,
         t42.schema_v15_and_awbin_roundtrip_ok
+    );
+
+    let t43 = &summary.track43_v0200_llamacpp_embed_and_julia;
+    println!();
+    println!(
+        "=== Track 43: v0.20.0 Asymmetric llama.cpp Embedding Presets + RaBitQ-4bit MRL + Julia-1 System-1 ==="
+    );
+    println!(
+        "  Zero-Overlap Paraphrase R@1: Lexical {:.1}% -> Asymmetric Neural {:.1}% | Batch HTTP: {:.1}x fewer calls",
+        t43.lexical_only_zero_overlap_recall * 100.0,
+        t43.asymmetric_neural_recall * 100.0,
+        t43.batch_http_reduction_x
+    );
+    println!(
+        "  MRL+RaBitQ-4bit RAM: {:.1}x smaller vs FP32 | .rq4 Cold Load: {} us | Asymmetric+Batch+.rq4: {}",
+        t43.rq4_ram_compression_x, t43.rq4_cold_load_us, t43.asymmetric_batch_mrl_and_rq4_cache_ok
+    );
+    println!(
+        "  7 Presets+Native /embedding: {} | Julia-1 (Route+MIND+MemR3+Rerank+Fallback): {}",
+        t43.all_presets_and_llamacpp_native_ok, t43.julia_routing_mind_memr3_rerank_ok
     );
 }

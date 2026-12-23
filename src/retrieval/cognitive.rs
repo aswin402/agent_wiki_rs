@@ -13,6 +13,7 @@ use crate::graph::{
     CommunityHierarchy, ConflictAlert, HypergraphStore, NodeSetMatchMode, is_node_set_anchor,
     matches_node_set_filter,
 };
+use crate::io::local_models::{JuliaClient, LocalModelEmbedder};
 use crate::model::{NodeId, NodeKind, NodeStatus, RoutingMode, TemporalQuery, Timestamp};
 use crate::retrieval::criteria::{ProjectScopeMode, RetrievalCriteria};
 use crate::retrieval::filter::MetadataFilter;
@@ -409,6 +410,12 @@ pub struct RetrievalEngine {
     pub turboquant_index: TurboQuantIndex,
     /// Optional attached 4-bit `Model2Vec` static neural embedder shared across CLI/MCP/Web/GraphRAG.
     pub local_embedder: Option<Arc<Model2VecModel>>,
+    /// Optional attached local `llama.cpp` / Ollama asymmetric dense embedder
+    /// (`jina-v5-nano`, `embeddinggemma-300m`, `qwen3-0.6b`, `harrier-270m`, `mdbr-leaf-ir`).
+    pub remote_embedder: Option<Arc<LocalModelEmbedder>>,
+    /// Optional attached **`SupersonicLabs/Julia-1`** (`llama-server` `/v1/systemone` & `/v1/rerank`)
+    /// System-1 neural decision & reranking sidecar.
+    pub julia_client: Option<Arc<JuliaClient>>,
     /// Revision-, ACL-, and TTL-synced Attributed Community Hierarchy cache for Global/DRIFT `GraphRAG`.
     pub community_cache: Option<CachedCommunityHierarchy>,
     /// Bounded LRU semantic query cache for repeated/paraphrased 5-stage retrieval queries.
@@ -439,6 +446,8 @@ impl RetrievalEngine {
             leann_index: LeannCsrIndex::default(),
             turboquant_index: TurboQuantIndex::default(),
             local_embedder: None,
+            remote_embedder: None,
+            julia_client: None,
             community_cache: None,
             search_cache: SemanticQueryCache::default(),
             graph_rag_cache: SemanticQueryCache::default(),
@@ -486,6 +495,17 @@ impl RetrievalEngine {
         let sig_fp = req
             .signal_weights
             .map_or(0_u64, SignalEdgeWeights::fingerprint);
+        let emb_fp = self
+            .remote_embedder
+            .as_ref()
+            .map(|r| r.embedder_fingerprint())
+            .or_else(|| {
+                self.local_embedder
+                    .as_ref()
+                    .map(|m| crate::model2vec_fingerprint(m))
+            })
+            .unwrap_or(0);
+        let julia_on = self.julia_client.is_some();
         let scope = QueryCacheScope {
             store_revision: store.revision(),
             agent_id: req.agent_id.clone(),
@@ -495,7 +515,7 @@ impl RetrievalEngine {
             tags_key: tags.join(","),
             budget_or_top_k: req.top_k,
             mode_tag: format!(
-                "search:cand={}:flt={flt_fp:016x}:mps={}:psm={psm_tag}:exp={}:crit={crit_fp:016x}:ns={}:{}:fb={fb_bits:016x}:focus={}:rec={}:disp={disp_fp:016x}:sig={sig_fp:016x}",
+                "search:cand={}:flt={flt_fp:016x}:mps={}:psm={psm_tag}:exp={}:crit={crit_fp:016x}:ns={}:{}:fb={fb_bits:016x}:focus={}:rec={}:disp={disp_fp:016x}:sig={sig_fp:016x}:emb={emb_fp:016x}:julia={julia_on}",
                 req.include_candidates,
                 req.max_per_source.unwrap_or(0),
                 req.show_expired,
@@ -505,17 +525,31 @@ impl RetrievalEngine {
                 req.recipe.as_str()
             ),
         };
-        let q_emb = self
-            .local_embedder
-            .as_ref()
-            .and_then(|m| Embedder::embed(m.as_ref(), &req.query));
+        // Fast exact normalized cache lookup first so repeated identical queries incur ZERO
+        // HTTP round-trips to a remote `llama-server` embedder!
+        if let Some((cached, _sim)) = self.search_cache.get(&req.query, &scope, None, now) {
+            return cached;
+        }
+        let q_emb = if let Some(ref remote) = self.remote_embedder {
+            Embedder::embed_query(remote.as_ref(), &req.query)
+        } else {
+            self.local_embedder
+                .as_ref()
+                .and_then(|m| Embedder::embed_query(m.as_ref(), &req.query))
+        };
         if let Some((cached, _sim)) =
             self.search_cache
                 .get(&req.query, &scope, q_emb.as_deref(), now)
         {
             return cached;
         }
-        let fresh = self.search(store, req);
+        let fresh = if let Some(r) = self.remote_embedder.clone() {
+            self.search_with_embedder_inner(store, req, r.as_ref(), q_emb.as_deref())
+        } else if let Some(m) = self.local_embedder.clone() {
+            self.search_with_embedder_inner(store, req, m.as_ref(), q_emb.as_deref())
+        } else {
+            self.search_with_embedder_inner(store, req, &NoopEmbedder, None)
+        };
         let next_expiry = store
             .nodes()
             .filter_map(|n| n.expires_at)
@@ -541,10 +575,12 @@ impl RetrievalEngine {
         }
     }
 
-    /// Runs the 5-stage retrieval pipeline using the attached 4-bit `Model2Vec` embedder if present,
-    /// or the default zero-dependency embedder otherwise.
+    /// Runs the 5-stage retrieval pipeline using the attached local `llama.cpp`/Ollama embedder
+    /// or 4-bit `Model2Vec` embedder if present, or the default zero-dependency embedder otherwise.
     pub fn search(&mut self, store: &HypergraphStore, req: &QueryRequest) -> RetrievalResult {
-        if let Some(m) = self.local_embedder.clone() {
+        if let Some(r) = self.remote_embedder.clone() {
+            self.search_with_embedder(store, req, r.as_ref())
+        } else if let Some(m) = self.local_embedder.clone() {
             self.search_with_embedder(store, req, m.as_ref())
         } else {
             self.search_with_embedder(store, req, &NoopEmbedder)
@@ -557,6 +593,16 @@ impl RetrievalEngine {
         store: &HypergraphStore,
         req: &QueryRequest,
         embedder: &dyn Embedder,
+    ) -> RetrievalResult {
+        self.search_with_embedder_inner(store, req, embedder, None)
+    }
+
+    fn search_with_embedder_inner(
+        &mut self,
+        store: &HypergraphStore,
+        req: &QueryRequest,
+        embedder: &dyn Embedder,
+        precomputed_q_emb: Option<&[f32]>,
     ) -> RetrievalResult {
         self.lexical.sync(store);
         // Zero-LLM domain ontology expansion (`Cognee`-inspired `is_a` transitive closure):
@@ -571,7 +617,13 @@ impl RetrievalEngine {
         } else {
             format!("{} {}", req.query, ont_expansions.join(" "))
         };
-        let q_emb = embedder.embed(&effective_query);
+        let q_emb = if ont_expansions.is_empty()
+            && let Some(pre) = precomputed_q_emb
+        {
+            Some(pre.to_vec())
+        } else {
+            embedder.embed_query(&effective_query)
+        };
 
         // Stage 1: Zero-allocation O(touched) inverted lexical/subword/dense seeding.
         let mut seed_signals = self.lexical.score_query_fast(
@@ -957,6 +1009,35 @@ impl RetrievalEngine {
                             // Smooth scale-invariant multiplicative rerank (`0.84x .. 1.16x`):
                             // lifts sharp token-level exact/synonym matches inside long multi-topic turns!
                             item.score *= 0.84 + 0.32 * ms_signal;
+                        }
+                    }
+                }
+            }
+
+            // Stage 3B-ii: Optional `SupersonicLabs/Julia-1` (`llama-server` `/v1/rerank` or
+            // `/v1/systemone`) System-1 neural reranking over top-12 candidates (graceful fallback).
+            if let Some(ref julia) = self.julia_client {
+                let pool_n = scored.len().min(12);
+                let docs: Vec<String> = scored[..pool_n]
+                    .iter()
+                    .map(|item| {
+                        store.node(item.node_id).map_or_else(String::new, |n| {
+                            format!("{}\n{}", n.title, n.content.digest)
+                        })
+                    })
+                    .collect();
+                if let Ok(rr) = julia.rerank(&req.query, &docs)
+                    && !rr.is_empty()
+                {
+                    let max_r = rr
+                        .iter()
+                        .map(|&(_, s)| s.max(0.0))
+                        .fold(0.0_f64, f64::max)
+                        .max(1e-6);
+                    for (idx, raw_s) in rr {
+                        if let Some(item) = scored.get_mut(idx) {
+                            let norm = (raw_s.max(0.0) / max_r).clamp(0.0, 1.0);
+                            item.score = (0.55 * item.score + 0.45 * norm).clamp(0.0, 2.0);
                         }
                     }
                 }

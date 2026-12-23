@@ -30,13 +30,14 @@ use agent_wiki_rs::ingest::{
     render_ast_matches_markdown, scan_directory_ast_rules,
 };
 use agent_wiki_rs::io::{
-    AgentFileConfig, Ed25519Keypair, HarnessTarget, JsonValue, MemCubeExportConfig, MemFsConfig,
-    PreCompactRequest, ProxyConfig, SkillPackageConfig, SkillPackageTarget, SquashConfig,
-    StagedFile, ToolObservation, WalOp, WatchConfig, WatchState, WikiVerbosity,
-    generate_harness_hooks_config, generate_mcp_server_config, hash_to_hex, hook_observe,
-    hook_pre_compact, hook_session_end_with_observations, hook_session_start,
-    list_staged_proposals, parse_session_transcript_text, run_lsp_stdio, run_mcp_stdio,
-    serve_context_proxy, serve_web_ui, wal_path_for, watch_loop,
+    AgentFileConfig, Ed25519Keypair, EmbeddingModelPreset, HarnessTarget, JsonValue, JuliaClient,
+    LocalModelEmbedder, MemCubeExportConfig, MemFsConfig, PreCompactRequest, ProxyConfig,
+    SkillPackageConfig, SkillPackageTarget, SquashConfig, StagedFile, ToolObservation, WalOp,
+    WatchConfig, WatchState, WikiVerbosity, generate_harness_hooks_config,
+    generate_mcp_server_config, hash_to_hex, hook_observe, hook_pre_compact,
+    hook_session_end_with_observations, hook_session_start, list_staged_proposals,
+    parse_session_transcript_text, run_lsp_stdio, run_mcp_stdio, serve_context_proxy, serve_web_ui,
+    wal_path_for, watch_loop,
 };
 use agent_wiki_rs::model::{
     AccessVisibility, AllenRelation, BlockEditOp, BlockVisibility, ClaimKey, CoreMemoryBlock,
@@ -5137,6 +5138,175 @@ fn run() -> agent_wiki_rs::error::Result<()> {
                 println!("  - {} [{:.3}] {title}", h.node_id, h.score);
             }
         }
+        "embed-presets" => {
+            println!("Curated 2025-2026 Low-RAM llama.cpp / Ollama Asymmetric Embedding Presets:");
+            println!(
+                "{:<22} {:>7} {:>8} {:>7} {:>10}  Benchmark",
+                "Preset", "Params", "Q4 RAM", "Ctx", "Dim->MRL"
+            );
+            println!("{}", "-".repeat(96));
+            for p in EmbeddingModelPreset::all() {
+                let s = p.spec();
+                println!(
+                    "{:<22} {:>6.0}M {:>6}MB {:>7} {:>4}->{:<4}  {}",
+                    s.id,
+                    s.params_m,
+                    s.q4_ram_mb,
+                    s.context_tokens,
+                    s.native_dim,
+                    s.recommended_mrl_dim,
+                    s.benchmark_note
+                );
+                println!("    cmd: {}", s.llama_server_cmd);
+            }
+            println!("\nSystem-1 Companion (Decision / Routing / MIND / Rerank):");
+            println!("  SupersonicLabs/Julia-1 (144.3M mmBERT-small, ~90MB Q4 / ~160MB Q8)");
+            println!(
+                "    cmd: llama-server -hf ggml-org/Julia-1-GGUF --port 8081  # AGENT_WIKI_JULIA_URL=http://127.0.0.1:8081"
+            );
+        }
+        "embed-index" => {
+            let url = args
+                .get(1)
+                .map(String::as_str)
+                .filter(|s| !s.starts_with("--"))
+                .map(ToString::to_string)
+                .or_else(|| env::var("AGENT_WIKI_EMBED_URL").ok());
+            let Some(url) = url else {
+                eprintln!(
+                    "Usage: agent-wiki embed-index <url> [--preset jina-v5-nano|embeddinggemma-300m|qwen3-0.6b|harrier-270m|mdbr-leaf-ir|nomic-v2-moe|generic] [--model <m>] [--dim N] [--batch N]"
+                );
+                process::exit(2);
+            };
+            let preset = flag_value(&args[1..], "--preset").map_or(
+                EmbeddingModelPreset::JinaV5Nano,
+                EmbeddingModelPreset::parse_str,
+            );
+            let mut emb = LocalModelEmbedder::llama_cpp(url, preset);
+            if let Some(m) = flag_value(&args[1..], "--model") {
+                emb.model = m.to_string();
+            }
+            if let Some(d) = flag_value(&args[1..], "--dim").and_then(|s| s.parse::<usize>().ok()) {
+                emb = emb.with_mrl_dim(d);
+            }
+            if let Some(b) = flag_value(&args[1..], "--batch").and_then(|s| s.parse::<usize>().ok())
+            {
+                emb = emb.with_batch_size(b);
+            }
+            let mut wiki = load_or_new(&db_path)?;
+            let rq4_path = db_path.with_extension("rq4");
+            let (count, hit) = wiki.attach_local_embedder(emb, Some(&rq4_path))?;
+            println!(
+                "Indexed {count} vectors into RaBitQ-4bit HNSW (dim={}, preset={}, cache_hit={}, cache={})",
+                wiki.engine.rabitq_index.dim(),
+                preset.as_str(),
+                hit,
+                rq4_path.display()
+            );
+        }
+        "embed-search" => {
+            if args.len() < 2 {
+                eprintln!(
+                    "Usage: agent-wiki embed-search <query> --url <http://127.0.0.1:8080> [--preset <p>] [--dim N] [--julia <http://127.0.0.1:8081>] [--top-k N]"
+                );
+                process::exit(2);
+            }
+            let query = &args[1];
+            let url = flag_value(&args[2..], "--url")
+                .map(ToString::to_string)
+                .or_else(|| env::var("AGENT_WIKI_EMBED_URL").ok());
+            let preset = flag_value(&args[2..], "--preset").map_or(
+                EmbeddingModelPreset::JinaV5Nano,
+                EmbeddingModelPreset::parse_str,
+            );
+            let top_k = flag_value(&args[2..], "--top-k")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(5);
+            let mut wiki = load_or_new(&db_path)?;
+            if let Some(u) = url {
+                let mut emb = LocalModelEmbedder::llama_cpp(u, preset);
+                if let Some(d) =
+                    flag_value(&args[2..], "--dim").and_then(|s| s.parse::<usize>().ok())
+                {
+                    emb = emb.with_mrl_dim(d);
+                }
+                let rq4_path = db_path.with_extension("rq4");
+                let _ = wiki.attach_local_embedder(emb, Some(&rq4_path))?;
+            }
+            if let Some(j_url) = flag_value(&args[2..], "--julia")
+                .map(ToString::to_string)
+                .or_else(|| env::var("AGENT_WIKI_JULIA_URL").ok())
+            {
+                wiki.attach_julia_client(JuliaClient::new(j_url));
+            }
+            let mut req = QueryRequest::current(query, now_ts());
+            req.top_k = top_k.max(1);
+            let res = wiki.search_cached(&req);
+            println!(
+                "Hybrid Asymmetric Neural Search ({} hits):",
+                res.ranked.len()
+            );
+            for h in &res.ranked {
+                let title = wiki.store.node(h.node_id).map_or("", |n| n.title.as_str());
+                println!("  - {} [{:.3}] {title}", h.node_id, h.score);
+            }
+        }
+        "julia-decide" => {
+            if args.len() < 3 {
+                eprintln!(
+                    "Usage: agent-wiki julia-decide <intent|safety|sufficiency|rerank> <query_or_state> [--url <http://127.0.0.1:8081>] [--candidate <text>] [--evidence <text>] [--doc <d>...]"
+                );
+                process::exit(2);
+            }
+            let mode = args[1].as_str();
+            let text = args[2].as_str();
+            let j_url = flag_value(&args[3..], "--url")
+                .map(ToString::to_string)
+                .or_else(|| env::var("AGENT_WIKI_JULIA_URL").ok())
+                .unwrap_or_else(|| "http://127.0.0.1:8081".to_string());
+            let jc = JuliaClient::new(j_url);
+            match mode {
+                "intent" => {
+                    let mut wiki = AgentWiki::new();
+                    wiki.attach_julia_client(jc);
+                    let cls = wiki.classify_intent_with_julia(text);
+                    println!(
+                        "Intent: {} (confidence={:.2}) — {}",
+                        cls.intent.as_str(),
+                        cls.confidence,
+                        cls.reason
+                    );
+                }
+                "safety" => {
+                    let cand = flag_value(&args[3..], "--candidate").unwrap_or("");
+                    let (safe, conf) = jc.screen_memory_safety(text, cand)?;
+                    println!("Safe: {safe} (confidence={conf:.2})");
+                }
+                "sufficiency" => {
+                    let ev = flag_value(&args[3..], "--evidence").unwrap_or("");
+                    let (ok, conf) = jc.verify_evidence_sufficiency(text, ev)?;
+                    println!("Sufficient: {ok} (confidence={conf:.2})");
+                }
+                "rerank" => {
+                    let docs: Vec<String> = args[3..]
+                        .windows(2)
+                        .filter(|w| w[0] == "--doc")
+                        .map(|w| w[1].clone())
+                        .collect();
+                    let ranked = jc.rerank(text, &docs)?;
+                    for (idx, score) in ranked {
+                        println!(
+                            "  #{idx} [{score:.4}] {}",
+                            docs.get(idx).map_or("", String::as_str)
+                        );
+                    }
+                }
+                other => {
+                    eprintln!("Unknown julia-decide mode: {other}");
+                    process::exit(2);
+                }
+            }
+        }
         "mcp" => {
             let mut wiki = load_with_local_model(&db_path)?;
             run_mcp_stdio(
@@ -5165,7 +5335,7 @@ fn load_or_new(path: &PathBuf) -> agent_wiki_rs::error::Result<AgentWiki> {
 
 fn load_with_local_model(path: &PathBuf) -> agent_wiki_rs::error::Result<AgentWiki> {
     let mut wiki = load_or_new(path)?;
-    let _ = wiki.auto_attach_local_model2vec(path);
+    let _ = wiki.auto_attach_env_models(path);
     Ok(wiki)
 }
 
@@ -5296,6 +5466,10 @@ fn print_usage() {
            causal-chains <node_id> [--to <id>] [--depth N]           graphrag-rs Allen-13 temporal-consistent causal chain analyzer & symbolic anchors\n  \
            extract-template <list|<name|yaml> <title> <file>>        Hyper-Extract zero-LLM YAML n-ary hyperedge & spatial domain extractor\n  \
            spatial-search <query> [--lat F --lon F --radius-km F]    Hyper-Extract Haversine radius, bbox & hierarchical region/zone search\n  \
+           embed-presets                                             List curated 2025-2026 low-RAM llama.cpp/Ollama embedding presets + Julia-1\n  \
+           embed-index <url> [--preset <p>] [--dim N] [--batch N]    Batch-index store via asymmetric llama.cpp/Ollama server into .rq4 RaBitQ-4bit\n  \
+           embed-search <query> --url <url> [--preset <p>] [--julia] Hybrid asymmetric dense + BM25+ + Hypergraph search with optional Julia-1 rerank\n  \
+           julia-decide <intent|safety|sufficiency|rerank> <text>    Invoke SupersonicLabs/Julia-1 (/v1/systemone + /v1/rerank) System-1 sidecar\n  \
            okf-validate <bundle_dir>                                 Validate OKF v0.3 conformance (type, index.md, links, URIs)\n  \
            okf-import <bundle_dir>                                   Import OKF v0.3 bundle preserving resources & custom keys\n  \
            research <query> [--file-back] [budget]                   Run 3-pass DeepResearch with file:line citations & Mermaid\n  \
@@ -5323,7 +5497,7 @@ fn print_usage() {
            compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (drift, how-to guides, llms.txt, static HTML)\n  \
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (108 tools + Datalog/Decisions/Graphiti/LlamaIndex/pgContext)\n\n\
-         Run `forge run --release --bin agent-wiki-bench` for the 41-track benchmark suite."
+           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (117 tools + Asymmetric llama.cpp Embedder + Julia-1 System-1)\n\n\
+         Run `forge run --release --bin agent-wiki-bench` for the 43-track benchmark suite."
     );
 }

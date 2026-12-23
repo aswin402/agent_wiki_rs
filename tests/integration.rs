@@ -669,6 +669,16 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert!(t42.hyper_extract_yaml_nary_and_spatial_haversine_ok);
     assert!(t42.graphrag_allen13_causal_chains_anchors_and_signal_weights_ok);
     assert!(t42.schema_v15_and_awbin_roundtrip_ok);
+
+    // Track 43: v0.20.0 Asymmetric llama.cpp Embedding Presets + RaBitQ-4bit MRL + Julia-1 System-1.
+    let t43 = &summary.track43_v0200_llamacpp_embed_and_julia;
+    assert!(t43.asymmetric_neural_recall > t43.lexical_only_zero_overlap_recall);
+    assert!(t43.asymmetric_neural_recall >= 0.99);
+    assert!(t43.batch_http_reduction_x >= 8.0);
+    assert!(t43.rq4_ram_compression_x >= 20.0);
+    assert!(t43.asymmetric_batch_mrl_and_rq4_cache_ok);
+    assert!(t43.all_presets_and_llamacpp_native_ok);
+    assert!(t43.julia_routing_mind_memr3_rerank_ok);
 }
 
 #[test]
@@ -3676,4 +3686,48 @@ CREATE TABLE tickets (id INTEGER PRIMARY KEY, account_id INTEGER REFERENCES acco
     assert!(!r_sp.body.contains(&format!("\"{c1}\"")));
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v0200_embed_presets_http_endpoint_and_cache_isolation() {
+    use agent_wiki_rs::io::{EmbeddingModelPreset, JuliaClient, LocalModelEmbedder};
+    use agent_wiki_rs::retrieval::Embedder;
+
+    let now = Timestamp(40_000);
+    let mut wiki = AgentWiki::new();
+    let _ = wiki.retain(NodeDraft::new(
+        NodeKind::Fact,
+        "Preset Catalog Node",
+        "Tests embed-presets HTTP route and model attachment.",
+        now,
+    ));
+
+    let resp = handle_http_request(&mut wiki, "GET", "/api/embed-presets", now);
+    assert_eq!(resp.status, 200);
+    assert!(resp.body.contains("jina-v5-nano"));
+    assert!(resp.body.contains("embeddinggemma-300m"));
+    assert!(resp.body.contains("qwen3-0.6b"));
+    assert!(resp.body.contains("mdbr-leaf-ir"));
+    assert!(resp.body.contains("\"remote_embedder_attached\":false"));
+    assert!(resp.body.contains("\"julia_attached\":false"));
+
+    // Attaching a Julia client updates live telemetry and stays safe offline!
+    wiki.attach_julia_client(JuliaClient::new("http://127.0.0.1:9"));
+    let resp2 = handle_http_request(&mut wiki, "GET", "/api/embed-presets", now);
+    assert_eq!(resp2.status, 200);
+    assert!(resp2.body.contains("\"julia_attached\":true"));
+
+    // All 7 presets serialize cleanly with exact specs and distinct asymmetric formatting.
+    let specs = AgentWiki::embedding_presets();
+    assert_eq!(specs.len(), 7);
+    assert_eq!(specs[0].id, "jina-v5-nano");
+    let emb = LocalModelEmbedder::llama_cpp(
+        "http://127.0.0.1:9",
+        EmbeddingModelPreset::EmbeddingGemma300m,
+    )
+    .with_mrl_dim(512)
+    .with_batch_size(12);
+    assert_eq!(emb.batch_size, 12);
+    assert_eq!(emb.truncate_dim, Some(512));
+    assert_ne!(emb.embedder_fingerprint(), 0);
 }

@@ -96,15 +96,16 @@ use crate::ingest::{
 use crate::io::{
     AdoptReport, AgentFileConfig, AgentFileExport, AgentFileImportReport, AgentFileInspection,
     AttestedComputationReceipt, BinarySnapshotInfo, CompileWikiReport, DoxCompileReport,
-    DoxComplianceReport, DoxResolution, Ed25519Keypair, ExtractReport, HarvestReport, InlineReport,
-    MemCubeExportConfig, MemCubeExportReport, MemCubeMetadata, MemCubeMountReport, MemFsConfig,
-    MemFsPullReport, MemFsPushReport, MemoryEventBus, MemoryEventKind, NormalizeReport,
-    OkfExportReport, OkfImportReport, OkfTrustAuditEntry, OkfTrustTier, OkfValidationReport,
-    ProxyStats, RollbackReport, SessionCommitReport, SessionTurnInput, SkillPackageConfig,
-    SkillPackageReport, SquashConfig, SquashReport, StagedFile, StagedProposalManifest,
-    StaticSiteReport, WalCompactionReport, WalOp, WalReplayReport, WalStatus, WatchConfig,
-    WatchState, WatchTickReport, WikiVerbosity, apply_okf_agent_edit_downgrade,
-    attest_node_computation, audit_okf_trust, commit_session, export_agent_file, export_graph_dot,
+    DoxComplianceReport, DoxResolution, Ed25519Keypair, EmbeddingModelPreset, ExtractReport,
+    HarvestReport, InlineReport, JuliaClient, LocalModelEmbedder, MemCubeExportConfig,
+    MemCubeExportReport, MemCubeMetadata, MemCubeMountReport, MemFsConfig, MemFsPullReport,
+    MemFsPushReport, MemoryEventBus, MemoryEventKind, NormalizeReport, OkfExportReport,
+    OkfImportReport, OkfTrustAuditEntry, OkfTrustTier, OkfValidationReport, ProxyStats,
+    RollbackReport, SessionCommitReport, SessionTurnInput, SkillPackageConfig, SkillPackageReport,
+    SquashConfig, SquashReport, StagedFile, StagedProposalManifest, StaticSiteReport,
+    WalCompactionReport, WalOp, WalReplayReport, WalStatus, WatchConfig, WatchState,
+    WatchTickReport, WikiVerbosity, apply_okf_agent_edit_downgrade, attest_node_computation,
+    audit_okf_trust, commit_session, export_agent_file, export_graph_dot,
     export_okf_bundle_with_viz, extract_section_to_file, import_agent_file, inline_markdown_link,
     inspect_agent_file, load_binary_snapshot, memfs_pull, memfs_push, normalize_markdown_workspace,
     render_memfs_system_prompt, save_binary_snapshot, squash_node_graph, write_agent_file,
@@ -119,20 +120,20 @@ use crate::retrieval::{
     CanvasDrillDown, CanvasNodeKind, CanvasStatus, CcrCache, CompressConfig, CompressedOutput,
     ContextPacket, DeepResearchConfig, DeepResearchDossier, Embedder, ExactDistanceMetric,
     ExactVerifyReport, ExpandedSentenceWindow, FacetField, FacetReport, ForestSearchResult,
-    GraphRagConfig, GraphRagResult, GroupBucket, LeannConfig, LeannCsrIndex, LeannSearchConfig,
-    LeannSearchStats, LeannStorageStats, LogicExpr, LogicFormResult, MemR3Config, MemR3Result,
-    MetadataFilter, PackerConfig, PageIndexForest, PageIndexTree, PlannedQueryResult,
-    PyramidDrillDown, QueryRequest, RetrievalEngine, RetrievalResult, RetrievalWeights,
-    ScrollCursor, ScrollPage, SemanticCacheStats, SessionContextWindow, SessionHit,
-    SessionSearchConfig, StructuredExportSchema, SubgraphConfig, SubgraphExtraction,
+    GraphRagConfig, GraphRagResult, GroupBucket, IntentClassification, LeannConfig, LeannCsrIndex,
+    LeannSearchConfig, LeannSearchStats, LeannStorageStats, LogicExpr, LogicFormResult,
+    MemR3Config, MemR3Result, MetadataFilter, PackerConfig, PageIndexForest, PageIndexTree,
+    PlannedQueryResult, PyramidDrillDown, QueryRequest, RetrievalEngine, RetrievalResult,
+    RetrievalWeights, ScrollCursor, ScrollPage, SemanticCacheStats, SessionContextWindow,
+    SessionHit, SessionSearchConfig, StructuredExportSchema, SubgraphConfig, SubgraphExtraction,
     TimelineWindow, TurboQuantConfig, TurboQuantIndex, TurboQuantStats, TurboSyncReport, VfsEntry,
     VfsGrepHit, VfsSearchConfig, VfsSearchResult, WorkingCanvas, align_and_compress_llm_request,
-    auto_ask, auto_merge_parent_sections, build_timeline, can_agent_read_node_rbac, compute_facets,
-    drill_down_pyramid, equipped_nodes_for_agent, execute_logic_form, expand_sentence_windows,
-    export_structured_json, extract_pcst_and_paths, group_hits_by, hydrate_nodes,
-    local_dense_embed, pack_context_dedup, run_deep_research, run_graph_rag, run_graph_rag_cached,
-    run_memr3, run_memr3_with_embedder, run_planned_ask, run_rograg, scroll_search_page, vfs_cat,
-    vfs_grep, vfs_ls, vfs_recursive_search, vfs_tree,
+    auto_ask, auto_merge_parent_sections, build_timeline, can_agent_read_node_rbac,
+    classify_query_intent, compute_facets, drill_down_pyramid, equipped_nodes_for_agent,
+    execute_logic_form, expand_sentence_windows, export_structured_json, extract_pcst_and_paths,
+    group_hits_by, hydrate_nodes, local_dense_embed, pack_context_dedup, run_deep_research,
+    run_graph_rag, run_graph_rag_cached, run_memr3, run_memr3_with_embedder, run_planned_ask,
+    run_rograg, scroll_search_page, vfs_cat, vfs_grep, vfs_ls, vfs_recursive_search, vfs_tree,
 };
 
 /// High-level facade combining the bi-temporal hypergraph store, sync manifest, CCR cache,
@@ -1109,30 +1110,220 @@ impl AgentWiki {
     }
 
     /// Populates the pure-`std` Extended `RaBitQ-4bit` HNSW index over all active nodes using
-    /// any [`Embedder`] (such as a 4-bit [`retrieval::Model2VecModel`] or [`io::LocalModelEmbedder`]).
+    /// any [`Embedder`] (such as a 4-bit [`retrieval::Model2VecModel`] or asymmetric batched
+    /// [`io::LocalModelEmbedder`] talking to `llama-server --embeddings` / Ollama).
     ///
     /// Keeps memory minimal (~7× smaller than FP32) by storing vectors exclusively in packed 4-bit
     /// WHT-rotated HNSW form without duplicating FP32 embeddings onto each node.
     pub fn index_rabitq_4bit_with_embedder(&mut self, embedder: &dyn Embedder) -> usize {
         self.engine.rabitq_index.clear();
+        let active_items: Vec<(NodeId, Option<String>, String)> = self
+            .store
+            .nodes()
+            .filter(|n| n.status == crate::model::NodeStatus::Active)
+            .map(|node| {
+                // Omit synthetic `(t=...)` title suffixes on conversational turns so short
+                // utterances aren't diluted by timestamp noise.
+                if node.title.contains("(t=") {
+                    (node.id, None, node.content.full.clone())
+                } else {
+                    (node.id, Some(node.title.clone()), node.content.full.clone())
+                }
+            })
+            .collect();
+        let batch_input: Vec<(Option<&str>, &str)> = active_items
+            .iter()
+            .map(|(_, t, body)| (t.as_deref(), body.as_str()))
+            .collect();
+        let vecs = embedder.embed_documents_batch(&batch_input);
         let mut count = 0_usize;
-        for node in self.store.nodes() {
-            if node.status != crate::model::NodeStatus::Active {
-                continue;
-            }
-            // Embed clean semantic content (omit synthetic `(t=...)` title suffixes on turns
-            // so short conversational utterances aren't diluted by timestamp noise).
-            let text = if node.title.contains("(t=") {
-                node.content.full.clone()
-            } else {
-                format!("{}\n{}", node.title, node.content.full)
-            };
-            if let Some(v) = embedder.embed(&text) {
-                self.engine.rabitq_index.upsert(node.id, &v);
+        for ((nid, _, _), vec_opt) in active_items.into_iter().zip(vecs) {
+            if let Some(v) = vec_opt {
+                self.engine.rabitq_index.upsert(nid, &v);
                 count += 1;
             }
         }
         count
+    }
+
+    /// Attaches an asymmetric batched local `llama.cpp` / Ollama [`LocalModelEmbedder`]
+    /// (`JinaV5Nano`, `EmbeddingGemma300m`, `Qwen3Embed06b`, `Harrier270m`, `MdbrLeafIr`, `NomicV2Moe`),
+    /// loading the companion `.rq4` 4-bit `RaBitQ` HNSW binary cache in `< 5 ms` when store content
+    /// and model fingerprint match (or batch-embedding & atomically saving `.rq4` otherwise).
+    ///
+    /// Returns `(indexed_vectors, cache_hit)`.
+    pub fn attach_local_embedder(
+        &mut self,
+        embedder: LocalModelEmbedder,
+        rq4_cache_path: Option<&Path>,
+    ) -> Result<(usize, bool)> {
+        let content_fp = self.store.active_content_fingerprint();
+        let fp = embedder.embedder_fingerprint();
+        let mut cache_hit = false;
+
+        if let Some(path) = rq4_cache_path
+            && path.exists()
+            && let Ok((idx, cached_rev, cached_fp)) = retrieval::Rabitq4BitHnswIndex::load_rq4(path)
+            && cached_rev == content_fp
+            && cached_fp == fp
+            && !idx.is_empty()
+        {
+            self.engine.rabitq_index = idx;
+            cache_hit = true;
+        }
+
+        let count = if cache_hit {
+            self.engine.rabitq_index.len()
+        } else {
+            let n = self.index_rabitq_4bit_with_embedder(&embedder);
+            if n > 0
+                && let Some(path) = rq4_cache_path
+            {
+                let _ = self.engine.rabitq_index.save_rq4(path, content_fp, fp);
+            }
+            n
+        };
+
+        self.engine.remote_embedder = Some(std::sync::Arc::new(embedder));
+        Ok((count, cache_hit))
+    }
+
+    /// Attaches a **`SupersonicLabs/Julia-1`** (`llama-server` `/v1/systemone` + `/v1/rerank`)
+    /// System-1 neural decision & reranking sidecar to `self.engine`.
+    pub fn attach_julia_client(&mut self, client: JuliaClient) {
+        self.engine.julia_client = Some(std::sync::Arc::new(client));
+    }
+
+    /// Auto-discovers and attaches configured environment-variable local models:
+    /// - `AGENT_WIKI_EMBED_URL` (+ `AGENT_WIKI_EMBED_PRESET` / `AGENT_WIKI_EMBED_DIM`) for `llama.cpp`/Ollama
+    /// - `AGENT_WIKI_M2V` (or sibling `model.m2v4`) for pure-`std` 4-bit `Model2Vec`
+    /// - `AGENT_WIKI_JULIA_URL` for `SupersonicLabs/Julia-1` System-1 decision/rerank sidecar
+    ///
+    /// Returns `(attached_embedder_name, vec_count, rq4_cache_hit, julia_attached)`.
+    pub fn auto_attach_env_models(
+        &mut self,
+        db_path: &Path,
+    ) -> (Option<String>, usize, bool, bool) {
+        let mut julia_attached = false;
+        if let Some(jc) = JuliaClient::from_env() {
+            self.attach_julia_client(jc);
+            julia_attached = true;
+        }
+        if let Some(emb) = LocalModelEmbedder::from_env() {
+            let label = format!("{} ({})", emb.preset.as_str(), emb.model);
+            let rq4_path = db_path.with_extension("rq4");
+            if let Ok((count, hit)) = self.attach_local_embedder(emb, Some(&rq4_path)) {
+                return (Some(label), count, hit, julia_attached);
+            }
+        }
+        if let Some((name, count, hit)) = self.auto_attach_local_model2vec(db_path) {
+            return (Some(name), count, hit, julia_attached);
+        }
+        (None, 0, false, julia_attached)
+    }
+
+    /// Classifies `query` using the attached `Julia-1` System-1 decision sidecar when available,
+    /// falling back seamlessly to deterministic [`classify_query_intent`] if offline or detached.
+    #[must_use]
+    pub fn classify_intent_with_julia(&self, query: &str) -> IntentClassification {
+        let mut base = classify_query_intent(query);
+        if let Some(ref julia) = self.engine.julia_client
+            && let Ok((intent, conf)) = julia.classify_intent(query)
+        {
+            base.intent = intent;
+            base.confidence = conf;
+            base.reason = format!("Julia-1 /v1/systemone decision (p={conf:.2})");
+        }
+        base
+    }
+
+    /// Screens retrieved candidate nodes using deterministic `MIND` + `PoEM` checks AND, when
+    /// `Julia-1` is attached, a neural `noul` injection/hijack check via `POST /v1/systemone`.
+    #[must_use]
+    pub fn screen_with_mind_and_julia(
+        &self,
+        root_intent: &str,
+        candidates: &[NodeId],
+        cfg: &MindConfig,
+    ) -> MindScreenReport {
+        let mut report = screen_retrieved_with_mind(&self.store, root_intent, candidates, cfg);
+        let Some(ref julia) = self.engine.julia_client else {
+            return report;
+        };
+        let mut kept = Vec::with_capacity(report.allowed_ids.len());
+        for nid in report.allowed_ids {
+            let text = self
+                .store
+                .node(nid)
+                .map_or_else(String::new, |n| format!("{}\n{}", n.title, n.content.full));
+            if let Ok((is_safe, conf)) = julia.screen_memory_safety(root_intent, &text)
+                && !is_safe
+                && conf >= 0.65
+            {
+                report.hijack_blocked += 1;
+                report.blocked.push(evolve::MindScreenDecision {
+                    node_id: nid,
+                    allowed: false,
+                    risk_score: conf,
+                    reason: format!(
+                        "Blocked by Julia-1 System-1 neural safety guard (p={conf:.2})"
+                    ),
+                });
+            } else {
+                kept.push(nid);
+            }
+        }
+        report.allowed_ids = kept;
+        report
+    }
+
+    /// Runs `MemR³` reflective retrieval and, when `Julia-1` is attached, verifies final evidence
+    /// sufficiency via a neural `noul` decision (triggering safe abstention if insufficient).
+    #[must_use]
+    pub fn memr3_with_julia(
+        &mut self,
+        query: &str,
+        now: Timestamp,
+        cfg: &MemR3Config,
+    ) -> MemR3Result {
+        let mut res = if let Some(r) = self.engine.remote_embedder.clone() {
+            run_memr3_with_embedder(&mut self.engine, &self.store, query, now, cfg, r.as_ref())
+        } else if let Some(m) = self.engine.local_embedder.clone() {
+            run_memr3_with_embedder(&mut self.engine, &self.store, query, now, cfg, m.as_ref())
+        } else {
+            run_memr3(&mut self.engine, &self.store, query, now, cfg)
+        };
+        if res.action != retrieval::MemR3Action::Abstain
+            && let Some(ref julia) = self.engine.julia_client
+        {
+            let ev_summary: String = res
+                .evidence
+                .iter()
+                .take(5)
+                .filter_map(|s| self.store.node(s.node_id))
+                .map(|n| format!("- {}: {}", n.title, n.content.digest))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if let Ok((sufficient, conf)) = julia.verify_evidence_sufficiency(query, &ev_summary)
+                && !sufficient
+                && conf >= 0.65
+            {
+                res.action = retrieval::MemR3Action::Abstain;
+                res.abstention.should_abstain = true;
+                res.abstention.reason =
+                    format!("Julia-1 System-1 evidence sufficiency gate abstained (p={conf:.2})");
+            }
+        }
+        res
+    }
+
+    /// Convenience helper listing all curated 2025–2026 low-RAM [`EmbeddingModelPreset`] specs.
+    #[must_use]
+    pub fn embedding_presets() -> Vec<crate::io::EmbeddingPresetSpec> {
+        EmbeddingModelPreset::all()
+            .iter()
+            .map(|p| p.spec())
+            .collect()
     }
 
     /// Attaches a 4-bit [`retrieval::Model2VecModel`] to `self.engine`, loading the companion

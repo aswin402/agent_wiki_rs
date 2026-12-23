@@ -27,9 +27,9 @@
     <br />
     <a href="docs/EXTERNAL_BENCHMARK_SHOWDOWN.md">External Showdown</a>
     &middot;
-    <a href="docs/BENCHMARK_LOG.md">42-Track Benchmarks</a>
+    <a href="docs/BENCHMARK_LOG.md">43-Track Benchmarks</a>
     &middot;
-    <a href="CHANGELOG.md">Changelog (v0.19.0)</a>
+    <a href="CHANGELOG.md">Changelog (v0.20.0)</a>
     &middot;
     <a href="https://github.com/aswin402/agent_wiki_rs/issues/new">Report Bug</a>
     &middot;
@@ -533,7 +533,8 @@ _For architectural specifications and mathematical derivations, see [docs/RESEAR
 - [x] `v0.17.0` Protocol & Sandbox Security Hardening, Incremental Interned IR, `.awbin` Binary Store & 2026 Anti-Poisoning / Cognitive Frontier: LSP frame/header caps, Web UI DNS-rebinding & constant-time CSRF `POST` gate, Proxy SSRF guard, MCP canonicalized workspace path confinement, subprocess timeouts, `TermId(u32)` interned incremental `LexicalIndex` + flat trigram arena (`15 µs` 1-node sync, `1.03 ms` 25K p50), SHA-256-checksummed pure-`std` `.awbin` binary snapshots (`0.52×` JSON incl. `WorkingCanvas`), Write-Channel Taint blocking L3 promotion, Anti-FARMA `PoEM` (Ed25519 + RFC 6962 Merkle receipts persisted in Schema `v13`), `MIND` read-time injection defense, live `StateMem` supersession dependency propagation, `Kumiho` prospective indexing, `JAM` hybrid AOT+JIT retrieval, and `MemSkill` Pareto-gated policy evolution
 - [x] `v0.18.0` `Semantica` + `LlamaIndex` + `pgContext` + `Graphiti` Frontier: 13-relation Allen Interval Algebra & persisted First-Class Decision Intelligence with SHA-256 provenance & causal precedent lookup (Schema `v14`), pure-`std` Semi-Naive Stratified Recursive `Datalog` engine with verifiable derivation proof trees, `Graphiti` Focal Center-Node Hop-Distance Reranker + Edge-Level `invalid_at` Temporal Invalidation + `EpisodeCorroborated`/`MmrDiverse` `SearchRecipe`s, `LlamaIndex` `SentenceWindow` Expansion + Hierarchical `AutoMerging` + `LongContextReorder`, and `pgContext` Two-Phase Exact FP32 + Live ACL/TTL/Revocation Verification over ANN + `Facets` / `Group-By` / Keyset Cursor `Scroll`
 - [x] `v0.19.0` `NVIDIA/auto-ontology` + `Hindsight` + `Hyper-Extract` + `graphrag-rs` Frontier: Compiled Relational Semantic Metric Catalog (`Draft` → `Certified`) + Kou–Markowsky–Berman Steiner Multi-Table SQL Join-Path Planner (fan-out chasm & ambiguity warnings) + Pre-Execution Schema Answerability Gate (`check_answerable`), `Hindsight` Compiled Standing `MentalModel`s ($O(1)$ `2 µs` reads + SHA-256 auto-staleness + Sleep-Time refresh) & `CARA` Epistemic Disposition Profiles, `Hyper-Extract` Zero-LLM YAML Domain $n$-ary Templates + WGS84 Haversine / Hierarchical Spatial Filtering (`AutoSpatioTemporalGraph`), and `graphrag-rs` Allen-13 Temporal-Consistent Causal Chain Pruning + Symbolic Anchoring + Dynamic Multi-Signal Edge Weighting (Schema `v15` + WAL + `.awbin`)
-- [x] 42-track comparative benchmark suite scaling to 25,000+ nodes & 114-tool MCP server (schema v15 + `.awbin`)
+- [x] `v0.20.0` Asymmetric Batched `llama.cpp` Embedding Presets + `RaBitQ-4bit` MRL (`21.3×` RAM compression, `66 µs` `.rq4` cold load, `8.0×` fewer HTTP calls, `+33.3 pp` zero-overlap paraphrase lift) + Native **`SupersonicLabs/Julia-1`** System-1 Decision & Reranking Sidecar (`/v1/systemone` 7-intent routing, neural `MIND` safety guard, `MemR³` sufficiency gate, `/v1/rerank` + deterministic offline fallback)
+- [x] 43-track comparative benchmark suite scaling to 25,000+ nodes & 117-tool MCP server (schema v15 + `.awbin`)
 - [ ] Optional TLS (`https://`) feature flag for remote OpenAI/Anthropic embedding & extraction APIs
 - [ ] Published crates.io release & Homebrew tap formula for one-line global installs
 
@@ -591,8 +592,8 @@ Design ideas and algorithmic inspirations synthesized from across the AI agent &
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- MARKDOWN LINKS & IMAGES -->
-[release-shield]: https://img.shields.io/badge/version-v0.19.0-F97316?style=for-the-badge
-[release-url]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.19.0
+[release-shield]: https://img.shields.io/badge/version-v0.20.0-F97316?style=for-the-badge
+[release-url]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.20.0
 [repo-url]: https://github.com/aswin402/agent_wiki_rs
 [zero-deps-shield]: https://img.shields.io/badge/dependencies-0_crates-10B981?style=for-the-badge
 [contributors-shield]: https://img.shields.io/github/contributors/aswin402/agent_wiki_rs.svg?style=for-the-badge

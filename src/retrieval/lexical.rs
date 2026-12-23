@@ -17,10 +17,45 @@ const BM25_DELTA: f64 = 0.5;
 /// RRF smoothing constant `k`.
 const RRF_K: f64 = 35.0;
 
-/// Optional external dense vector embedder trait (e.g., 4-bit `Model2Vec`, `embeddinggemma`, BGE, `OpenAI`).
+/// Optional external dense vector embedder trait (e.g., 4-bit `Model2Vec`, `jina-embeddings-v5-text-nano`,
+/// `embeddinggemma-300m`, `Qwen3-Embedding-0.6B`, `mdbr-leaf-ir`, BGE, `OpenAI`).
 pub trait Embedder: Send + Sync {
-    /// Embeds `text` into a dense float vector, or `None` if unavailable.
+    /// Embeds raw `text` into a dense float vector, or `None` if unavailable.
     fn embed(&self, text: &str) -> Option<Vec<f32>>;
+
+    /// Embeds a search query using any model-specific asymmetric query prefix
+    /// (e.g. `EmbeddingGemma` `task: search result | query: ...`, `Qwen3` `Instruct: ...\nQuery: ...`).
+    fn embed_query(&self, query: &str) -> Option<Vec<f32>> {
+        self.embed(query)
+    }
+
+    /// Embeds an indexed document/passage using any model-specific asymmetric document prefix
+    /// (e.g. `EmbeddingGemma` `title: <title> | text: <body...>`).
+    fn embed_document(&self, title: Option<&str>, text: &str) -> Option<Vec<f32>> {
+        match title {
+            Some(t) if !t.trim().is_empty() => self.embed(&format!("{t}\n{text}")),
+            _ => self.embed(text),
+        }
+    }
+
+    /// Batch-embeds multiple `(optional_title, text)` documents in a single round-trip when
+    /// supported by the backend (`llama-server` `/v1/embeddings`, Ollama `/api/embed`).
+    fn embed_documents_batch(&self, docs: &[(Option<&str>, &str)]) -> Vec<Option<Vec<f32>>> {
+        docs.iter()
+            .map(|&(title, text)| self.embed_document(title, text))
+            .collect()
+    }
+
+    /// Deterministic 64-bit fingerprint identifying model + preset + MRL dimension so persistent
+    /// `.rq4` / `.tq` vector caches auto-invalidate when switching models.
+    fn embedder_fingerprint(&self) -> u64 {
+        0
+    }
+
+    /// Optional expected output vector dimension (after MRL truncation, if configured).
+    fn embedder_dim_hint(&self) -> Option<usize> {
+        None
+    }
 
     /// Optional token-level late-interaction (`ColBERT MaxSim`) scoring over a top-K rerank pool.
     /// Returns `Some(scores)` in `[0, 1]` aligned 1:1 with `docs` when supported.
