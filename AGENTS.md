@@ -1,7 +1,7 @@
 # agent_wiki_rs — Agent Instructions
 
 ## Project
-- **Name:** `agent_wiki_rs` (`v0.20.0`)
+- **Name:** `agent_wiki_rs` (`v0.20.1`)
 - **Runtime:** Rust (Edition 2024, pure `std`, zero external crates)
 - **Package Manager:** `forge` (`cargo`-compatible)
 - **Safety Policy:** `#![forbid(unsafe_code)]` via `Cargo.toml`, strict `clippy::pedantic`

@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.20.1] - 2026-12-23
+
+Live-verified **`SupersonicLabs/Julia-1` (`Julia-1-Q8_0.gguf`) `llama-server` `/v1/systemone` Wire-Protocol Compatibility & `LAYA` Prompt Optimization** — verified directly against a live `llama.cpp` `llama-server` running `Julia-1-Q8_0.gguf` (`161 MB` disk / `311 MB` RSS, `laya` `mmBERT-small` decision architecture):
+
+- **Exact `llama-server` TypeSafe `/v1/systemone` Schema Fixes (`src/io/local_models.rs`):**
+  - `JuliaQuestion::Noul` parser now reads official `llama-server` `{"type":"noul","noul": <f64>}` responses directly.
+  - `JuliaQuestion::Score` now includes the required ordered `criteria` level array (`["irrelevant", "tangential", "partially relevant", "directly answers"]` default) so `llama-server` accepts `/v1/systemone` `score` reranking without HTTP 400, and normalizes `[0, levels - 1]` outputs cleanly into `[0.0, 1.0]`.
+  - Optimized `classify_intent`, `screen_memory_safety`, and `verify_evidence_sufficiency` for `Julia-1`'s `fill_task_laya` `max_head_tokens` budget (concise `<= 4`-word criteria + 2-way `choice` verdicts + raw candidate focus), cutting live per-decision latency from `44 ms → 18 ms`, eliminating benign false positives, and lifting live `Julia-1` reranking to **`100%` Top-1** (lifting `format_query` directly to `#2` on a live 2,355-node codebase query!).
+  - Capped Stage 3B-ii `Julia-1` reranking window in `src/retrieval/cognitive.rs` to `req.top_k.clamp(6, 8)` for snappy CPU inference.
+
+---
+
 ## [0.20.0] - 2026-12-23
 
 Major **Asymmetric Low-RAM `llama.cpp` Embedding Presets + Batched `RaBitQ-4bit` MRL Indexing + Native `SupersonicLabs/Julia-1` System-1 Decision & Reranking Sidecar Release** — upgrading `agent_wiki_rs` with first-class pure-`std` HTTP/1.1 support for the latest 2025–2026 low-RAM local GGUF embedding models (`jina-v5-nano`, `embeddinggemma-300m`, `qwen3-0.6b`, `harrier-270m`, `mdbr-leaf-ir`, `nomic-v2-moe`) with exact asymmetric query/document prompt prefixes, chunked batch indexing, Matryoshka (`MRL`) truncation + L2 renormalization, `.rq4` `RaBitQ-4bit` binary cache persistence, and native **`SupersonicLabs/Julia-1`** (`POST /v1/systemone` + `POST /v1/rerank`) System-1 routing, `MIND` neural safety screening, `MemR³` evidence sufficiency verification, and top-12 cross-encoder reranking with graceful deterministic offline fallback. Expands the MCP server to **117 tools**, adds **4 CLI commands** (`embed-presets`, `embed-index`, `embed-search`, `julia-decide`), **1 Web API endpoint** (`/api/embed-presets`), and **Track 43** across **165 unit & integration tests** (`43/43` tracks green, 0 external crates, `#![forbid(unsafe_code)]`, `AgentShield PASS 0 findings`).

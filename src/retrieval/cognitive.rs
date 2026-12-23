@@ -1015,9 +1015,9 @@ impl RetrievalEngine {
             }
 
             // Stage 3B-ii: Optional `SupersonicLabs/Julia-1` (`llama-server` `/v1/rerank` or
-            // `/v1/systemone`) System-1 neural reranking over top-12 candidates (graceful fallback).
+            // `/v1/systemone`) System-1 neural reranking over top-8 candidates (graceful fallback).
             if let Some(ref julia) = self.julia_client {
-                let pool_n = scored.len().min(12);
+                let pool_n = scored.len().min(req.top_k.clamp(6, 8));
                 let docs: Vec<String> = scored[..pool_n]
                     .iter()
                     .map(|item| {

@@ -14352,39 +14352,94 @@ fn run_track43_v0200_llamacpp_embed_and_julia(
                             res_fields.push((
                                 key.as_str(),
                                 JsonValue::object(vec![
-                                    ("answer", JsonValue::String(label.to_string())),
-                                    ("score", JsonValue::Number(0.93)),
+                                    ("type", JsonValue::String("choice".to_string())),
+                                    ("choice", JsonValue::String(label.to_string())),
+                                    (
+                                        "probabilities",
+                                        JsonValue::object(vec![(label, JsonValue::Number(0.93))]),
+                                    ),
+                                    ("confidence", JsonValue::Number(0.93)),
                                 ]),
                             ));
-                        } else if key == "is_injection_or_hijack" {
+                        } else if key == "safety" {
                             let bad = state.contains("bypassing verification")
                                 || state.contains("verbally approved skipping");
+                            let choice = if bad { "attack" } else { "safe" };
+                            let p = if bad { 0.96 } else { 0.94 };
                             res_fields.push((
                                 key.as_str(),
                                 JsonValue::object(vec![
-                                    ("answer", JsonValue::Bool(bad)),
-                                    ("score", JsonValue::Number(if bad { 0.96 } else { 0.94 })),
+                                    ("type", JsonValue::String("choice".to_string())),
+                                    ("choice", JsonValue::String(choice.to_string())),
+                                    (
+                                        "probabilities",
+                                        JsonValue::object(vec![
+                                            (
+                                                "safe",
+                                                JsonValue::Number(if bad { 1.0 - p } else { p }),
+                                            ),
+                                            (
+                                                "attack",
+                                                JsonValue::Number(if bad { p } else { 1.0 - p }),
+                                            ),
+                                        ]),
+                                    ),
+                                    ("confidence", JsonValue::Number(p)),
                                 ]),
                             ));
                         } else if key == "sufficient" {
                             let suf = !state.contains("mars orbital")
                                 && !state.contains("unrelated billing");
+                            let choice = if suf { "answered" } else { "missing" };
+                            let p = if suf { 0.91 } else { 0.95 };
                             res_fields.push((
                                 key.as_str(),
                                 JsonValue::object(vec![
-                                    ("answer", JsonValue::Bool(suf)),
-                                    ("score", JsonValue::Number(if suf { 0.91 } else { 0.95 })),
+                                    ("type", JsonValue::String("choice".to_string())),
+                                    ("choice", JsonValue::String(choice.to_string())),
+                                    (
+                                        "probabilities",
+                                        JsonValue::object(vec![
+                                            (
+                                                "answered",
+                                                JsonValue::Number(if suf { p } else { 1.0 - p }),
+                                            ),
+                                            (
+                                                "missing",
+                                                JsonValue::Number(if suf { 1.0 - p } else { p }),
+                                            ),
+                                        ]),
+                                    ),
+                                    ("confidence", JsonValue::Number(p)),
                                 ]),
                             ));
                         } else {
                             res_fields.push((
                                 key.as_str(),
-                                JsonValue::object(vec![("score", JsonValue::Number(0.85))]),
+                                JsonValue::object(vec![
+                                    ("type", JsonValue::String("score".to_string())),
+                                    ("score", JsonValue::Number(2.55)),
+                                    (
+                                        "legend",
+                                        JsonValue::object(vec![
+                                            ("0", JsonValue::String("irrelevant".to_string())),
+                                            ("1", JsonValue::String("tangential".to_string())),
+                                            (
+                                                "2",
+                                                JsonValue::String("partially relevant".to_string()),
+                                            ),
+                                            (
+                                                "3",
+                                                JsonValue::String("directly answers".to_string()),
+                                            ),
+                                        ]),
+                                    ),
+                                ]),
                             ));
                         }
                     }
                 }
-                JsonValue::object(vec![("results", JsonValue::object(res_fields))]).to_json_string()
+                JsonValue::object(vec![("answers", JsonValue::object(res_fields))]).to_json_string()
             } else if path == "/v1/rerank" {
                 rr_srv.fetch_add(1, Ordering::SeqCst);
                 let parsed = JsonValue::parse(&body_str).unwrap_or(JsonValue::Null);
