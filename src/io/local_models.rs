@@ -20,6 +20,8 @@
 //! - [`HttpReranker`] & [`HttpQueryRewriter`]: Local TEI/Cohere cross-encoders & `<350M` SLMs.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::error::{Result, WikiError};
@@ -750,7 +752,8 @@ pub struct JuliaDecisionResponse {
 /// `mmBERT-small` System-1 non-generative decision model) running on `llama-server`.
 ///
 /// Speaks both `POST /v1/systemone` (structured `choice` / `noul` / `score` decisions) and
-/// `POST /v1/rerank` (candidate passage reranking).
+/// `POST /v1/rerank` (candidate passage reranking, with pure-`std` parallel `std::thread::scope`
+/// fan-out across `llama-server`'s concurrent slots).
 #[derive(Debug, Clone)]
 pub struct JuliaClient {
     /// Base URL of the running `llama-server` (e.g. `http://127.0.0.1:8081`).
@@ -761,6 +764,13 @@ pub struct JuliaClient {
     pub api_key: Option<String>,
     /// HTTP request timeout.
     pub timeout: Duration,
+    /// Maximum concurrent `/v1/systemone` worker threads for [`Self::rerank`] (default `4`,
+    /// matching `llama-server`'s default `n_slots = 4`).
+    pub max_concurrency: usize,
+    /// Sticky flag caching that `/v1/rerank` is unsupported on this `llama-server` instance
+    /// (e.g. decision-only `Julia-1` returning HTTP 501) so subsequent reranks skip straight to
+    /// parallel `/v1/systemone` without wasting an extra round-trip.
+    rerank_endpoint_unsupported: Arc<AtomicBool>,
 }
 
 impl JuliaClient {
@@ -772,6 +782,8 @@ impl JuliaClient {
             model: "SupersonicLabs/Julia-1".to_string(),
             api_key: None,
             timeout: Duration::from_secs(10),
+            max_concurrency: 4,
+            rerank_endpoint_unsupported: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -801,6 +813,13 @@ impl JuliaClient {
     #[must_use]
     pub fn with_model(mut self, model: impl Into<String>) -> Self {
         self.model = model.into();
+        self
+    }
+
+    /// Overrides the maximum concurrent `/v1/systemone` rerank worker threads (`1..=16`, default `4`).
+    #[must_use]
+    pub fn with_max_concurrency(mut self, workers: usize) -> Self {
+        self.max_concurrency = workers.clamp(1, 16);
         self
     }
 
@@ -970,34 +989,36 @@ impl JuliaClient {
     }
 
     /// Reranks `documents` against `query` using `llama-server`'s `POST /v1/rerank` endpoint
-    /// (falling back seamlessly to `/v1/systemone` 4-level `score` questions — verified 100% live
-    /// on `Julia-1-Q8_0.gguf`).
+    /// (falling back seamlessly to pure-`std` `std::thread::scope` parallel `/v1/systemone`
+    /// 4-level `score` questions — verified 100% live on `Julia-1-Q8_0.gguf` across concurrent slots).
     pub fn rerank(&self, query: &str, documents: &[String]) -> Result<Vec<(usize, f64)>> {
         if documents.is_empty() {
             return Ok(Vec::new());
         }
-        let rerank_url = format!("{}/v1/rerank", self.base_url);
-        let rr = HttpReranker {
-            endpoint: rerank_url,
-            model: self.model.clone(),
-            api_key: self.api_key.clone(),
-            timeout: self.timeout,
-        };
-        if let Ok(scored) = rr.rerank(query, documents)
-            && !scored.is_empty()
-        {
-            return Ok(scored);
+        if !self.rerank_endpoint_unsupported.load(Ordering::Relaxed) {
+            let rerank_url = format!("{}/v1/rerank", self.base_url);
+            let rr = HttpReranker {
+                endpoint: rerank_url,
+                model: self.model.clone(),
+                api_key: self.api_key.clone(),
+                timeout: self.timeout,
+            };
+            if let Ok(scored) = rr.rerank(query, documents)
+                && !scored.is_empty()
+            {
+                return Ok(scored);
+            }
         }
 
-        // Fallback: score each candidate via `/v1/systemone` 4-level `"type": "score"`.
+        // Parallel fallback: score candidates via `/v1/systemone` 4-level `"type": "score"`
+        // across up to `self.max_concurrency` pure-`std` scoped threads (matching `n_slots = 4`).
         let scale = vec![
             "irrelevant".to_string(),
             "tangential".to_string(),
             "partially relevant".to_string(),
             "directly answers".to_string(),
         ];
-        let mut out = Vec::with_capacity(documents.len());
-        for (idx, doc) in documents.iter().enumerate() {
+        let score_one = |idx: usize, doc: &str| -> Option<(usize, f64)> {
             let state = format!("Query: {query}\nPassage: {doc}");
             let mut qs = BTreeMap::new();
             qs.insert(
@@ -1007,11 +1028,48 @@ impl JuliaClient {
                     criteria: scale.clone(),
                 },
             );
-            if let Ok(resp) = self.decide(&state, &qs)
-                && let Some(ans) = resp.answers.get("relevance")
-            {
-                out.push((idx, ans.score.clamp(0.0, 1.0)));
-            }
+            self.decide(&state, &qs).ok().and_then(|resp| {
+                resp.answers
+                    .get("relevance")
+                    .map(|a| (idx, a.score.clamp(0.0, 1.0)))
+            })
+        };
+
+        let mut out = if documents.len() <= 1 || self.max_concurrency <= 1 {
+            documents
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, doc)| score_one(idx, doc))
+                .collect::<Vec<_>>()
+        } else {
+            let workers = self.max_concurrency.min(documents.len());
+            let next_idx = AtomicUsize::new(0);
+            let collected = std::sync::Mutex::new(Vec::with_capacity(documents.len()));
+            std::thread::scope(|s| {
+                for _ in 0..workers {
+                    s.spawn(|| {
+                        loop {
+                            let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                            if idx >= documents.len() {
+                                break;
+                            }
+                            if let Some(pair) = score_one(idx, &documents[idx])
+                                && let Ok(mut guard) = collected.lock()
+                            {
+                                guard.push(pair);
+                            }
+                        }
+                    });
+                }
+            });
+            collected.into_inner().unwrap_or_default()
+        };
+
+        if !out.is_empty() {
+            // `/v1/systemone` succeeded while `/v1/rerank` was unavailable -> remember so
+            // subsequent reranks skip the wasted HTTP 501 probe!
+            self.rerank_endpoint_unsupported
+                .store(true, Ordering::Relaxed);
         }
         out.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         Ok(out)

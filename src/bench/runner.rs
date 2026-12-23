@@ -945,7 +945,29 @@ pub struct LlamaCppAsymmetricEmbedAndJuliaV0200Summary {
     pub julia_routing_mind_memr3_rerank_ok: bool,
 }
 
-/// Complete 43-track benchmark summary.
+/// Track 44 (`v0.21.0`) Real-World Agent Ergonomics & Speed Frontier:
+/// lean MCP tool-surface profiles (`Core` 12 tools / `Dev` 24 tools / `Full` 118 tools + lazy
+/// `wiki_dispatch`), pure-`std` `std::thread::scope` parallel `Julia-1` reranking + sticky `/v1/rerank`
+/// 501 bypass, and direct-typed `AWBN` v2 binary codec + $O(1)$-stamped companion `.awbin` fast-load.
+#[derive(Debug, Clone)]
+pub struct AgentErgonomicsAndSpeedV0210Summary {
+    /// Fraction of MCP `tools/list` schema bytes saved in `Core` (`12` tools) vs `Full` (`118` tools).
+    pub mcp_core_schema_savings: f64,
+    /// Wall-clock speedup of 4-worker parallel `Julia-1` reranking vs serial 1-worker over 8 docs.
+    pub julia_parallel_speedup_x: f64,
+    /// Wall-clock speedup of direct-typed `AWBN` v2 binary load vs JSON load on a 600-node store.
+    pub awbin_v2_load_speedup_x: f64,
+    /// Size ratio of `AWBN` v2 binary vs JSON (`< 0.50` = >50% smaller).
+    pub awbin_v2_vs_json_size_ratio: f64,
+    /// MCP `Core`/`Dev`/`Full` tool counts (`12`/`24`/`118`) and schema reduction verified.
+    pub mcp_profiles_ok: bool,
+    /// Parallel `Julia-1` reranking matches serial ranking deterministically and skips repeated HTTP 501 probes.
+    pub julia_parallel_and_sticky_501_ok: bool,
+    /// Direct-typed `AWBN` v2 round-trip, companion `.awbin` stamp hit/invalidation, and direct `.awbin` + WAL load verified.
+    pub awbin_v2_direct_and_companion_cache_ok: bool,
+}
+
+/// Complete 44-track benchmark summary.
 #[derive(Debug, Clone)]
 pub struct BenchmarkSummary {
     /// Track 1 rows.
@@ -1038,9 +1060,11 @@ pub struct BenchmarkSummary {
         AutoOntologyHindsightHyperGraphV0190Summary,
     /// Track 43 `v0.20.0` Asymmetric Batched `llama.cpp` Embedding Presets + `Julia-1` System-1 Sidecar.
     pub track43_v0200_llamacpp_embed_and_julia: LlamaCppAsymmetricEmbedAndJuliaV0200Summary,
+    /// Track 44 `v0.21.0` Lean MCP Profiles, Parallel `Julia-1` Reranking & `AWBN` v2 Fast Cold-Start.
+    pub track44_v0210_ergonomics_and_speed: AgentErgonomicsAndSpeedV0210Summary,
 }
 
-/// Runs the entire 43-track benchmark suite comparing baselines against `AgentWiki`.
+/// Runs the entire 44-track benchmark suite comparing baselines against `AgentWiki`.
 #[must_use]
 pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSummary {
     let track1_multihop = run_track1_multihop(weights, label);
@@ -1093,6 +1117,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         run_track42_v0190_auto_ontology_hindsight_hyper_graph(weights);
     let track43_v0200_llamacpp_embed_and_julia =
         run_track43_v0200_llamacpp_embed_and_julia(weights);
+    let track44_v0210_ergonomics_and_speed = run_track44_v0210_ergonomics_and_speed();
 
     BenchmarkSummary {
         track1_multihop,
@@ -1139,6 +1164,7 @@ pub fn run_all_benchmarks(weights: RetrievalWeights, label: &str) -> BenchmarkSu
         track41_v0180_semantica_llama_pg_graphiti,
         track42_v0190_auto_ontology_hindsight_hyper_graph,
         track43_v0200_llamacpp_embed_and_julia,
+        track44_v0210_ergonomics_and_speed,
     }
 }
 
@@ -14755,5 +14781,315 @@ fn run_track43_v0200_llamacpp_embed_and_julia(
         asymmetric_batch_mrl_and_rq4_cache_ok,
         all_presets_and_llamacpp_native_ok,
         julia_routing_mind_memr3_rerank_ok,
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn run_track44_v0210_ergonomics_and_speed() -> AgentErgonomicsAndSpeedV0210Summary {
+    use crate::AgentWiki;
+    use crate::graph::HypergraphStore;
+    use crate::io::{
+        JsonValue, JuliaClient, McpToolProfile, WalOp, tool_manifest_for_profile,
+        try_load_fresh_companion_binary,
+    };
+    use crate::model::{
+        EdgeKind, GeoLocation, NodeDraft, NodeKind, Participant, ParticipantRole, SourceTrust,
+        Timestamp,
+    };
+    use std::fs;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    // 1. MCP Tool-Surface Profiles (`Core` 12 vs `Dev` 24 vs `Full` 118 tools)
+    let empty_store = HypergraphStore::new();
+    let core_json = tool_manifest_for_profile(&empty_store, McpToolProfile::Core);
+    let dev_json = tool_manifest_for_profile(&empty_store, McpToolProfile::Dev);
+    let full_json = tool_manifest_for_profile(&empty_store, McpToolProfile::Full);
+    let core_n = core_json
+        .field("tools")
+        .and_then(JsonValue::as_array)
+        .map_or(0, <[JsonValue]>::len);
+    let dev_n = dev_json
+        .field("tools")
+        .and_then(JsonValue::as_array)
+        .map_or(0, <[JsonValue]>::len);
+    let full_n = full_json
+        .field("tools")
+        .and_then(JsonValue::as_array)
+        .map_or(0, <[JsonValue]>::len);
+    let core_bytes = core_json.to_json_string().len();
+    let full_bytes = full_json.to_json_string().len();
+    let mcp_core_schema_savings = 1.0 - (core_bytes as f64 / full_bytes.max(1) as f64);
+    let mcp_profiles_ok =
+        core_n == 12 && dev_n == 24 && full_n == 118 && mcp_core_schema_savings >= 0.85;
+
+    // 2. Parallel `Julia-1` Reranking (`std::thread::scope` 4 workers vs 1 worker) + Sticky 501 Bypass
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind track44 server");
+    let addr = listener.local_addr().expect("addr");
+    let base_url = format!("http://{addr}");
+    let stop = Arc::new(AtomicBool::new(false));
+    let rerank_501_count = Arc::new(AtomicUsize::new(0));
+    let stop_srv = Arc::clone(&stop);
+    let r501_srv = Arc::clone(&rerank_501_count);
+
+    let srv_handle = std::thread::spawn(move || {
+        for stream_res in listener.incoming() {
+            if stop_srv.load(Ordering::SeqCst) {
+                break;
+            }
+            let Ok(mut stream) = stream_res else {
+                continue;
+            };
+            let r501_c = Arc::clone(&r501_srv);
+            std::thread::spawn(move || {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = Vec::new();
+                let mut chunk = [0_u8; 4096];
+                let mut hend: Option<usize> = None;
+                let mut clen = 0_usize;
+                loop {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            buf.extend_from_slice(&chunk[..n]);
+                            if hend.is_none()
+                                && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                            {
+                                hend = Some(pos + 4);
+                                for line in String::from_utf8_lossy(&buf[..pos]).lines() {
+                                    if let Some(v) =
+                                        line.to_ascii_lowercase().strip_prefix("content-length:")
+                                    {
+                                        clen = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                            if let Some(h) = hend
+                                && buf.len() >= h + clen
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let Some(h) = hend else {
+                    return;
+                };
+                let first_line = String::from_utf8_lossy(&buf[..h])
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                let path = first_line.split_whitespace().nth(1).unwrap_or("/");
+                let body = String::from_utf8_lossy(&buf[h..(h + clen).min(buf.len())]).to_string();
+
+                if path == "/v1/rerank" {
+                    r501_c.fetch_add(1, Ordering::SeqCst);
+                    let err_body = r#"{"error":{"code":501,"message":"not supported"}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 501 Not Implemented\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        err_body.len(),
+                        err_body
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                } else {
+                    // Simulate 18ms encoder pass across concurrent `llama-server` slots!
+                    std::thread::sleep(Duration::from_millis(18));
+                    let raw_score = if body.contains("doc_rank_best") {
+                        2.94
+                    } else if body.contains("doc_rank_mid") {
+                        1.80
+                    } else {
+                        0.60
+                    };
+                    let ok_body = format!(
+                        r#"{{"answers":{{"relevance":{{"type":"score","score":{raw_score},"legend":{{"0":"irrelevant","1":"tangential","2":"partial","3":"exact"}}}}}}}}"#
+                    );
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        ok_body.len(),
+                        ok_body
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            });
+        }
+    });
+
+    let docs: Vec<String> = vec![
+        "distractor alpha".to_string(),
+        "distractor beta".to_string(),
+        "doc_rank_mid hint".to_string(),
+        "distractor gamma".to_string(),
+        "doc_rank_best exact fix".to_string(),
+        "distractor delta".to_string(),
+        "distractor epsilon".to_string(),
+        "distractor zeta".to_string(),
+    ];
+
+    // Serial baseline (`max_concurrency = 1`)
+    let serial_client = JuliaClient::new(&base_url).with_max_concurrency(1);
+    let t_ser = Instant::now();
+    let serial_out = serial_client
+        .rerank("fix issue", &docs)
+        .expect("serial rerank");
+    let serial_ms = t_ser.elapsed().as_secs_f64() * 1000.0;
+
+    // Parallel 4-worker (`max_concurrency = 4`) + sticky 501 verification on 2nd call
+    let par_client = JuliaClient::new(&base_url).with_max_concurrency(4);
+    let r501_before = rerank_501_count.load(Ordering::SeqCst);
+    let t_par = Instant::now();
+    let par_out = par_client.rerank("fix issue", &docs).expect("par rerank");
+    let par_ms = t_par.elapsed().as_secs_f64() * 1000.0;
+    let r501_after_first = rerank_501_count.load(Ordering::SeqCst) - r501_before;
+    let par_out2 = par_client.rerank("fix issue", &docs).expect("par rerank 2");
+    let r501_after_second = rerank_501_count.load(Ordering::SeqCst) - r501_before;
+
+    stop.store(true, Ordering::SeqCst);
+    let _ = TcpStream::connect(addr);
+    let _ = srv_handle.join();
+
+    let julia_parallel_speedup_x = serial_ms / par_ms.max(0.1);
+    let julia_parallel_and_sticky_501_ok = par_out == serial_out
+        && par_out2 == serial_out
+        && par_out.first().is_some_and(|&(idx, _)| idx == 4)
+        && r501_after_first == 1
+        && r501_after_second == 1
+        && julia_parallel_speedup_x >= 1.8;
+
+    // 3. `AWBN` v2 Direct-Typed Binary Load Speedup & Companion Cache Exactness
+    let tmp = std::env::temp_dir().join(format!(
+        "agent_wiki_track44_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let _ = fs::create_dir_all(&tmp);
+    let now = Timestamp(30_000);
+    let mut wiki = AgentWiki::new();
+    let mut ids = Vec::with_capacity(600);
+    for i in 0..600 {
+        let mut draft = NodeDraft::new(
+            NodeKind::Fact,
+            format!("Module Component #{i}"),
+            format!(
+                "Component {i} handles shard routing, retry backoff, and bi-temporal persistence."
+            ),
+            now,
+        )
+        .with_tags(["backend", "routing"])
+        .with_trust(SourceTrust::VerifiedTest, 0.95);
+        if i % 10 == 0 {
+            draft =
+                draft.with_geo_location(GeoLocation::coords(37.77, -122.42).with_region("us-west"));
+        }
+        ids.push(wiki.store.insert_raw_node(draft));
+    }
+    for i in 0..600 {
+        let a = ids[i];
+        let b = ids[(i + 1) % 600];
+        let c = ids[(i + 7) % 600];
+        let _ = wiki.link(
+            EdgeKind::CodeCalls,
+            "calls",
+            vec![
+                Participant::new(a, ParticipantRole::Subject),
+                Participant::new(b, ParticipantRole::Object),
+            ],
+            1.0,
+            now,
+        );
+        let _ = wiki.link(
+            EdgeKind::WikiLink,
+            "links",
+            vec![
+                Participant::new(a, ParticipantRole::Subject),
+                Participant::new(c, ParticipantRole::Object),
+            ],
+            1.0,
+            now,
+        );
+    }
+
+    let json_only_path = tmp.join("pure.json");
+    let cached_json_path = tmp.join("cached.json");
+    let direct_bin_path = tmp.join("direct.awbin");
+    wiki.save(&json_only_path).expect("save json");
+    wiki.save_with_binary_cache(&cached_json_path)
+        .expect("save cached");
+    wiki.save(&direct_bin_path).expect("save direct awbin");
+
+    let json_len = fs::metadata(&json_only_path).map_or(1, |m| m.len());
+    let bin_len = fs::metadata(&direct_bin_path).map_or(1, |m| m.len());
+    let awbin_v2_vs_json_size_ratio = bin_len as f64 / json_len.max(1) as f64;
+
+    // Benchmark JSON load vs AWBN v2 direct-typed load (median of 3 runs each).
+    let mut json_times = Vec::new();
+    let mut bin_times = Vec::new();
+    for _ in 0..3 {
+        let t0 = Instant::now();
+        let wj = AgentWiki::load(&json_only_path).expect("load json");
+        json_times.push(t0.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(wj.store.node_count(), 600);
+
+        let t1 = Instant::now();
+        let wb = AgentWiki::load(&direct_bin_path).expect("load direct awbin");
+        bin_times.push(t1.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(wb.store.node_count(), 600);
+        assert_eq!(wb.store.edge_count(), 1200);
+    }
+    json_times.sort_by(f64::total_cmp);
+    bin_times.sort_by(f64::total_cmp);
+    let awbin_v2_load_speedup_x = json_times[1] / bin_times[1].max(0.01);
+
+    // Companion cache auto-hit + instant invalidation on JSON edit + direct `.awbin` WAL replay!
+    let comp_hit = try_load_fresh_companion_binary(&cached_json_path)
+        .expect("comp hit")
+        .is_some();
+    let _ = AgentWiki::append_wal(
+        &direct_bin_path,
+        &WalOp::RetainNode(Box::new(NodeDraft::new(
+            NodeKind::Fact,
+            "WAL Tail Over AWBIN",
+            "Appended cleanly over direct .awbin snapshot.",
+            Timestamp(30_005),
+        ))),
+    )
+    .expect("append wal");
+    let (with_wal, wal_rep) = AgentWiki::load_with_wal(&direct_bin_path).expect("load awbin+wal");
+
+    // Mutate cached JSON -> companion cache must invalidate immediately!
+    let orig_txt = fs::read_to_string(&cached_json_path).expect("read cached json");
+    fs::write(&cached_json_path, format!("{orig_txt} ")).expect("mutate json");
+    let comp_miss_after_edit = try_load_fresh_companion_binary(&cached_json_path)
+        .expect("comp miss")
+        .is_none();
+
+    let awbin_v2_direct_and_companion_cache_ok = comp_hit
+        && comp_miss_after_edit
+        && wal_rep.records_replayed == 1
+        && with_wal.store.node_count() == 601
+        && with_wal
+            .store
+            .node(ids[0])
+            .and_then(|n| n.geo_location.as_ref())
+            .is_some_and(|g| g.matches_region("us-west"))
+        && awbin_v2_vs_json_size_ratio < 0.65
+        && awbin_v2_load_speedup_x >= 1.5;
+
+    let _ = fs::remove_dir_all(&tmp);
+
+    AgentErgonomicsAndSpeedV0210Summary {
+        mcp_core_schema_savings,
+        julia_parallel_speedup_x,
+        awbin_v2_load_speedup_x,
+        awbin_v2_vs_json_size_ratio,
+        mcp_profiles_ok,
+        julia_parallel_and_sticky_501_ok,
+        awbin_v2_direct_and_companion_cache_ok,
     }
 }

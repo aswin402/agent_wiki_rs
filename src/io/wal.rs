@@ -276,13 +276,24 @@ pub fn replay_wal_into_store(
     Ok(report)
 }
 
-/// Loads the base snapshot (if present) and automatically replays any companion WAL records.
+/// Loads the base snapshot (preferring `.awbin` directly or a fresh SHA-256-verified companion
+/// `.awbin` v2 binary cache when its `(size, mtime)` stamp matches `snapshot_path`, falling back
+/// cleanly to JSON) and automatically replays any companion WAL records.
 pub fn load_full_with_wal(
     snapshot_path: impl AsRef<Path>,
 ) -> Result<(HypergraphStore, SyncManifest, WalReplayReport)> {
     let snap = snapshot_path.as_ref();
     let (mut store, manifest) = if snap.exists() {
-        load_full_snapshot(snap)?
+        if snap.extension().is_some_and(|e| e == "awbin") {
+            let (s, m, _, _) = crate::io::binary_store::load_binary_snapshot(snap)?;
+            (s, m)
+        } else if let Ok(Some((s, m, _))) =
+            crate::io::binary_store::try_load_fresh_companion_binary(snap)
+        {
+            (s, m)
+        } else {
+            load_full_snapshot(snap)?
+        }
     } else {
         (HypergraphStore::new(), SyncManifest::default())
     };

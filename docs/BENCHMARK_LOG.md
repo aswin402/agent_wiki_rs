@@ -1,6 +1,6 @@
-# Iterative Benchmark Log (`v1` → `v34`)
+# Iterative Benchmark Log (`v1` → `v35`)
 
-Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 43-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
+Every architectural decision in `agent_wiki_rs` was verified through a repeatable `test -> benchmark -> diagnose -> improve -> re-benchmark` loop on the deterministic 44-track Rust benchmark suite (`forge run --release --bin agent-wiki-bench`).
 
 ## Iteration Progression Summary
 
@@ -42,6 +42,16 @@ Every architectural decision in `agent_wiki_rs` was verified through a repeatabl
 | **T41: `v0.18.0` `Semantica` + `LlamaIndex` + `pgContext` + `Graphiti` Frontier (Allen-13+Decisions+v14, Semi-Naive `Datalog`+Proofs, Focal+EdgeInval+Recipes, `SentenceWindow`+`AutoMerge`+`LongContextReorder`, Exact FP32 ANN+Live ACL, `Facets`+`Group-By`+Keyset `Scroll`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact / Exact / Exact / Exact / Exact** |
 | **T42: `v0.19.0` `auto-ontology` + `Hindsight` + `Hyper-Extract` + `graphrag-rs` Frontier (Steiner SQL Join+FanOut+`check_answerable`, `MentalModel` $O(1)$ `2µs`+`CARA`, YAML $n$-ary+Haversine Spatial, Allen-13 Causal+Anchors+Dynamic Signal Weights, Schema `v15`+`.awbin`)** | — | — | — | — | — | — | — | — | — | **Exact / Exact (`2µs`) / Exact / Exact / Exact** |
 | **T43: `v0.20.0` Asymmetric `llama.cpp` Embedding Presets + `RaBitQ-4bit` MRL + `Julia-1` System-1 (`66.7%→100.0%` Zero-Overlap R@1, `8.0×` Batch HTTP, `21.3×` RAM vs FP32, `66µs` `.rq4` Cold Load, 7 Presets+`/embedding`, `Julia-1` Route/MIND/MemR³/Rerank)** | — | — | — | — | — | — | — | — | — | **`66.7→100%` / `8.0×` / `21.3×` (`66µs`) / Exact / Exact** |
+| **T44: `v0.21.0` Lean MCP Profiles (`12` Core `-90.8%` schema + `wiki_dispatch`), Parallel `Julia-1` 4-Slot Rerank (`3.95×` + sticky 501), Direct-Typed `AWBN` v2 (`2.96×` faster load, `0.31×` JSON, Companion+WAL Exact)** | — | — | — | — | — | — | — | — | — | **`-90.8%` MCP / `3.95×` Julia / `2.96×` (`0.31×`) `AWBN` v2** |
+
+## v34 → v35 (`v0.20.0` → `v0.21.0`): Lean MCP Tool Profiles + `wiki_dispatch`, Parallel 4-Slot `Julia-1` Reranking & Direct-Typed `AWBN` v2 Binary Codec + Companion Cache (Track 44)
+
+Addressed the top 3 real-world AI agent harness bottlenecks identified by profiling on live hardware (`Julia-1-Q8_0.gguf` + `2,363`-node repo):
+
+- **MCP Context Bloat Eliminated (`-90.8%` schema bytes):** `agent-wiki mcp --profile core` exposes strictly **12** essential tools (`2,694` bytes / `~673` tokens vs `29,259` bytes / `~7,314` tokens in `full`), with `wiki_dispatch` providing zero-loss on-demand search & invocation over all 117 specialized tools.
+- **Parallel `Julia-1` Reranking (`3.95×` faster):** Replaced sequential `/v1/systemone` loops with pure-`std` `std::thread::scope` 4-slot fan-out + sticky HTTP 501 `/v1/rerank` bypass (`3.95×` speedup in Track 44; `239.3 ms` live for 8 docs on `Julia-1-Q8_0.gguf`, ranking `#1 io::local_models`, `#2 format_query`, `#3 parse_embedding_response` live on this repo).
+- **Direct-Typed `AWBN` v2 Binary Codec & Companion Cache (`2.96×` faster load, `0.31–0.55×` size):** Eliminated intermediate `JsonValue`/`BTreeMap` DOM allocations for `nodes` & `edges` during `.awbin` encode/decode and added $O(1)$-stamped companion `.awbin` auto-load in `load_full_with_wal` (`4,111.9 KB → 2,275.0 KB` `-44.7%` live on this repo, cutting cold CLI `topology` `139.2 ms → 80.2 ms` (`1.74×`) and `search` `289.3 ms → 177.0 ms` (`1.63×`)).
+- **Zero Regressions:** **165/165** tests, **44/44** benchmark tracks green, `AgentShield PASS (0 findings)`.
 
 ## v33 → v34 (`v0.19.0` → `v0.20.0`): Asymmetric Batched `llama.cpp` Embedding Presets (`JinaV5Nano` / `EmbeddingGemma300m` / `Qwen3` / `Harrier` / `mdbr-leaf-ir` / `NomicV2`) + `RaBitQ-4bit` MRL Compression + `SupersonicLabs/Julia-1` System-1 Decision & Reranking Sidecar (Track 43)
 

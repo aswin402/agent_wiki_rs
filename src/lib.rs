@@ -648,9 +648,37 @@ impl AgentWiki {
         io::export_static_site(&self.store, out_dir, now)
     }
 
-    /// Saves the hypergraph and sync manifest losslessly to a deterministic JSON snapshot.
+    /// Saves the hypergraph and sync manifest losslessly to a deterministic JSON snapshot
+    /// (or directly as a compact `AWBN` v2 binary snapshot when `path` ends with `.awbin`).
     pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
-        io::save_full_snapshot(&self.store, &self.sync_manifest, path)
+        let p = path.as_ref();
+        if p.extension().is_some_and(|e| e == "awbin") {
+            let _ = io::save_binary_snapshot(
+                &self.store,
+                &self.sync_manifest,
+                &self.working_canvases,
+                p,
+            )?;
+            Ok(())
+        } else {
+            io::save_full_snapshot(&self.store, &self.sync_manifest, p)
+        }
+    }
+
+    /// Saves the JSON snapshot AND atomically refreshes a stamped companion `.awbin` v2 binary
+    /// cache next to it so subsequent CLI commands and harness hooks cold-load several times faster.
+    pub fn save_with_binary_cache(&self, path: impl AsRef<Path>) -> Result<()> {
+        let p = path.as_ref();
+        self.save(p)?;
+        if p.extension().is_none_or(|e| e != "awbin") {
+            let _ = io::save_companion_binary_cache(
+                &self.store,
+                &self.sync_manifest,
+                &self.working_canvases,
+                p,
+            )?;
+        }
+        Ok(())
     }
 
     /// Appends a single incremental mutation to the companion WAL file in $O(1)$ time.

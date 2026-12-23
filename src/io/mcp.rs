@@ -220,12 +220,108 @@ fn mcp_workspace_root(snapshot_path: Option<&Path>) -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
-/// Runs a line-delimited JSON-RPC 2.0 MCP server over `stdin`/`stdout`.
+/// Tool-surface profile controlling how many tools `tools/list` exposes to an AI agent harness.
+///
+/// Even in lean [`Self::Core`] (`12` tools, `~89%` fewer schema tokens) or [`Self::Dev`] (`24` tools),
+/// every one of the full specialized tools remains discoverable and callable via **`wiki_dispatch`**.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum McpToolProfile {
+    /// Lean 12-tool core surface (`wiki_ask`, `wiki_pack`, `wiki_search`, `wiki_retain`,
+    /// `wiki_feedback`, `wiki_sync`, `wiki_impact`, `wiki_research`, `wiki_lint`,
+    /// `wiki_mental_model`, `wiki_julia_decide`, plus lazy `wiki_dispatch`).
+    Core,
+    /// Focused 24-tool engineering surface (`Core` + AST/StackGraph/Topology/Drift/Charts/Branch/SQL/Embed).
+    Dev,
+    /// Full 118-tool manifest exposing every specialized capability directly.
+    #[default]
+    Full,
+}
+
+impl McpToolProfile {
+    /// Canonical lowercase profile slug.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Core => "core",
+            Self::Dev => "dev",
+            Self::Full => "full",
+        }
+    }
+
+    /// Parses a CLI or env profile string (`core`, `lean`, `dev`, `full`).
+    #[must_use]
+    pub fn parse_str(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "core" | "lean" | "minimal" => Self::Core,
+            "dev" | "code" | "engineering" => Self::Dev,
+            _ => Self::Full,
+        }
+    }
+
+    /// Reads `AGENT_WIKI_MCP_PROFILE` from the environment (defaults to [`Self::Full`]).
+    #[must_use]
+    pub fn from_env() -> Self {
+        std::env::var("AGENT_WIKI_MCP_PROFILE")
+            .ok()
+            .as_deref()
+            .map_or(Self::Full, Self::parse_str)
+    }
+}
+
+const CORE_PROFILE_TOOLS: &[&str] = &[
+    "wiki_ask",
+    "wiki_pack",
+    "wiki_search",
+    "wiki_retain",
+    "wiki_feedback",
+    "wiki_sync",
+    "wiki_impact",
+    "wiki_research",
+    "wiki_lint",
+    "wiki_mental_model",
+    "wiki_julia_decide",
+    "wiki_dispatch",
+];
+
+const DEV_PROFILE_EXTRA_TOOLS: &[&str] = &[
+    "wiki_ast_grep",
+    "wiki_stack_graph",
+    "wiki_topology",
+    "wiki_drift",
+    "wiki_chart",
+    "wiki_chart_ask",
+    "wiki_branch",
+    "wiki_merge",
+    "wiki_decision",
+    "wiki_semantic_layer",
+    "wiki_check_answerable",
+    "wiki_embed_index",
+];
+
+/// Runs a line-delimited JSON-RPC 2.0 MCP server over `stdin`/`stdout` using `AGENT_WIKI_MCP_PROFILE`
+/// (defaults to [`McpToolProfile::Full`] for full backward compatibility).
 pub fn run_mcp_stdio(
     store: &mut HypergraphStore,
     engine: &mut RetrievalEngine,
     manifest: &mut SyncManifest,
     snapshot_path: Option<&Path>,
+) -> Result<()> {
+    run_mcp_stdio_with_profile(
+        store,
+        engine,
+        manifest,
+        snapshot_path,
+        McpToolProfile::from_env(),
+    )
+}
+
+/// Runs a line-delimited JSON-RPC 2.0 MCP server over `stdin`/`stdout` with an explicit [`McpToolProfile`].
+pub fn run_mcp_stdio_with_profile(
+    store: &mut HypergraphStore,
+    engine: &mut RetrievalEngine,
+    manifest: &mut SyncManifest,
+    snapshot_path: Option<&Path>,
+    profile: McpToolProfile,
 ) -> Result<()> {
     // Auto-attach `SupersonicLabs/Julia-1` (`AGENT_WIKI_JULIA_URL`) and asymmetric `llama.cpp`
     // (`AGENT_WIKI_EMBED_URL`) sidecars when configured in the environment.
@@ -384,7 +480,7 @@ pub fn run_mcp_stdio(
                     ),
                 ]),
             ),
-            "tools/list" => rpc_result(id, tool_manifest(store)),
+            "tools/list" => rpc_result(id, tool_manifest_for_profile(store, profile)),
             "tools/call" => {
                 let params = req.field("params");
                 let tool = params
@@ -7092,6 +7188,142 @@ fn handle_tool_call(
                 }
             }
         }
+        "wiki_dispatch" => {
+            let action = args
+                .and_then(|a| a.field("action"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or_else(|| {
+                    if args.and_then(|a| a.field("tool")).is_some() {
+                        "call"
+                    } else if args.and_then(|a| a.field("query")).is_some() {
+                        "search"
+                    } else {
+                        "list"
+                    }
+                });
+            match action {
+                "call" => {
+                    let target_tool = args
+                        .and_then(|a| a.field("tool"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if target_tool.is_empty() || target_tool == "wiki_dispatch" {
+                        JsonValue::object(vec![
+                            ("ok", JsonValue::Bool(false)),
+                            (
+                                "error",
+                                JsonValue::String(
+                                    "Specify a valid non-recursive `tool` name to invoke"
+                                        .to_string(),
+                                ),
+                            ),
+                        ])
+                        .to_json_string()
+                    } else {
+                        let sub_args = args.and_then(|a| a.field("arguments"));
+                        return handle_tool_call(
+                            store,
+                            engine,
+                            manifest,
+                            ccr,
+                            events,
+                            task_scheduler,
+                            proxy_stats,
+                            dedup_windows,
+                            working_canvases,
+                            snapshot_path,
+                            target_tool,
+                            sub_args,
+                        );
+                    }
+                }
+                "search" => {
+                    let q = args
+                        .and_then(|a| a.field("query"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let top_k = args
+                        .and_then(|a| a.field("top_k"))
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(10) as usize;
+                    let q_toks: Vec<String> = q
+                        .split(|c: char| !c.is_alphanumeric() && c != '_')
+                        .filter(|t| t.len() >= 2)
+                        .map(str::to_ascii_lowercase)
+                        .collect();
+                    let mut scored: Vec<(usize, &str, String)> = all_tool_specs()
+                        .iter()
+                        .filter(|&&(name, _)| name != "wiki_dispatch")
+                        .filter_map(|&(name, default_desc)| {
+                            let desc = store.tool_description(name).unwrap_or(default_desc);
+                            let hay = format!("{name} {desc}").to_ascii_lowercase();
+                            let score: usize = q_toks
+                                .iter()
+                                .map(|tok| {
+                                    let mut s = 0_usize;
+                                    if name.to_ascii_lowercase().contains(tok.as_str()) {
+                                        s += 3;
+                                    }
+                                    if hay.contains(tok.as_str()) {
+                                        s += 1;
+                                    }
+                                    s
+                                })
+                                .sum();
+                            (score > 0 || q_toks.is_empty())
+                                .then(|| (score, name, desc.to_string()))
+                        })
+                        .collect();
+                    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+                    scored.truncate(top_k.max(1));
+                    let matches: Vec<JsonValue> = scored
+                        .into_iter()
+                        .map(|(score, name, desc)| {
+                            JsonValue::object(vec![
+                                ("name", JsonValue::String(name.to_string())),
+                                ("score", JsonValue::Number(score as f64)),
+                                ("description", JsonValue::String(desc)),
+                            ])
+                        })
+                        .collect();
+                    JsonValue::object(vec![
+                        ("count", JsonValue::Number(matches.len() as f64)),
+                        ("tools", JsonValue::Array(matches)),
+                    ])
+                    .to_json_string()
+                }
+                _ => {
+                    let offset = args
+                        .and_then(|a| a.field("offset"))
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(0) as usize;
+                    let limit = args
+                        .and_then(|a| a.field("limit"))
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(200) as usize;
+                    let specs = all_tool_specs();
+                    let items: Vec<JsonValue> = specs
+                        .iter()
+                        .skip(offset)
+                        .take(limit)
+                        .map(|&(name, default_desc)| {
+                            let desc = store.tool_description(name).unwrap_or(default_desc);
+                            JsonValue::object(vec![
+                                ("name", JsonValue::String(name.to_string())),
+                                ("description", JsonValue::String(desc.to_string())),
+                            ])
+                        })
+                        .collect();
+                    JsonValue::object(vec![
+                        ("total", JsonValue::Number(specs.len() as f64)),
+                        ("count", JsonValue::Number(items.len() as f64)),
+                        ("tools", JsonValue::Array(items)),
+                    ])
+                    .to_json_string()
+                }
+            }
+        }
         _ => format!("unknown tool: {tool}"),
     };
 
@@ -7108,8 +7340,35 @@ fn rpc_text_response(result_text: String) -> JsonValue {
     )])
 }
 
-fn tool_manifest(store: &HypergraphStore) -> JsonValue {
-    let base_tools = [
+/// Builds the MCP `tools/list` manifest filtered by [`McpToolProfile`].
+#[must_use]
+pub fn tool_manifest_for_profile(store: &HypergraphStore, profile: McpToolProfile) -> JsonValue {
+    let tools: Vec<JsonValue> = all_tool_specs()
+        .iter()
+        .copied()
+        .filter(|&(name, _)| match profile {
+            McpToolProfile::Full => true,
+            McpToolProfile::Core => CORE_PROFILE_TOOLS.contains(&name),
+            McpToolProfile::Dev => {
+                CORE_PROFILE_TOOLS.contains(&name) || DEV_PROFILE_EXTRA_TOOLS.contains(&name)
+            }
+        })
+        .map(|(name, default_desc)| {
+            let desc = store.tool_description(name).unwrap_or(default_desc);
+            tool_def(name, desc)
+        })
+        .collect();
+    JsonValue::object(vec![("tools", JsonValue::Array(tools))])
+}
+
+/// Builds the full MCP `tools/list` manifest (`McpToolProfile::Full`).
+#[must_use]
+pub fn tool_manifest(store: &HypergraphStore) -> JsonValue {
+    tool_manifest_for_profile(store, McpToolProfile::Full)
+}
+
+fn all_tool_specs() -> &'static [(&'static str, &'static str)] {
+    &[
         (
             "wiki_pack",
             "Pack optimal L0/L1/L2 knowledge, skills, and workflows under a token budget using submodular CELF knapsack.",
@@ -7578,15 +7837,11 @@ fn tool_manifest(store: &HypergraphStore) -> JsonValue {
             "wiki_julia_decide",
             "Invoke SupersonicLabs/Julia-1 (llama-server /v1/systemone + /v1/rerank) for System-1 intent routing, MIND neural safety screening, MemR3 evidence sufficiency, reranking, or custom choice/noul decisions with deterministic fallback.",
         ),
-    ];
-    let tools: Vec<JsonValue> = base_tools
-        .into_iter()
-        .map(|(name, default_desc)| {
-            let desc = store.tool_description(name).unwrap_or(default_desc);
-            tool_def(name, desc)
-        })
-        .collect();
-    JsonValue::object(vec![("tools", JsonValue::Array(tools))])
+        (
+            "wiki_dispatch",
+            "Lazy meta-router for all specialized tools in lean Core/Dev MCP profiles: pass action='search' with query to discover tools, action='list' to browse, or tool='<name>' with arguments={...} to execute any specialized tool on demand.",
+        ),
+    ]
 }
 
 fn tool_def(name: &str, desc: &str) -> JsonValue {
@@ -7649,7 +7904,7 @@ mod tests {
     use crate::retrieval::RetrievalWeights;
 
     #[test]
-    fn mcp_manifest_has_117_tools_and_v0200_tools_execute_cleanly() {
+    fn mcp_manifest_has_118_tools_profiles_and_wiki_dispatch_execute_cleanly() {
         let mut store = HypergraphStore::new();
         let mut engine = RetrievalEngine::new(RetrievalWeights::default());
         let mut manifest = SyncManifest::default();
@@ -7665,7 +7920,22 @@ mod tests {
             .field("tools")
             .and_then(JsonValue::as_array)
             .expect("tools array");
-        assert_eq!(tools_arr.len(), 117);
+        assert_eq!(tools_arr.len(), 118);
+
+        let core_val = tool_manifest_for_profile(&store, McpToolProfile::Core);
+        let core_arr = core_val
+            .field("tools")
+            .and_then(JsonValue::as_array)
+            .expect("core tools");
+        assert_eq!(core_arr.len(), 12);
+
+        let dev_val = tool_manifest_for_profile(&store, McpToolProfile::Dev);
+        let dev_arr = dev_val
+            .field("tools")
+            .and_then(JsonValue::as_array)
+            .expect("dev tools");
+        assert_eq!(dev_arr.len(), 24);
+        assert!(core_val.to_json_string().len() * 5 < tools_val.to_json_string().len());
 
         let call = |store: &mut HypergraphStore,
                     engine: &mut RetrievalEngine,
@@ -7868,5 +8138,51 @@ mod tests {
         );
         assert!(jd_res.contains("\"source\":\"deterministic_fallback\""));
         assert!(jd_res.contains("\"intent\":\"procedural_skill\""));
+
+        // 6. v0.21.0 wiki_dispatch lazy discovery + on-demand invocation + recursion guard
+        let ds_search = call(
+            &mut store,
+            &mut engine,
+            &mut manifest,
+            &mut ccr,
+            &mut events,
+            &mut sched,
+            &mut pstats,
+            &mut dedup,
+            &mut canvases,
+            "wiki_dispatch",
+            r#"{"action":"search","query":"datalog recursive proof","top_k":3}"#,
+        );
+        assert!(ds_search.contains("wiki_datalog"));
+
+        let ds_call = call(
+            &mut store,
+            &mut engine,
+            &mut manifest,
+            &mut ccr,
+            &mut events,
+            &mut sched,
+            &mut pstats,
+            &mut dedup,
+            &mut canvases,
+            "wiki_dispatch",
+            r#"{"tool":"wiki_embed_presets","arguments":{}}"#,
+        );
+        assert!(ds_call.contains("jina-v5-nano"));
+
+        let ds_rec = call(
+            &mut store,
+            &mut engine,
+            &mut manifest,
+            &mut ccr,
+            &mut events,
+            &mut sched,
+            &mut pstats,
+            &mut dedup,
+            &mut canvases,
+            "wiki_dispatch",
+            r#"{"tool":"wiki_dispatch","arguments":{}}"#,
+        );
+        assert!(ds_rec.contains("\"ok\":false"));
     }
 }

@@ -1,20 +1,21 @@
-//! Forty-three-track comparative benchmark suite evaluating baselines vs `AgentWiki`.
+//! Forty-four-track comparative benchmark suite evaluating baselines vs `AgentWiki`.
 
 pub mod baselines;
 pub mod datasets;
 pub mod runner;
 
 pub use runner::{
-    AdversarialOsContextStressSummary, AlgorithmicPurificationV070Summary,
-    AutoOntologyHindsightHyperGraphV0190Summary, AutonomousLoopScaleSummary, BenchmarkSummary,
-    BlocksVfsTrajectorySummary, C4CodeWikiSummary, CapnHeadroomOkfMemosV0140Summary,
-    CocoCogneeLettaV0150Summary, CodeLintFileBackSummary, DeepResearchWikiSummary,
-    DoxOkfInteropSummary, EccInstinctShieldSummary, FourBitNeuralFrontierSummary,
-    HeadroomCompressCacheSummary, HybridGraphRagSummary, IweTencentOpenKbV0160Summary,
-    LeannMarkItDownV090Summary, LifelongSelfImprovementSummary, LiveAbExternalBenchSummary,
-    LlamaCppAsymmetricEmbedAndJuliaV0200Summary, Mem0SedimentAxonioV0130Summary,
-    OntologyRouterCubeSchedulerSummary, OpenVikingGraphRagV060Summary, OpsSideChannelEvalSummary,
-    ProductionFrontierV050Summary, RagasGraphRagRsV080Summary, SecuritySpeedFrontierV0170Summary,
+    AdversarialOsContextStressSummary, AgentErgonomicsAndSpeedV0210Summary,
+    AlgorithmicPurificationV070Summary, AutoOntologyHindsightHyperGraphV0190Summary,
+    AutonomousLoopScaleSummary, BenchmarkSummary, BlocksVfsTrajectorySummary, C4CodeWikiSummary,
+    CapnHeadroomOkfMemosV0140Summary, CocoCogneeLettaV0150Summary, CodeLintFileBackSummary,
+    DeepResearchWikiSummary, DoxOkfInteropSummary, EccInstinctShieldSummary,
+    FourBitNeuralFrontierSummary, HeadroomCompressCacheSummary, HybridGraphRagSummary,
+    IweTencentOpenKbV0160Summary, LeannMarkItDownV090Summary, LifelongSelfImprovementSummary,
+    LiveAbExternalBenchSummary, LlamaCppAsymmetricEmbedAndJuliaV0200Summary,
+    Mem0SedimentAxonioV0130Summary, OntologyRouterCubeSchedulerSummary,
+    OpenVikingGraphRagV060Summary, OpsSideChannelEvalSummary, ProductionFrontierV050Summary,
+    RagasGraphRagRsV080Summary, SecuritySpeedFrontierV0170Summary,
     SemanticaLlamaPgGraphitiV0180Summary, SignetDistillPrivacyTimelineV0110Summary,
     SignetPersistenceEd25519LiveDistillV0120Summary, SkillOptTextEvalSummary,
     SkillSeekersDriftPackSummary, TopologyImpactSummary,

@@ -31,13 +31,13 @@ use agent_wiki_rs::ingest::{
 };
 use agent_wiki_rs::io::{
     AgentFileConfig, Ed25519Keypair, EmbeddingModelPreset, HarnessTarget, JsonValue, JuliaClient,
-    LocalModelEmbedder, MemCubeExportConfig, MemFsConfig, PreCompactRequest, ProxyConfig,
-    SkillPackageConfig, SkillPackageTarget, SquashConfig, StagedFile, ToolObservation, WalOp,
-    WatchConfig, WatchState, WikiVerbosity, generate_harness_hooks_config,
+    LocalModelEmbedder, McpToolProfile, MemCubeExportConfig, MemFsConfig, PreCompactRequest,
+    ProxyConfig, SkillPackageConfig, SkillPackageTarget, SquashConfig, StagedFile, ToolObservation,
+    WalOp, WatchConfig, WatchState, WikiVerbosity, generate_harness_hooks_config,
     generate_mcp_server_config, hash_to_hex, hook_observe, hook_pre_compact,
     hook_session_end_with_observations, hook_session_start, list_staged_proposals,
-    parse_session_transcript_text, run_lsp_stdio, run_mcp_stdio, serve_context_proxy, serve_web_ui,
-    wal_path_for, watch_loop,
+    parse_session_transcript_text, run_lsp_stdio, run_mcp_stdio_with_profile, serve_context_proxy,
+    serve_web_ui, wal_path_for, watch_loop,
 };
 use agent_wiki_rs::model::{
     AccessVisibility, AllenRelation, BlockEditOp, BlockVisibility, ClaimKey, CoreMemoryBlock,
@@ -108,7 +108,7 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             let mut wiki = load_or_new(&setup_db)?;
             let now = now_ts();
             let rep = wiki.sync_dir(&workspace, now)?;
-            wiki.save(&setup_db)?;
+            wiki.save_with_binary_cache(&setup_db)?;
 
             // Optional 4-bit Model2Vec quantize/copy + persistent `.rq4` HNSW pre-warm!
             let mut installed_model: Option<PathBuf> = None;
@@ -346,7 +346,7 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             let dir = args.get(1).map_or(".", String::as_str);
             let mut wiki = load_or_new(&db_path)?;
             let rep = wiki.sync_dir(dir, now_ts())?;
-            wiki.save(&db_path)?;
+            wiki.save_with_binary_cache(&db_path)?;
             let m2v_note = wiki
                 .auto_attach_local_model2vec(&db_path)
                 .map_or_else(String::new, |(name, n, _)| {
@@ -5308,12 +5308,15 @@ fn run() -> agent_wiki_rs::error::Result<()> {
             }
         }
         "mcp" => {
+            let profile = flag_value(&args[1..], "--profile")
+                .map_or_else(McpToolProfile::from_env, McpToolProfile::parse_str);
             let mut wiki = load_with_local_model(&db_path)?;
-            run_mcp_stdio(
+            run_mcp_stdio_with_profile(
                 &mut wiki.store,
                 &mut wiki.engine,
                 &mut wiki.sync_manifest,
                 Some(&db_path),
+                profile,
             )?;
         }
         other => {
@@ -5497,7 +5500,7 @@ fn print_usage() {
            compile-wiki [dir] [concise|comprehensive] [--static-site] Compile C4 + bottom-up atlas (drift, how-to guides, llms.txt, static HTML)\n  \
            serve [port]                                              Launch local HTTP web viewer (default 127.0.0.1:7878)\n  \
            export-wiki [dir]                                         Export raw Karpathy Markdown + SKILL.md mirror\n  \
-           mcp                                                       Run stdio MCP JSON-RPC 2.0 server (117 tools + Asymmetric llama.cpp Embedder + Julia-1 System-1)\n\n\
-         Run `forge run --release --bin agent-wiki-bench` for the 43-track benchmark suite."
+           mcp [--profile core|dev|full]                             Run stdio MCP JSON-RPC 2.0 server (12 Core / 24 Dev / 118 Full tools + lazy wiki_dispatch)\n\n\
+         Run `forge run --release --bin agent-wiki-bench` for the 44-track benchmark suite."
     );
 }

@@ -1,4 +1,4 @@
-//! CLI runner for the 43-track `agent_wiki_rs` benchmark suite.
+//! CLI runner for the 44-track `agent_wiki_rs` benchmark suite.
 
 use agent_wiki_rs::bench::run_all_benchmarks;
 use agent_wiki_rs::retrieval::RetrievalWeights;
@@ -6,11 +6,11 @@ use agent_wiki_rs::retrieval::RetrievalWeights;
 fn main() {
     let summary = run_all_benchmarks(
         RetrievalWeights::default(),
-        "AgentWiki v0.20.0 (LlamaCpp-Asymmetric-Embed+Julia-1)",
+        "AgentWiki v0.21.0 (LeanMCP+ParallelJulia+AWBNv2)",
     );
 
     println!("================================================================================");
-    println!("             AGENT_WIKI_RS — 43-TRACK COMPARATIVE BENCHMARK SUITE               ");
+    println!("             AGENT_WIKI_RS — 44-TRACK COMPARATIVE BENCHMARK SUITE               ");
     println!("================================================================================\n");
 
     println!("TRACK 1: Multi-Hop Associative, N-ary Hyperedge & Supersession-Forward Retrieval");
@@ -845,5 +845,24 @@ fn main() {
     println!(
         "  7 Presets+Native /embedding: {} | Julia-1 (Route+MIND+MemR3+Rerank+Fallback): {}",
         t43.all_presets_and_llamacpp_native_ok, t43.julia_routing_mind_memr3_rerank_ok
+    );
+
+    let t44 = &summary.track44_v0210_ergonomics_and_speed;
+    println!();
+    println!(
+        "=== Track 44: v0.21.0 Lean MCP Profiles + Parallel Julia-1 Rerank + AWBN v2 Fast Cold-Start ==="
+    );
+    println!(
+        "  MCP Core (12 vs 118 tools): -{:.1}% schema bytes ({}) | Parallel Julia-1 (4 slots): {:.2}x faster ({})",
+        t44.mcp_core_schema_savings * 100.0,
+        t44.mcp_profiles_ok,
+        t44.julia_parallel_speedup_x,
+        t44.julia_parallel_and_sticky_501_ok
+    );
+    println!(
+        "  AWBN v2 Direct-Typed Load:  {:.2}x faster than JSON | Size: {:.2}x JSON | Companion+WAL Exact: {}",
+        t44.awbin_v2_load_speedup_x,
+        t44.awbin_v2_vs_json_size_ratio,
+        t44.awbin_v2_direct_and_companion_cache_ok
     );
 }

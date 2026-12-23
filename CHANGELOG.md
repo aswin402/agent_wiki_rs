@@ -6,6 +6,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [0.21.0] - 2026-12-23
+
+Major **Agent Ergonomics & Real-World Speed Release (`Lean MCP Profiles + wiki_dispatch`, Parallel `Julia-1` Reranking, and Direct-Typed `AWBN` v2 Binary Codec + Companion Cache)** — tackling the top 3 real-world AI agent harness bottlenecks (MCP schema token bloat, sequential CPU rerank latency, and CLI/hook cold-start JSON parsing) in pure-`std` safe Rust (`0` external crates, `#![forbid(unsafe_code)]`, **165/165** tests, **44/44** benchmark tracks green, `AgentShield PASS 0 findings`).
+
+### ✨ New `v0.21.0` Capabilities
+
+- **Lean MCP Tool-Surface Profiles (`Core` / `Dev` / `Full`) + Lazy `wiki_dispatch` Meta-Router (`src/io/mcp.rs`, `src/main.rs`):**
+  - Added `McpToolProfile` (`--profile core|dev|full` / `AGENT_WIKI_MCP_PROFILE`):
+    - **`core` (`12` tools, `2,694` bytes / `~673` tokens — `-90.8%` smaller than `full`!)**: exposes the 11 essential everyday tools (`wiki_ask`, `wiki_pack`, `wiki_search`, `wiki_retain`, `wiki_feedback`, `wiki_sync`, `wiki_impact`, `wiki_research`, `wiki_lint`, `wiki_mental_model`, `wiki_julia_decide`) plus **`wiki_dispatch`**.
+    - **`dev` (`24` tools, `5,746` bytes / `~1,436` tokens — `-80.4%`)**: adds code-engineering tools (`wiki_ast_grep`, `wiki_stack_graph`, `wiki_topology`, `wiki_drift`, `wiki_chart`, `wiki_chart_ask`, `wiki_branch`, `wiki_merge`, `wiki_decision`, `wiki_semantic_layer`, `wiki_check_answerable`, `wiki_embed_index`).
+    - **`full` (`118` tools, `29,259` bytes / `~7,314` tokens)**: full static manifest for backward compatibility.
+  - **`wiki_dispatch`** provides zero-loss on-demand discovery (`action: "search"` / `"list"`) and direct invocation (`tool: "<name>", arguments: {...}`) across all 117 specialized tools with recursion protection.
+- **Parallel `Julia-1` Reranking (`std::thread::scope`) + Sticky `/v1/rerank` HTTP 501 Bypass (`src/io/local_models.rs`):**
+  - Fans out `/v1/systemone` 4-level `score` reranking across up to `max_concurrency` (`default = 4`, matching `llama-server` `n_slots = 4`) pure-`std` scoped threads with deterministic `(score desc, idx asc)` ordering (`3.95×` faster in Track 44; `239.3 ms` live for 8 docs on `Julia-1-Q8_0.gguf`).
+  - Caches HTTP 501/unsupported `/v1/rerank` responses via an `Arc<AtomicBool>` sticky guard so subsequent reranks skip redundant probes cleanly.
+- **Direct-Typed `AWBN` v2 Binary Codec + $O(1)$-Stamped Companion `.awbin` Cache (`src/io/binary_store.rs`, `src/io/persistence.rs`, `src/io/wal.rs`, `src/lib.rs`, `src/main.rs`):**
+  - Upgrades `.awbin` to **`AWBN` v2** (backward-compatible with v1): writes/reads all `Node` and `Hyperedge` records directly using LEB128 varints, 1-byte enum tags, bitmasked sparse optionals, raw UTF-8 strings, and raw LE `f64` — bypassing intermediate `JsonValue` / `BTreeMap` DOM allocations entirely (`2.96×` faster load and `0.31×` JSON size in Track 44; `-44.7%` size and `1.63–1.74×` faster cold CLI startup live on this 2,363-node repo).
+  - Embeds an optional `(source_json_len, source_json_mtime_ns)` header stamp + full FIPS 180-4 SHA-256 trailer so `load_full_with_wal` auto-loads fresh companion `.awbin` caches transparently (and invalidates instantly if `.json` is edited), and supports direct `.awbin` paths + `.wal` replay natively (`sync` and `setup` auto-refresh the companion cache).
+
+### 📊 Verification & 44-Track Benchmark Results (`v0.21.0`)
+
+- **Track 44 (`v0.21.0` Ergonomics & Speed):** `MCP Core (12 vs 118)` **`-90.8%`** schema bytes (`true`) | `Parallel Julia-1 (4 slots)` **`3.95×`** faster (`true`) | `AWBN v2 Direct-Typed Load` **`2.96×`** faster than JSON (`0.31×` size, Companion+WAL exact `true`).
+- **Live Real-Repo Self-Audit (`2,363` nodes / `4,041` edges):** `JSON 4,111.9 KB → AWBN v2 2,275.0 KB (-44.7%)`, cold CLI `topology` `139.2 ms → 80.2 ms (1.74×)`, cold CLI `search` `289.3 ms → 177.0 ms (1.63×)`, live `Julia-1-Q8_0.gguf` 8-doc parallel rerank `239.3 ms` (ranking `#1 io::local_models`, `#2 format_query`, `#3 parse_embedding_response`), `AgentShield PASS (0 findings)`.
+- **165/165** unit & integration tests and **44/44** benchmark tracks green, zero `clippy::pedantic` or `rustdoc` warnings.
+
+---
+
 ## [0.20.1] - 2026-12-23
 
 Live-verified **`SupersonicLabs/Julia-1` (`Julia-1-Q8_0.gguf`) `llama-server` `/v1/systemone` Wire-Protocol Compatibility & `LAYA` Prompt Optimization** — verified directly against a live `llama.cpp` `llama-server` running `Julia-1-Q8_0.gguf` (`161 MB` disk / `311 MB` RSS, `laya` `mmBERT-small` decision architecture):

@@ -679,6 +679,15 @@ fn benchmark_suite_confirms_engine_beats_all_baselines_across_all_tracks() {
     assert!(t43.asymmetric_batch_mrl_and_rq4_cache_ok);
     assert!(t43.all_presets_and_llamacpp_native_ok);
     assert!(t43.julia_routing_mind_memr3_rerank_ok);
+
+    // Track 44: v0.21.0 Lean MCP Profiles + Parallel Julia-1 Reranking + AWBN v2 Fast Cold-Start.
+    let t44 = &summary.track44_v0210_ergonomics_and_speed;
+    assert!(t44.mcp_core_schema_savings >= 0.85);
+    assert!(t44.mcp_profiles_ok);
+    assert!(t44.julia_parallel_speedup_x >= 1.8);
+    assert!(t44.julia_parallel_and_sticky_501_ok);
+    assert!(t44.awbin_v2_load_speedup_x >= 1.5);
+    assert!(t44.awbin_v2_direct_and_companion_cache_ok);
 }
 
 #[test]

@@ -263,6 +263,21 @@ pub fn encode_full_snapshot_json(store: &HypergraphStore, manifest: &SyncManifes
         })
         .collect();
 
+    let mut meta = encode_snapshot_metadata_json(store, manifest);
+    if let JsonValue::Object(ref mut map) = meta {
+        map.insert("nodes".to_string(), JsonValue::Array(nodes));
+        map.insert("edges".to_string(), JsonValue::Array(edges));
+    }
+    meta
+}
+
+/// Encodes all non-node/non-edge store registries and `manifest` into a compact [`JsonValue`] object
+/// (used by both JSON persistence and direct-typed `AWBN` v2 binary snapshots).
+#[must_use]
+pub fn encode_snapshot_metadata_json(
+    store: &HypergraphStore,
+    manifest: &SyncManifest,
+) -> JsonValue {
     let episodes: Vec<JsonValue> = store
         .episodes()
         .iter()
@@ -540,8 +555,6 @@ pub fn encode_full_snapshot_json(store: &HypergraphStore, manifest: &SyncManifes
 
     let mut root_fields = vec![
         ("schema_version", JsonValue::Number(15.0)),
-        ("nodes", JsonValue::Array(nodes)),
-        ("edges", JsonValue::Array(edges)),
         ("episodes", JsonValue::Array(episodes)),
         ("operation_log", JsonValue::Array(op_log)),
         ("unresolved_links", JsonValue::Array(unresolved)),
@@ -671,7 +684,6 @@ pub fn load_full_snapshot(path: impl AsRef<Path>) -> Result<(HypergraphStore, Sy
 /// Decodes a canonical snapshot [`JsonValue`] tree into `(HypergraphStore, SyncManifest)`.
 pub fn decode_full_snapshot_json(root: &JsonValue) -> Result<(HypergraphStore, SyncManifest)> {
     let mut store = HypergraphStore::new();
-    let mut manifest = SyncManifest::default();
     let mut id_map: BTreeMap<u64, NodeId> = BTreeMap::new();
 
     if let Some(nodes) = root.field("nodes").and_then(JsonValue::as_array) {
@@ -957,6 +969,19 @@ pub fn decode_full_snapshot_json(root: &JsonValue) -> Result<(HypergraphStore, S
         }
     }
 
+    let manifest = decode_snapshot_metadata_json(root, &mut store, &id_map)?;
+    Ok((store, manifest))
+}
+
+/// Decodes all non-node/non-edge store registries and `SyncManifest` from `root` into `store`,
+/// remapping persisted node IDs via `id_map`.
+pub fn decode_snapshot_metadata_json(
+    root: &JsonValue,
+    store: &mut HypergraphStore,
+    id_map: &BTreeMap<u64, NodeId>,
+) -> Result<SyncManifest> {
+    let mut manifest = SyncManifest::default();
+
     if let Some(eps) = root.field("episodes").and_then(JsonValue::as_array) {
         for ep in eps {
             let outcome = match ep
@@ -981,10 +1006,10 @@ pub fn decode_full_snapshot_json(root: &JsonValue) -> Result<(HypergraphStore, S
                     .unwrap_or("")
                     .to_string(),
                 context_tags: extract_str_array(ep.field("context_tags")),
-                retrieved_nodes: map_id_array(ep.field("retrieved_nodes"), &id_map),
-                useful_nodes: map_id_array(ep.field("useful_nodes"), &id_map),
+                retrieved_nodes: map_id_array(ep.field("retrieved_nodes"), id_map),
+                useful_nodes: map_id_array(ep.field("useful_nodes"), id_map),
                 action_sequence: extract_str_array(ep.field("action_sequence")),
-                invoked_procedures: map_id_array(ep.field("invoked_procedures"), &id_map),
+                invoked_procedures: map_id_array(ep.field("invoked_procedures"), id_map),
                 outcome,
                 efficiency: ep
                     .field("efficiency")
@@ -1398,7 +1423,7 @@ pub fn decode_full_snapshot_json(root: &JsonValue) -> Result<(HypergraphStore, S
     }
 
     if let Some(br_val) = root.field("branches") {
-        decode_branch_registry(&mut store, br_val);
+        decode_branch_registry(store, br_val);
     }
 
     if let Some(ch_val) = root.field("charts")
@@ -1497,7 +1522,7 @@ pub fn decode_full_snapshot_json(root: &JsonValue) -> Result<(HypergraphStore, S
                 .collect();
             if remapped_any {
                 model.backing_evidence_sha256 = crate::evolve::compute_evidence_fingerprint(
-                    &store,
+                    store,
                     &model.backing_nodes,
                     model.compiled_at,
                 );
@@ -1521,7 +1546,7 @@ pub fn decode_full_snapshot_json(root: &JsonValue) -> Result<(HypergraphStore, S
         }
     }
 
-    Ok((store, manifest))
+    Ok(manifest)
 }
 
 fn map_id_array(val: Option<&JsonValue>, id_map: &BTreeMap<u64, NodeId>) -> Vec<NodeId> {

@@ -35,8 +35,9 @@ pub use agent_file::{
     write_agent_file,
 };
 pub use binary_store::{
-    AWBIN_MAGIC, AWBIN_VERSION, BinarySnapshotInfo, decode_binary_snapshot, encode_binary_snapshot,
-    load_binary_snapshot, save_binary_snapshot,
+    AWBIN_MAGIC, AWBIN_VERSION, BinarySnapshotInfo, companion_awbin_path, decode_binary_snapshot,
+    encode_binary_snapshot, load_binary_snapshot, save_binary_snapshot,
+    save_companion_binary_cache, try_load_fresh_companion_binary,
 };
 pub use compile_wiki::{CompileWikiReport, WikiVerbosity, compile_wiki_tree};
 pub use crypto_log::{
@@ -74,7 +75,10 @@ pub use markdown_refactor::{
     adjust_markdown_headings, export_graph_dot, extract_section_to_file, inline_markdown_link,
     normalize_markdown_workspace, shift_markdown_headings, squash_node_graph,
 };
-pub use mcp::{maybe_spill_to_sidechannel, resolve_confined_workspace_path, run_mcp_stdio};
+pub use mcp::{
+    McpToolProfile, maybe_spill_to_sidechannel, resolve_confined_workspace_path, run_mcp_stdio,
+    run_mcp_stdio_with_profile, tool_manifest_for_profile,
+};
 pub use memcube::{
     MemCubeExportConfig, MemCubeExportReport, MemCubeMetadata, MemCubeMountReport, export_memcube,
     inspect_memcube, mount_memcube,
@@ -96,8 +100,9 @@ pub use okf::{
     validate_okf_bundle, verify_attested_computation,
 };
 pub use persistence::{
-    decode_full_snapshot_json, encode_full_snapshot_json, load_full_snapshot, load_snapshot,
-    save_full_snapshot, save_snapshot,
+    decode_full_snapshot_json, decode_snapshot_metadata_json, encode_full_snapshot_json,
+    encode_snapshot_metadata_json, load_full_snapshot, load_snapshot, save_full_snapshot,
+    save_snapshot,
 };
 pub use proxy::{
     MAX_PROXY_BODY_BYTES, MAX_PROXY_HEADER_LINE_BYTES, MAX_PROXY_HEADERS, ProxyAction, ProxyConfig,
