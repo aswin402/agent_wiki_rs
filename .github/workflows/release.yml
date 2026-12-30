@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build and attach binaries for (e.g. v0.26.0)"
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -19,7 +25,10 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             archive: tar.gz
-          - os: macos-latest
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            archive: tar.gz
+          - os: macos-14
             target: aarch64-apple-darwin
             archive: tar.gz
           - os: macos-15-intel
@@ -29,8 +38,13 @@ jobs:
             target: x86_64-pc-windows-msvc
             archive: zip
 
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -47,31 +61,67 @@ jobs:
         if: matrix.archive == 'tar.gz'
         shell: bash
         run: |
-          STAGE="agent-wiki-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          mkdir -p dist
+          STAGE="agent-wiki-${RELEASE_TAG}-${{ matrix.target }}"
           mkdir -p "$STAGE"
           cp "target/${{ matrix.target }}/release/agent-wiki" "$STAGE/"
           cp README.md LICENSE CHANGELOG.md "$STAGE/" 2>/dev/null || true
-          tar -czf "${STAGE}.tar.gz" "$STAGE"
-          sha256sum "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256"
+          tar -czf "dist/${STAGE}.tar.gz" "$STAGE"
+          (cd dist && (sha256sum "${STAGE}.tar.gz" 2>/dev/null || shasum -a 256 "${STAGE}.tar.gz") > "${STAGE}.tar.gz.sha256")
 
       - name: Package Windows archive
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
-          $stage = "agent-wiki-$env:GITHUB_REF_NAME-${{ matrix.target }}"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $stage = "agent-wiki-$env:RELEASE_TAG-${{ matrix.target }}"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target\${{ matrix.target }}\release\agent-wiki.exe" "$stage\"
           foreach ($f in @("README.md", "LICENSE", "CHANGELOG.md")) {
             if (Test-Path $f) { Copy-Item $f "$stage\" }
           }
-          Compress-Archive -Path $stage -DestinationPath "$stage.zip"
-          (Get-FileHash "$stage.zip" -Algorithm SHA256).Hash.ToLower() + "  $stage.zip" | Set-Content "$stage.zip.sha256"
+          Compress-Archive -Path $stage -DestinationPath "dist\$stage.zip"
+          $hash = (Get-FileHash "dist\$stage.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $stage.zip" | Set-Content "dist\$stage.zip.sha256"
 
-      - name: Upload release assets
+      - name: Stage build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release Assets
+    needs: build-release
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
+    steps:
+      - name: Download all staged binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Generate combined SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd release-assets
+          ls -la
+          cat *.sha256 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload release assets sequentially
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.RELEASE_TAG }}
           files: |
-            agent-wiki-*.tar.gz
-            agent-wiki-*.tar.gz.sha256
-            agent-wiki-*.zip
-            agent-wiki-*.zip.sha256
+            release-assets/agent-wiki-*.tar.gz
+            release-assets/agent-wiki-*.tar.gz.sha256
+            release-assets/agent-wiki-*.zip
+            release-assets/agent-wiki-*.zip.sha256
+            release-assets/SHA256SUMS.txt

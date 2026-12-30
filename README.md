@@ -260,15 +260,33 @@ bash benchmarks/run_live_codex_ab.sh /tmp/agent_wiki_ext_datasets /tmp/agent_wik
 
 `agent_wiki_rs` has **zero external Rust dependencies** — it compiles completely offline in seconds with a standard Rust toolchain.
 
-### Prerequisites
+### One-Command MCP Binary Install (Recommended)
 
-* Rust toolchain (Edition 2024, `rustc >= 1.85`)
+Install the standalone `agent-wiki` MCP server binary directly to your system PATH (downloads & SHA-256 verifies the prebuilt release binary, with automatic `forge`/`cargo` source fallback, and runs a live MCP JSON-RPC verification check):
+
+* **Linux / macOS:**
   ```sh
-  rustc --version
-  cargo --version
+  curl -fsSL https://raw.githubusercontent.com/aswin402/agent_wiki_rs/main/install.sh | sh
+  ```
+* **Linux / macOS + auto-register into installed AI MCP clients** (`claude`, `claude-desktop`, `cursor`, `codex`, `opencode`, `windsurf`, or `auto` / `all`):
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/aswin402/agent_wiki_rs/main/install.sh | sh -s -- --client auto
+  ```
+* **Windows (PowerShell):**
+  ```powershell
+  irm https://raw.githubusercontent.com/aswin402/agent_wiki_rs/main/install.ps1 | iex
+  ```
+* **Windows + auto-register into installed AI MCP clients:**
+  ```powershell
+  $env:AGENT_WIKI_MCP_CLIENT = "auto"
+  irm https://raw.githubusercontent.com/aswin402/agent_wiki_rs/main/install.ps1 | iex
   ```
 
-### Installation
+Options supported by [`install.sh`](install.sh) (`--version <tag>`, `--dir <path>`, `--system`, `--profile core|dev|full`, `--client <list>`, `--db <path>`, `--from-source`, `--uninstall`) and [`install.ps1`](install.ps1).
+
+### Build from Source
+
+`agent_wiki_rs` has **zero external Rust dependencies** — it compiles completely offline in seconds with a standard Rust toolchain (`rustc >= 1.85`, Edition 2024).
 
 1. Clone the repository
    ```sh
@@ -283,7 +301,7 @@ bash benchmarks/run_live_codex_ab.sh /tmp/agent_wiki_ext_datasets /tmp/agent_wik
    ```sh
    cargo test
    ```
-4. Reproduce the full 48-track benchmark suite
+4. Reproduce the full 50-track benchmark suite
    ```sh
    forge run --release --bin agent-wiki-bench
    ```
@@ -442,16 +460,26 @@ bash benchmarks/run_live_codex_ab.sh /tmp/agent_wiki_ext_datasets /tmp/agent_wik
 
 ### MCP Server Integration
 
-`agent-wiki mcp` runs a built-in JSON-RPC 2.0 **Model Context Protocol (MCP)** stdio server exposing **88 tools** (`wiki_pack` with automatic cross-turn `dedup_turns` via `session_id`, `wiki_search` with composable `filter`, `max_per_source`, `soft_project_penalty`, `show_expired`, dynamic `criteria` + revision/ACL/numeric-safe LRU `SemanticQueryCache`, `wiki_graph_rag`, `wiki_retain` with optional `immutable`, `custom_category`, & write-time `sanitize`, `wiki_feedback`, `wiki_reflect`, `wiki_inspect`, `wiki_sync` with parallel `MarkItDown` conversion, `.agent_wiki/stanzas.yaml`, & `CocoIndex` lineage memoization/orphan-delete, `wiki_ingest_transcript`, `wiki_lint`, `wiki_file_back` with Faithfulness Critic quarantine gate, `wiki_research`, `wiki_compile_wiki`, `wiki_topology`, `wiki_impact`, `wiki_shield`, `wiki_instinct`, `wiki_drift`, `wiki_skill_opt`, `wiki_package_skills`, `wiki_compress`, `wiki_retrieve_cached`, `wiki_dox_resolve`, `wiki_okf_export`, `wiki_wal_compact`, `wiki_watch_tick`, `wiki_block_edit`, `wiki_vfs`, `wiki_ask`, `wiki_cube`, `wiki_prefetch`, `wiki_turn_review`, `wiki_curate`, `wiki_evolve`, `wiki_self_improve`, `wiki_session_search`, `wiki_memr3`, `wiki_pageindex`, `wiki_resolve_entities`, `wiki_auto_tune`, `wiki_session_commit`, `wiki_plan_ask`, `wiki_generate_eval`, `wiki_critic`, `wiki_logic_query`, `wiki_eval_ragas`, `wiki_convert`, `wiki_leann_search`, `wiki_filter_search`, `wiki_merkle_diff`, `wiki_turboquant_search`, `wiki_spof`, `wiki_why_connected`, `wiki_motif_search`, `wiki_ast_grep`, `wiki_stack_graph`, `wiki_certify`, `wiki_verify_cert`, `wiki_revoke`, `wiki_transparency_log`, `wiki_distill`, `wiki_redact`, `wiki_timeline`, `wiki_get_nodes`, `wiki_branch`, `wiki_merge`, `wiki_history`, `wiki_upsert`, `wiki_co_access`, `wiki_consolidate`, `wiki_export_schema`, `wiki_events`, `wiki_chart`, `wiki_chart_ask`, `wiki_align_context`, `wiki_okf_attest`, `wiki_lifecycle`, `wiki_schedule_tick`, `wiki_mem_read`, `wiki_proxy_stats`, `wiki_lineage`, `wiki_split_code`, `wiki_nodeset`, `wiki_datapoint`, `wiki_memify`, `wiki_memfs_push`, `wiki_memfs_pull`, `wiki_agent_file`) with live evolved tool descriptions, transparent 4-bit `Model2Vec`/`.rq4` auto-attach, $O(1)$ WAL durability, automatic file side-channel spillover, and reversible CCR cache.
+`agent-wiki mcp` runs a built-in JSON-RPC 2.0 **Model Context Protocol (MCP)** stdio server (and `agent-wiki mcp-http` runs the **MCP 2025-2026 Streamable HTTP + SSE** transport with `Mcp-Session-Id`, `Origin` CSRF guard, and native `wiki://` Resources). Choose a tool profile to match your context budget:
 
-Drop it into **Claude Code**, **Codex CLI**, **OpenCode**, **Hermes Agent**, or **Oh My Pi**:
+* **`--profile core` (recommended default):** strictly **12 lean tools** (`wiki_ask`, `wiki_pack`, `wiki_search`, `wiki_retain`, `wiki_feedback`, `wiki_sync`, `wiki_impact`, `wiki_research`, `wiki_lint`, `wiki_mental_model`, `wiki_julia_decide`, plus lazy `wiki_dispatch` routing to all 131 tools & Code Mode `wiki_pipe`) — **`-91.9%` tool-schema context bytes** vs Full.
+* **`--profile dev`:** focused **24-tool** engineering surface (`Core` + AST-Grep, Stack Graphs, Topology, Drift, Charts, Branches, SQL, Embeddings).
+* **`--profile full`:** full **131-tool** manifest exposing every specialized capability directly, with live evolved tool descriptions, transparent 4-bit `Model2Vec`/`.rq4` auto-attach, $O(1)$ WAL durability, automatic file side-channel spillover, and reversible CCR cache.
+
+Install and auto-wire in one command (`claude`, `claude-desktop`, `cursor`, `codex`, `opencode`, `windsurf`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/aswin402/agent_wiki_rs/main/install.sh | sh -s -- --client auto
+```
+
+Or drop it manually into **Claude Code**, **Claude Desktop**, **Cursor**, **Windsurf**, **Codex CLI**, **OpenCode**, or **Hermes Agent**:
 
 ```json
 {
   "mcpServers": {
     "agent-wiki": {
-      "command": "/path/to/agent_wiki_rs/target/release/agent-wiki",
-      "args": ["mcp"],
+      "command": "agent-wiki",
+      "args": ["mcp", "--profile", "core"],
       "env": {
         "AGENT_WIKI_DB": ".agent_wiki/store.json"
       }
