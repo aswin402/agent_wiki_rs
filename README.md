@@ -2,6 +2,7 @@
 
 <!-- PROJECT SHIELDS -->
 [![Release][release-shield]][release-url]
+[![M8ven Score](https://m8ven.ai/badge/mcp/aswin402-agent-wiki-rs-uvq8ch?v=58d752d0d8edfaa8104f1f0bdab68099)](https://m8ven.ai/mcp/aswin402-agent-wiki-rs-uvq8ch?s=readme)
 [![Rust][rust-badge]][rust-url]
 [![Zero Dependencies][zero-deps-shield]][repo-url]
 [![License][license-shield]][license-url]
@@ -599,8 +600,8 @@ Design ideas and algorithmic inspirations synthesized from across the AI agent &
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- MARKDOWN LINKS & IMAGES -->
-[release-shield]: https://img.shields.io/badge/version-v0.25.0-F97316?style=for-the-badge
-[release-url]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.25.0
+[release-shield]: https://img.shields.io/badge/version-v0.26.0-F97316?style=for-the-badge
+[release-url]: https://github.com/aswin402/agent_wiki_rs/releases/tag/v0.26.0
 [repo-url]: https://github.com/aswin402/agent_wiki_rs
 [zero-deps-shield]: https://img.shields.io/badge/dependencies-0_crates-10B981?style=for-the-badge
 [contributors-shield]: https://img.shields.io/github/contributors/aswin402/agent_wiki_rs.svg?style=for-the-badge
